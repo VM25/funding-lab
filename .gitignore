@@ -13,6 +13,7 @@
 /data/raw/
 /data/cache/
 /data/scratch/
+/data/local/
 
 # python
 __pycache__/
