@@ -1,0 +1,40 @@
+# local
+/docs/
+/internal/
+
+# credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# data
+/data/raw/
+/data/cache/
+/data/scratch/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+/build/
+/dist/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# web
+node_modules/
+/frontend/dist/
+.netlify/
+
+# system
+.DS_Store
+*.log
+.idea/
+.vscode/
