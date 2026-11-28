@@ -17,7 +17,7 @@
 # python
 __pycache__/
 *.py[cod]
-.venv/
+.venv
 *.egg-info/
 /build/
 /dist/
