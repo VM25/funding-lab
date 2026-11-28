@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "onset_day": 5,
+  "regimes": [
+    {
+      "name": "normal",
+      "overnight_rollover_onset": 1.0,
+      "overnight_rollover_after": 1.0,
+      "term_renewal": true,
+      "uncommitted_availability": 1.0,
+      "repo_haircut": 0.05,
+      "liquidation_cost": "normal",
+      "ia_multiplier": 1.0
+    },
+    {
+      "name": "tightened",
+      "overnight_rollover_onset": 0.5,
+      "overnight_rollover_after": 1.0,
+      "term_renewal": true,
+      "uncommitted_availability": 0.0,
+      "repo_haircut": 0.07,
+      "liquidation_cost": "stressed",
+      "ia_multiplier": 1.0
+    },
+    {
+      "name": "severe",
+      "overnight_rollover_onset": 0.0,
+      "overnight_rollover_after": 0.0,
+      "term_renewal": false,
+      "uncommitted_availability": 0.0,
+      "repo_haircut": 0.1,
+      "liquidation_cost": "severe",
+      "ia_multiplier": 1.5
+    }
+  ]
+}
