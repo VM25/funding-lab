@@ -5,7 +5,7 @@ bp fall of the 5-year node.
 """
 
 import pytest
-from sizing_testing import named_scenario, reference_config, synthetic_parameters
+from sizing_testing import control_config, named_scenario, reference_config, synthetic_parameters
 
 from marginbound.sizing.model import SizingOptions, prepare_book
 from marginbound.sizing.thresholds import BEFORE_ONSET, FROM_ONSET, ThresholdRow, thresholds
@@ -13,11 +13,10 @@ from marginbound.sizing.thresholds import BEFORE_ONSET, FROM_ONSET, ThresholdRow
 RATE_CALL = 0.026845634074580085
 
 
-def _rows(name: str, control: bool = False) -> dict[str, ThresholdRow]:
-    book = prepare_book(
-        reference_config(), synthetic_parameters(), SizingOptions(right_way_control=control)
-    )
-    return {row.timing: row for row in thresholds(book, named_scenario(name))}
+def _rows(name: str, control: bool = False, standby: float = 5.0) -> dict[str, ThresholdRow]:
+    config = control_config() if control else reference_config()
+    book = prepare_book(config, synthetic_parameters(), SizingOptions(standby_limit=standby))
+    return {row.timing: row for row in thresholds(book, named_scenario(name, standby))}
 
 
 def test_sizing_normal_resources_with_the_cap_binding() -> None:
@@ -50,7 +49,17 @@ def test_sizing_resources_from_onset(name: str, cash: float, standby: float) -> 
 
 def test_sizing_control_book_thresholds_are_in_the_other_direction() -> None:
     row = _rows("normal", control=True)[BEFORE_ONSET]
-    assert row.book == "right_way_control"
+    assert row.config == "control"
     assert row.equity_rise_pct is None
     assert row.equity_fall_pct == pytest.approx(35.0 / 0.30)
     assert row.rate_rise_bp == pytest.approx(35.0 / RATE_CALL)
+
+
+@pytest.mark.parametrize(("standby", "unmet"), [(5.0, 1.0), (0.0, 6.0)])
+def test_sizing_complete_withdrawal_leaves_no_resources(standby: float, unmet: float) -> None:
+    """16.00 due on day 5 against 10.00 of cash and the standby: the unmet amount is
+    recorded and the resources from onset are zero."""
+    row = _rows("complete_withdrawal", standby=standby)[FROM_ONSET]
+    assert row.onset_unmet == pytest.approx(unmet)
+    assert row.resources.total == 0.0
+    assert row.standby_limit == standby

@@ -10,9 +10,10 @@ Same-day resources on a day with no margin flow beforehand and a flat market:
   left after the uncommitted borrowing at the facility haircuts and equity share.
 
 Before onset the terms are normal. From onset the onset day's overnight principal not
-rolled is first paid from free cash, then uncommitted borrowing at the regime's
-availability, then the standby facility; the resources are what remains, with the
-regime's availability and haircut. When the onset day's payment itself cannot be met the
+rolled (and incremental borrowing not rolled) is first paid from free cash, then
+uncommitted borrowing at the onset day's availability and haircut, then the standby
+facility; the resources are what remains, with the availability and haircut of the day
+after onset. When the onset day's payment itself cannot be met the
 row records the unmet amount and the resources are zero.
 
 The call on a one-day move is first order: ``sum_k max(-delta_k, 0) x move`` for the
@@ -28,7 +29,8 @@ from typing import Final
 
 import numpy as np
 
-from marginbound.sizing.model import FundingScenario
+from marginbound.sizing.funding import FundingScenario
+from marginbound.sizing.model import PAYMENT_TOLERANCE, day_schedule
 from marginbound.sizing.sensitivities import FloatArray, SizingBook
 
 PERCENT: Final = 100.0
@@ -56,8 +58,8 @@ class ThresholdRow:
 
     Attributes:
         config: Configuration name.
-        book: ``reference`` or ``right_way_control``.
-        regime: Funding regime name.
+        funding: Funding scenario name.
+        standby_limit: Standby limit of the book (USD millions).
         timing: ``before_onset`` or ``from_onset``.
         resources: Same-day resources.
         onset_unmet: Unmet amount of the onset day's payment; zero when it is met.
@@ -72,8 +74,8 @@ class ThresholdRow:
     """
 
     config: str
-    book: str
-    regime: str
+    funding: str
+    standby_limit: float
     timing: str
     resources: Resources
     onset_unmet: float
@@ -151,14 +153,14 @@ def _move(resources: float, call_per_unit: float) -> float | None:
 
 
 def _row(
-    book: SizingBook, regime: str, timing: str, resources: Resources, onset_unmet: float
+    book: SizingBook, funding: str, timing: str, resources: Resources, onset_unmet: float
 ) -> ThresholdRow:
     rise, fall, rate_fall, rate_rise = _calls(book)
     total = resources.total
     return ThresholdRow(
         config=book.name,
-        book="right_way_control" if book.right_way_control else "reference",
-        regime=regime,
+        funding=funding,
+        standby_limit=book.standby_limit,
         timing=timing,
         resources=resources,
         onset_unmet=onset_unmet,
@@ -183,31 +185,31 @@ def thresholds(book: SizingBook, scenario: FundingScenario) -> tuple[ThresholdRo
         standby=_standby(book, left, book.standby_drawn),
     )
 
-    outflow = (1.0 - scenario.overnight_rollover_onset) * book.overnight + (
-        1.0 - scenario.uncommitted_availability
+    onset = day_schedule(book, scenario, scenario.onset_day)
+    after_terms = day_schedule(book, scenario, scenario.onset_day + 1)
+    outflow = (1.0 - onset.rollover) * book.overnight + (
+        1.0 - onset.availability
     ) * book.incremental
     cash_used = min(book.opening_cash, outflow)
     rest = outflow - cash_used
-    onset_haircut = scenario.repo_haircut if scenario.haircut_lag_days == 0 else book.repo_haircut
-    capacity, _ = _uncommitted(
-        book, book.free, scenario.uncommitted_availability, onset_haircut, principal
-    )
+    capacity, _ = _uncommitted(book, book.free, onset.availability, onset.haircut, principal)
     borrowed = min(rest, capacity)
     rest -= borrowed
     unit = np.zeros(book.n_lines)
-    unit[: book.n_treasury] = 1.0 - onset_haircut
+    unit[: book.n_treasury] = 1.0 - onset.haircut
     left = _pledge(book, book.free, borrowed, unit)
     drawn = min(rest, _standby(book, left, book.standby_drawn))
     rest -= drawn
     left = _pledge(book, left, drawn, _standby_unit(book))
-    if rest > 0.0:
+    if rest > PAYMENT_TOLERANCE:
         after = Resources(free_cash=0.0, uncommitted=0.0, standby=0.0)
     else:
+        rest = 0.0
         after_uncommitted, after_left = _uncommitted(
             book,
             left,
-            scenario.uncommitted_availability,
-            scenario.repo_haircut,
+            after_terms.availability,
+            after_terms.haircut,
             principal - outflow + borrowed,
         )
         after = Resources(
@@ -217,5 +219,5 @@ def thresholds(book: SizingBook, scenario: FundingScenario) -> tuple[ThresholdRo
         )
     return (
         _row(book, scenario.name, BEFORE_ONSET, before, 0.0),
-        _row(book, scenario.name, FROM_ONSET, after, max(rest, 0.0)),
+        _row(book, scenario.name, FROM_ONSET, after, rest),
     )

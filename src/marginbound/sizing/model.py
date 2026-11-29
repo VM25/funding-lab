@@ -4,71 +4,71 @@ Days 1 to the horizon, vectorised across paths. Obligations on day ``t`` come fr
 close of ``t - 1``; the events of the day follow the timed order:
 
 1. Notifications (10:00, prior-close marks): variation-margin calls both ways; the
-   independent-amount, repo and standby coverage tests; the overnight rollover fraction
-   and uncommitted availability; term maturities and their renewal; the standby
-   conditions.
-2. Decision (10:30): the policy draws the minimum needed to meet the day's obligations,
-   uncommitted borrowing first, then the standby facility, and proposes sales and
-   unwinds.
-3. Securities window: (6a) yesterday's sale proceeds net of cost; (6a') unwind proceeds,
-   applied to secured amounts due today, then to prepay overnight repo, the remainder to
-   free cash; (6b) draws; (6c) overnight principal not rolled, incremental borrowing not
-   rolled, term principal at a maturity that is not renewed, standby principal when a
-   condition failed the day before; (6d) repo and standby coverage top-ups in securities;
-   (6e) independent-amount deliveries in securities.
+   independent-amount, repo and standby coverage tests, pro forma for the secured-funding
+   payments due in the securities window and for unwinds settling that day; the overnight
+   rollover fraction and uncommitted availability; term maturities and their renewal; the
+   standby conditions.
+2. Decision (10:30): coverage deficits are met in free eligible securities where they
+   allow, the rest in cash; the day's cash obligations are funded from free cash, then
+   uncommitted borrowing, then the standby facility; the policy proposes sales, unwinds
+   and further borrowing.
+3. Securities window: (6a) yesterday's sale proceeds net of cost; (6a') unwind proceeds
+   net of cost, applied to every amount due to the lender that day in the order of 6c,
+   then to prepay overnight repo, the remainder to free cash; (6b) draws; (6c) overnight
+   principal not rolled, incremental borrowing not rolled, term principal at a maturity
+   that is not renewed, standby principal when a condition failed the day before; (6d)
+   repo and standby coverage deliveries in securities; (6e) independent-amount deliveries
+   in securities.
 4. Close (16:00): marks of day ``t``; accepted sales and unwinds execute at these marks.
-5. Cash deadline (18:45): cash top-ups (repo, standby, independent amount), variation
-   margin by dealer with the larger amount called first (the full transfer, including
-   any part returned from restricted margin) and ties by dealer identifier; then
-   variation margin received arrives, usable from the next day. There is no same-cutoff
-   netting.
+5. Cash deadline (18:45): the cash part of coverage deficits (repo, standby, independent
+   amount by dealer), variation margin by dealer with the larger amount called first and
+   ties by dealer identifier; then variation margin received arrives, usable from the next
+   day. There is no same-cutoff netting.
 
 Contract rules at this level of detail:
 
 - Variation margin: the unrounded transfer ``V_k(t-1) - C_k`` is made when its absolute
-  value is at least the minimum transfer amount; afterwards ``C_k = V_k(t-1)``, so at
-  most one of margin received and posted is non-zero per dealer.
+  value is at least the minimum transfer amount; afterwards ``C_k = V_k(t-1)``.
 - Independent amount: requirement = schedule x multiplier; posted securities count at
   their valuation percentages. A deficit at or above the call threshold is delivered in
-  free Treasuries (2-year note first, then 5-year, then 10-year) and the part that free
-  securities cannot cover in cash at the cash deadline.
+  free eligible Treasuries where they allow and the remainder in cash at the cash deadline.
 - Repo coverage: pool value after the day's haircut plus cash margin against principal
-  outstanding, pro forma for unwinds settling that day; the regime's haircut applies
-  from the day after onset. A deficit at or above the call threshold is met in free
-  Treasuries first and the rest in cash margin.
+  outstanding after the day's secured payments and unwind application. A deficit at or
+  above the call threshold is delivered in free Treasuries where they allow, the rest in
+  cash margin.
 - Standby: within its limit and outside the uncommitted cap, against Treasuries and
   equities at the facility haircuts with equity counting for at most the configured share
-  of a draw; conditions are no failure and first-order NAV at the prior close at least
-  the configured fraction of opening NAV. A failed condition ends the facility: no draw
-  from that day and the amount drawn is due in the securities window of the next day.
+  of the amount drawn; conditions are no failure and first-order NAV at the prior close at
+  least the configured fraction of opening NAV. A failed condition ends the facility: no
+  draw from that day and the amount drawn is due in the securities window of the next day.
 - Uncommitted borrowing: at most availability x (cap - repo principal outstanding,
-  including amounts falling due that day), against free Treasuries at the repo haircut.
-  Draws (6b) precede repayments (6c) in the securities window, so principal repaid that
-  day still counts against the cap at the draw; the cap binds only at availability above
-  zero.
+  including amounts falling due that day), against free Treasuries at the day's haircut.
 
 Payment and failure rule: obligations are paid in full in the listed order; the first that
-cannot be paid in full is the liquidity failure. The record holds the day, the deadline,
-the obligation and its counterparty, the unmet amount and the free cash at that point. No
-partial payment is made and nothing later is processed on that path.
+cannot be paid in full is the liquidity failure. Unwind proceeds are the only partial
+settlement: an amount they do not cover stays due at its own position. Nothing later is
+processed on a failed path.
 
-Policies:
+Policies. Free securities are pledged and delivered in the order T2, T5, T10, then
+equities (Treasuries by residual maturity, shortest first). Each policy looks one day
+ahead with the forecasting rules: prices at the last close; funding terms not yet notified
+stay as today. Tomorrow's known obligations are the overnight and incremental amounts not
+rolled at today's fractions, a notified term non-renewal, a standby repayment after a
+failed condition, and the cash part of the coverage calls implied at prior-close marks by
+a notified change of the repo haircut or of the independent-amount multiplier (the part
+free eligible securities can meet is set aside for that delivery).
 
-- ``waterfall``: free cash, then uncommitted borrowing, then the standby facility for the
-  day's notified obligations. When tomorrow's known obligations (a notified term maturity
-  that is not renewed, a standby repayment, and the overnight and incremental amounts not
-  rolled at today's fractions) exceed tomorrow's projected free cash, it unwinds pool
-  collateral against a maturing tranche and sells free Treasuries shortest first and then
-  equities, sized to the projected shortfall at prior-close prices.
-- ``buffer``: the waterfall, plus restoring free cash to its opening level each day by
-  selling or borrowing, and delivering the security with the lowest post-haircut value
-  first. The contract terms do not fix the order of selling and borrowing, and the order
-  matters: borrowing before onset builds incremental borrowing that falls due once
-  availability drops to zero. ``BufferRestore`` makes the order explicit:
-  ``borrow_first`` (uncommitted borrowing, then unwinds and sales), ``sell_first``
-  (unwinds and sales, then borrowing for what they cannot cover) and ``sell_only`` (no
-  borrowing for the restoration). The note of the order used (``policy_note``) is
-  reported beside every buffer result.
+- ``waterfall``: when tomorrow's known obligations exceed tomorrow's projected free cash,
+  the shortfall is raised by selling free Treasuries shortest first, then unwinding pool
+  collateral in the order T2, T10, T5 against amounts due to the lender tomorrow (the
+  unwind is decided on the business day before the amount is due, and accepted only while
+  pool coverage holds at tomorrow's haircut), then selling equities within the daily sale
+  limit.
+- ``buffer``: the waterfall with the target raised by the opening free cash, so that free
+  cash is restored to its opening level by selling in the same order; uncommitted
+  borrowing covers only what the sales cannot.
+- ``borrowed_buffer``: as ``buffer``, but the restoration borrows first and sells only what
+  borrowing cannot cover.
 - ``no_sales``: the waterfall with no sale and no unwind (diagnostic).
 
 Stated simplifications, also carried by every output (``SIMPLIFICATIONS``): linear
@@ -80,7 +80,7 @@ approximate cross-check of liquidity demands, not a simulation of the full contr
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import Final
 
@@ -88,8 +88,9 @@ import numpy as np
 import numpy.typing as npt
 
 from marginbound.calibration.parameters import ParameterFile
-from marginbound.config.schema import CostLevel, FundConfig, FundingRegime
-from marginbound.sizing.paths import MarketPaths, PathModel, path_blocks
+from marginbound.config.schema import CostLevel, FundConfig
+from marginbound.sizing.funding import FundingScenario
+from marginbound.sizing.paths import BoolArray, MarketPaths, PathModel, path_blocks
 from marginbound.sizing.sensitivities import (
     FloatArray,
     SizingBook,
@@ -101,7 +102,6 @@ from marginbound.sizing.sensitivities import (
 )
 
 IntArray = npt.NDArray[np.int64]
-BoolArray = npt.NDArray[np.bool_]
 
 PAYMENT_TOLERANCE: Final = 1e-9
 """Floating-point tolerance of the payment test, USD millions."""
@@ -117,6 +117,9 @@ SIMPLIFICATIONS: Final = (
 )
 """Stated simplifications of the first-order model, reported with every output."""
 
+UNWIND_ORDER: Final = ("T2", "T10", "T5")
+"""Order in which pool collateral is unwound, by line identifier."""
+
 
 class Policy(StrEnum):
     """Decision policy."""
@@ -124,44 +127,17 @@ class Policy(StrEnum):
     NO_SALES = "no_sales"
     WATERFALL = "waterfall"
     BUFFER = "buffer"
+    BORROWED_BUFFER = "borrowed_buffer"
 
+    @property
+    def sells(self) -> bool:
+        """Whether the policy sells and unwinds."""
+        return self is not Policy.NO_SALES
 
-class BufferRestore(StrEnum):
-    """Order of the means by which the buffer policy restores free cash."""
-
-    BORROW_FIRST = "borrow_first"
-    SELL_FIRST = "sell_first"
-    SELL_ONLY = "sell_only"
-
-
-BUFFER_RESTORE_NOTES: Final = {
-    BufferRestore.BORROW_FIRST: (
-        "buffer restoration order borrow_first: free cash is restored to its opening level "
-        "each day by uncommitted borrowing before any sale; incremental borrowing built while "
-        "availability is positive falls due in full once availability drops to zero (from "
-        "onset under the tightened and severe regimes); the contract terms do not fix this "
-        "order"
-    ),
-    BufferRestore.SELL_FIRST: (
-        "buffer restoration order sell_first: free cash is restored to its opening level each "
-        "day by unwinds and sales, settling the next day, and by uncommitted borrowing only "
-        "for what they cannot cover; the contract terms do not fix this order"
-    ),
-    BufferRestore.SELL_ONLY: (
-        "buffer restoration order sell_only: free cash is restored to its opening level each "
-        "day by unwinds and sales only, settling the next day; no borrowing is taken for the "
-        "restoration; the contract terms do not fix this order"
-    ),
-}
-"""Modelling choice that drives buffer-policy results, reported beside each of them."""
-
-BUFFER_POLICY_NOTE: Final = BUFFER_RESTORE_NOTES[BufferRestore.BORROW_FIRST]
-"""Note of the default restoration order."""
-
-
-def policy_note(policy: Policy, restore: BufferRestore = BufferRestore.BORROW_FIRST) -> str | None:
-    """Modelling choice to report beside a result of ``policy``, or ``None``."""
-    return BUFFER_RESTORE_NOTES[restore] if policy is Policy.BUFFER else None
+    @property
+    def restores_buffer(self) -> bool:
+        """Whether the policy restores free cash to its opening level."""
+        return self in (Policy.BUFFER, Policy.BORROWED_BUFFER)
 
 
 class Deadline(IntEnum):
@@ -201,57 +177,6 @@ class ObligationKey:
 
 
 @dataclass(frozen=True, slots=True)
-class FundingScenario:
-    """Lender and market behaviour by day.
-
-    Before the onset day every term is normal: full rollover and availability, the
-    configured haircut, the configured independent-amount multiplier and normal sale
-    costs. The overnight rollover fraction is ``overnight_rollover_onset`` on the onset day
-    and ``overnight_rollover_after`` later. Availability, term renewal and the cost level
-    apply from the onset day; the haircut from ``haircut_lag_days`` after it; the
-    independent-amount multiplier from ``ia_lag_days`` after it. A term maturity whose
-    renewal notice falls before the onset day is renewed.
-    """
-
-    name: str
-    onset_day: int
-    overnight_rollover_onset: float
-    overnight_rollover_after: float
-    term_renewal: bool
-    uncommitted_availability: float
-    repo_haircut: float
-    haircut_lag_days: int
-    liquidation_cost: CostLevel
-    ia_multiplier: float
-    ia_lag_days: int
-
-    @classmethod
-    def from_regime(
-        cls, regime: FundingRegime, onset_day: int, ia_notice_days: int
-    ) -> FundingScenario:
-        """Scenario of a named funding regime.
-
-        Args:
-            regime: Funding regime.
-            onset_day: Onset day of the regime.
-            ia_notice_days: Notice period of an independent-amount multiplier change.
-        """
-        return cls(
-            name=regime.name,
-            onset_day=onset_day,
-            overnight_rollover_onset=regime.overnight_rollover_onset,
-            overnight_rollover_after=regime.overnight_rollover_after,
-            term_renewal=regime.term_renewal,
-            uncommitted_availability=regime.uncommitted_availability,
-            repo_haircut=regime.repo_haircut,
-            haircut_lag_days=regime.haircut_effective_lag_days,
-            liquidation_cost=regime.liquidation_cost,
-            ia_multiplier=regime.ia_multiplier,
-            ia_lag_days=regime.ia_multiplier_notice_offset_days + ia_notice_days,
-        )
-
-
-@dataclass(frozen=True, slots=True)
 class SizingOptions:
     """Sensitivity options of a sizing run."""
 
@@ -260,10 +185,6 @@ class SizingOptions:
     """Standby limit replacing the configured one (USD millions)."""
     renewal_notice_days: int | None = None
     """Term-renewal notice replacing the configured one (business days)."""
-    right_way_control: bool = False
-    """Reverse the direction of every forward and swap."""
-    buffer_restore: BufferRestore = BufferRestore.BORROW_FIRST
-    """Restoration order of the buffer policy; no effect on other policies."""
 
 
 DEFAULT_OPTIONS: Final = SizingOptions()
@@ -276,7 +197,6 @@ def prepare_book(
     return build_book(
         config,
         parameters,
-        right_way_control=options.right_way_control,
         standby_limit=options.standby_limit,
         renewal_notice_days=options.renewal_notice_days,
     )
@@ -284,7 +204,7 @@ def prepare_book(
 
 @dataclass(frozen=True, slots=True)
 class DaySchedule:
-    """Notified terms of one day."""
+    """Terms in force on one day."""
 
     rollover: float
     availability: float
@@ -306,16 +226,19 @@ def day_schedule(book: SizingBook, scenario: FundingScenario, day: int) -> DaySc
     """Terms in force on a day."""
     onset = scenario.onset_day
     if day < onset:
-        rollover, availability, cost = 1.0, 1.0, CostLevel.NORMAL
+        rollover, cost = 1.0, CostLevel.NORMAL
     else:
         rollover = (
             scenario.overnight_rollover_onset if day == onset else scenario.overnight_rollover_after
         )
-        availability, cost = scenario.uncommitted_availability, scenario.liquidation_cost
+        cost = scenario.liquidation_cost
+    availability = (
+        scenario.uncommitted_availability if day >= onset + scenario.availability_lag_days else 1.0
+    )
     haircut = (
         scenario.repo_haircut if day >= onset + scenario.haircut_lag_days else book.repo_haircut
     )
-    multiplier = scenario.ia_multiplier if day >= onset + scenario.ia_lag_days else 1.0
+    multiplier = scenario.ia_multiplier if day >= scenario.ia_effective_day else 1.0
     return DaySchedule(rollover, availability, haircut, multiplier, cost)
 
 
@@ -350,10 +273,16 @@ class PathOutcomes:
         min_headroom: Least free cash left after the payments of a deadline over the
             days run; minus the unmet amount on a failure.
         peak_obligation: Largest total of the day's cash obligations.
-        free_cash_close: Free cash at the end of each day (paths, days + 1), when traced.
         standby_peak: Largest standby amount drawn.
         sold_value: Proceeds of sales and unwinds net of cost.
+        unwound_value: Proceeds of unwinds net of cost.
+        borrowed_peak: Largest incremental borrowing outstanding.
+        equity_beyond: Whether a one-day equity move of the path lies outside the sample
+            extremes.
+        node_beyond: Whether a one-day node move of the path lies outside the sample
+            extremes.
         obligations: Keys of the obligation codes.
+        free_cash_close: Free cash at the end of each day (paths, days + 1), when traced.
     """
 
     path_ids: IntArray
@@ -368,26 +297,24 @@ class PathOutcomes:
     peak_obligation: FloatArray
     standby_peak: FloatArray
     sold_value: FloatArray
+    unwound_value: FloatArray
+    borrowed_peak: FloatArray
+    equity_beyond: BoolArray
+    node_beyond: BoolArray
     obligations: tuple[ObligationKey, ...]
-    free_cash_close: FloatArray | None = field(default=None)
+    free_cash_close: FloatArray | None = None
 
 
-def _orders(book: SizingBook, policy: Policy) -> tuple[tuple[int, ...], list[tuple[int, ...]]]:
-    """Delivery order of Treasuries for the repo pool and for each dealer."""
-    by_maturity = tuple(sorted(range(book.n_treasury), key=lambda i: (book.line_node_years[i], i)))
-    if policy is not Policy.BUFFER:
-        ia_orders = [
-            tuple(i for i in by_maturity if book.ia_valuation[k, i] > 0.0)
-            for k in range(len(book.dealers))
-        ]
-        return by_maturity, ia_orders
-    rank = {line: position for position, line in enumerate(by_maturity)}
+def pledge_order(book: SizingBook) -> tuple[int, ...]:
+    """Treasury lines by residual maturity, shortest first."""
+    return tuple(sorted(range(book.n_treasury), key=lambda i: (book.line_node_years[i], i)))
 
-    def cheapest_first(k: int) -> tuple[int, ...]:
-        eligible = [i for i in by_maturity if book.ia_valuation[k, i] > 0.0]
-        return tuple(sorted(eligible, key=lambda i: (float(book.ia_valuation[k, i]), rank[i])))
 
-    return by_maturity, [cheapest_first(k) for k in range(len(book.dealers))]
+def unwind_order(book: SizingBook) -> tuple[int, ...]:
+    """Pool lines in unwind order; lines not named in ``UNWIND_ORDER`` follow by maturity."""
+    named = [book.line_ids.index(line) for line in UNWIND_ORDER if line in book.line_ids]
+    rest = [i for i in pledge_order(book) if i not in named]
+    return (*named, *rest)
 
 
 def _take(
@@ -417,22 +344,10 @@ def _take(
     return taken, np.maximum(amount, 0.0) - remaining
 
 
-def _borrow_towards(
-    available: FloatArray,
-    repo_units: FloatArray,
-    need: FloatArray,
-    cap_room: FloatArray,
-    order: tuple[int, ...],
-) -> tuple[FloatArray, FloatArray]:
-    """Uncommitted borrowing towards ``need`` within the cap room and free collateral.
-
-    Returns:
-        Quantities pledged (paths, lines) and the amount drawn (paths,).
-    """
-    room = np.minimum(np.maximum(cap_room, 0.0), np.sum(available * repo_units, axis=1))
-    draw: FloatArray = np.minimum(np.maximum(need, 0.0), room)
-    pledged, _ = _take(available, repo_units, draw, order)
-    return pledged, draw
+def _repo_units(book: SizingBook, prices: FloatArray, haircut: float) -> FloatArray:
+    units = np.zeros_like(prices)
+    units[:, : book.n_treasury] = prices[:, : book.n_treasury] * (1.0 - haircut)
+    return units
 
 
 def _standby_units(book: SizingBook, prices: FloatArray) -> FloatArray:
@@ -451,19 +366,14 @@ def _take_standby(
     amount: FloatArray,
     equity_room: FloatArray,
     order: tuple[int, ...],
-    equity_first: bool,
 ) -> tuple[FloatArray, FloatArray]:
-    """Standby collateral: Treasuries in order and equity up to ``equity_room`` of value."""
+    """Standby collateral: Treasuries in order, then equity up to ``equity_room`` of value."""
     units = _standby_units(book, prices)
     eq = book.equity_index
     equity_only = np.zeros_like(available)
     equity_only[:, eq] = available[:, eq]
-    if equity_first:
-        q_eq, v_eq = _take(equity_only, units, np.minimum(amount, equity_room), (eq,))
-        q_tr, v_tr = _take(available, units, amount - v_eq, order)
-    else:
-        q_tr, v_tr = _take(available, units, amount, order)
-        q_eq, v_eq = _take(equity_only, units, np.minimum(amount - v_tr, equity_room), (eq,))
+    q_tr, v_tr = _take(available, units, amount, order)
+    q_eq, v_eq = _take(equity_only, units, np.minimum(amount - v_tr, equity_room), (eq,))
     return q_tr + q_eq, v_tr + v_eq
 
 
@@ -482,6 +392,19 @@ def _standby_draw_capacity(
     by_share = treasury / (1.0 - share) if share < 1.0 else np.full_like(treasury, np.inf)
     capacity: FloatArray = np.minimum(by_share, treasury + equity)
     return capacity
+
+
+def _apply_in_order(
+    amount: FloatArray, dues: list[FloatArray]
+) -> tuple[list[FloatArray], FloatArray]:
+    """Apply ``amount`` to ``dues`` in order; returns the amounts applied and the rest."""
+    rest = np.maximum(amount, 0.0)
+    applied = []
+    for due in dues:
+        part = np.minimum(rest, due)
+        applied.append(part)
+        rest = rest - part
+    return applied, rest
 
 
 class _Recorder:
@@ -567,7 +490,6 @@ def run_model(
     policy: Policy,
     *,
     received_margin_restricted: bool = False,
-    buffer_restore: BufferRestore = BufferRestore.BORROW_FIRST,
     trace: bool = False,
 ) -> PathOutcomes:
     """Run the first-order model over days 1 to the horizon.
@@ -578,11 +500,11 @@ def run_model(
         scenario: Funding scenario.
         policy: Decision policy.
         received_margin_restricted: Hold variation margin received as restricted cash.
-        buffer_restore: Restoration order of the buffer policy.
         trace: Record free cash at the end of every day.
 
     Raises:
-        SizingError: If the paths are shorter than the horizon.
+        SizingError: If the paths are shorter than the horizon or the onset day is not
+            positive.
     """
     n_days = book.horizon_days
     if paths.n_days < n_days:
@@ -600,9 +522,9 @@ def run_model(
     code_ia = code_standby + 3
     code_vm = code_ia + n_dealers
 
-    fixed_order, ia_orders = _orders(book, policy)
-    equity_first = policy is Policy.BUFFER
-    selling = policy is not Policy.NO_SALES
+    order = pledge_order(book)
+    unwinds = unwind_order(book)
+    ia_orders = [tuple(i for i in order if book.ia_valuation[k, i] > 0.0) for k in range(n_dealers)]
     tie_rank = sorted(range(n_dealers), key=lambda k: book.dealers[k])
     events = term_events(book, scenario)
     share = book.standby_equity_share
@@ -629,7 +551,9 @@ def run_model(
     drawn = np.full(n, book.standby_drawn)
     sb_end_day = np.zeros(n, dtype=np.int64)
     standby_peak = drawn.copy()
+    borrowed_peak = incremental.copy()
     sold_value = np.zeros(n)
+    unwound_value = np.zeros(n)
     peak = np.zeros(n)
     record = _Recorder(n)
     trace_cash = np.zeros((n, n_days + 1)) if trace else None
@@ -665,6 +589,7 @@ def run_model(
 
     for day in range(1, n_days + 1):
         terms = day_schedule(book, scenario, day)
+        terms_next = day_schedule(book, scenario, day + 1)
         costs = book.sale_costs[terms.cost]
         live = record.live.copy()
         live_f = live.astype(np.float64)
@@ -695,55 +620,52 @@ def run_model(
                 due_terms[:, event.tranche_index] = principal[:, event.tranche_index]
         overnight_due = (1.0 - terms.rollover) * overnight
         incremental_due = (1.0 - terms.availability) * incremental
+        standby_due = np.where((sb_end_day > 0) & (sb_end_day == day - 1), drawn, 0.0)
         secured = overnight + principal.sum(axis=1) + incremental
-        secured_due = overnight_due + incremental_due + due_terms.sum(axis=1)
-        unwind_to_due = np.minimum(unwind_receivable, secured_due)
-        unwind_prepay = np.minimum(unwind_receivable - unwind_to_due, terms.rollover * overnight)
-        unwind_free = unwind_receivable - unwind_to_due - unwind_prepay
+        repo_due = overnight_due + incremental_due + due_terms.sum(axis=1)
 
-        repo_units = np.zeros((n, n_lines))
-        repo_units[:, :nt] = p[:, :nt] * (1.0 - terms.haircut)
+        # 6a' unwind proceeds: amounts due to the lender in settlement order, then prepayment
+        dues = [overnight_due, incremental_due, *(due_terms[:, j] for j in range(n_terms))]
+        applied, rest = _apply_in_order(unwind_receivable, [*dues, standby_due])
+        applied_overnight, applied_incremental = applied[0], applied[1]
+        applied_terms = np.stack(applied[2 : 2 + n_terms], axis=1).reshape(n, n_terms)
+        applied_standby = applied[2 + n_terms]
+        unwind_prepay = np.minimum(rest, terms.rollover * overnight)
+        unwind_free = rest - unwind_prepay
+
+        repo_units = _repo_units(book, p, terms.haircut)
         repo_value = np.sum(pool * repo_units, axis=1) + repo_cash
-        repo_deficit = secured - unwind_to_due - unwind_prepay - repo_value
+        repo_requirement = secured - repo_due - unwind_prepay
+        repo_deficit = repo_requirement - repo_value
         repo_deficit = (
             np.where(repo_deficit >= book.repo_call_threshold, repo_deficit, 0.0) * live_f
         )
 
         sb_units = _standby_units(book, p)
-        sb_equity_counted = np.minimum(sb_pool[:, eq] * sb_units[:, eq], share * drawn)
+        sb_requirement = drawn - standby_due
+        sb_equity_counted = np.minimum(sb_pool[:, eq] * sb_units[:, eq], share * sb_requirement)
         sb_value = np.sum(sb_pool[:, :nt] * sb_units[:, :nt], axis=1) + sb_equity_counted + sb_cash
-        sb_deficit = drawn - sb_value
+        sb_deficit = sb_requirement - sb_value
         sb_deficit = np.where(sb_deficit >= book.standby_call_threshold, sb_deficit, 0.0) * live_f
 
-        standby_due = np.where((sb_end_day > 0) & (sb_end_day == day - 1), drawn, 0.0) * live_f
         condition_fails = (
             live & (sb_end_day == 0) & (nav_prev < book.standby_min_nav_fraction * book.opening_nav)
         )
         sb_end_day = np.where(condition_fails, day, sb_end_day)
         standby_open = sb_end_day == 0
 
-        # unwind proceeds applied to the secured amounts due today, in payment order
-        applied_overnight = np.minimum(unwind_to_due, overnight_due)
-        rest = unwind_to_due - applied_overnight
-        applied_incremental = np.minimum(rest, incremental_due)
-        rest = rest - applied_incremental
-        applied_terms = np.zeros((n, n_terms))
-        for j in range(n_terms):
-            applied_terms[:, j] = np.minimum(rest, due_terms[:, j])
-            rest = rest - applied_terms[:, j]
         overnight_pay = (overnight_due - applied_overnight) * live_f
         incremental_pay = (incremental_due - applied_incremental) * live_f
         term_pay = (due_terms - applied_terms) * live_f[:, None]
+        standby_pay = (standby_due - applied_standby) * live_f
 
-        # --- 10:30 decision: securities deliveries allocated first, then draws
+        # --- 10:30 decision: coverage deliveries in securities, then draws for the day
         available = free.copy()
-        q_repo, v_repo = _take(available, repo_units, repo_deficit, fixed_order)
+        q_repo, v_repo = _take(available, repo_units, repo_deficit, order)
         available -= q_repo
         repo_cash_due = repo_deficit - v_repo
-        sb_room_equity = np.maximum(share * drawn - sb_equity_counted, 0.0)
-        q_sb, v_sb = _take_standby(
-            book, available, p, sb_deficit, sb_room_equity, fixed_order, equity_first
-        )
+        sb_room_equity = np.maximum(share * sb_requirement - sb_equity_counted, 0.0)
+        q_sb, v_sb = _take_standby(book, available, p, sb_deficit, sb_room_equity, order)
         available -= q_sb
         sb_cash_due = sb_deficit - v_sb
         q_ia = np.zeros((n, n_dealers, n_lines))
@@ -755,17 +677,15 @@ def run_model(
             q_ia[:, k, :] = q_k
             ia_cash_due[:, k] = ia_deficit[:, k] - v_k
 
-        cash_securities_window = (
-            overnight_pay + incremental_pay + term_pay.sum(axis=1) + standby_due
-        )
+        cash_window = overnight_pay + incremental_pay + term_pay.sum(axis=1) + standby_pay
         cash_deadline = repo_cash_due + sb_cash_due + ia_cash_due.sum(axis=1) + pay_cash.sum(axis=1)
         pre_cash = cash + sale_receivable + unwind_free
-        shortfall = np.maximum(cash_securities_window + cash_deadline - pre_cash, 0.0) * live_f
+        shortfall = np.maximum(cash_window + cash_deadline - pre_cash, 0.0) * live_f
 
         cap_room = terms.availability * np.maximum(book.uncommitted_cap - secured, 0.0)
         collateral_room = np.sum(available * repo_units, axis=1)
         draw_u = np.minimum(shortfall, np.minimum(cap_room, collateral_room))
-        q_u, _ = _take(available, repo_units, draw_u, fixed_order)
+        q_u, _ = _take(available, repo_units, draw_u, order)
         available -= q_u
         shortfall = shortfall - draw_u
 
@@ -773,81 +693,135 @@ def run_model(
         draw_s = np.minimum(
             shortfall, np.minimum(sb_room, _standby_draw_capacity(book, available, p))
         )
-        q_s, _ = _take_standby(
-            book, available, p, draw_s, share * draw_s, fixed_order, equity_first
-        )
+        q_s, _ = _take_standby(book, available, p, draw_s, share * draw_s, order)
         available -= q_s
 
         q_sale = np.zeros((n, n_lines))
         q_unwind = np.zeros((n, n_lines))
-        if selling and day < n_days:
+        if policy.sells and day < n_days:
+            # --- tomorrow's known obligations at today's notified terms
             overnight_next = terms.rollover * overnight - unwind_prepay
             incremental_next = terms.availability * incremental + draw_u
-            term_next = np.zeros(n)
+            principal_next = principal - due_terms
+            drawn_next = drawn - standby_due + draw_s
+            overnight_due_next = (1.0 - terms.rollover) * overnight_next
+            incremental_due_next = (1.0 - terms.availability) * incremental_next
+            term_due_next = np.zeros(n)
             for event in events:
                 if event.due_day == day + 1 and event.notice_day <= day:
-                    term_next += (
-                        principal[:, event.tranche_index] - due_terms[:, event.tranche_index]
-                    )
-            standby_next = np.where(sb_end_day == day, drawn + draw_s, 0.0)
-            obligations_next = (
-                term_next
-                + (1.0 - terms.rollover) * overnight_next
-                + (1.0 - terms.availability) * incremental_next
-                + standby_next
+                    term_due_next += principal_next[:, event.tranche_index]
+            standby_due_next = np.where(sb_end_day == day, drawn_next, 0.0)
+            lender_due_next = (
+                overnight_due_next + incremental_due_next + term_due_next + standby_due_next
             )
-            end_cash = pre_cash + draw_u + draw_s - cash_securities_window - cash_deadline
+            pool_next = pool + q_repo + q_u
+            repo_cash_next = repo_cash + repo_cash_due
+            repo_requirement_next = (
+                overnight_next
+                + principal_next.sum(axis=1)
+                + incremental_next
+                - overnight_due_next
+                - incremental_due_next
+                - term_due_next
+            )
+            repo_units_next = _repo_units(book, p, terms_next.haircut)
+
+            coverage_next = np.zeros(n)
+            if terms_next.haircut != terms.haircut:
+                call = repo_requirement_next - (
+                    np.sum(pool_next * repo_units_next, axis=1) + repo_cash_next
+                )
+                call = np.where(call >= book.repo_call_threshold, call, 0.0) * live_f
+                q_reserved, v_reserved = _take(available, repo_units_next, call, order)
+                available -= q_reserved
+                pool_next = pool_next + q_reserved
+                coverage_next += call - v_reserved
+            if terms_next.ia_multiplier != terms.ia_multiplier:
+                requirement_next = book.ia_schedule * terms_next.ia_multiplier
+                custodian_next = custodian + q_ia
+                value_next = (
+                    np.einsum("pkl,pl,kl->pk", custodian_next, p, book.ia_valuation)
+                    + ia_cash
+                    + ia_cash_due
+                )
+                for k in range(n_dealers):
+                    call_k = requirement_next[k] - value_next[:, k]
+                    call_k = np.where(call_k >= book.ia_call_threshold, call_k, 0.0) * live_f
+                    units = p * book.ia_valuation[k][None, :]
+                    q_reserved, v_reserved = _take(available, units, call_k, ia_orders[k])
+                    available -= q_reserved
+                    coverage_next += call_k - v_reserved
+
+            obligations_next = lender_due_next + coverage_next
+            end_cash = pre_cash + draw_u + draw_s - cash_window - cash_deadline
             margin_in = receive_return.sum(axis=1) + (
                 0.0 if received_margin_restricted else receive_new.sum(axis=1)
             )
             projected = end_cash + margin_in
-            target = obligations_next + (book.opening_cash if policy is Policy.BUFFER else 0.0)
+            target = obligations_next + (book.opening_cash if policy.restores_buffer else 0.0)
             need = np.maximum(target - projected, 0.0) * live_f
-            if policy is Policy.BUFFER and buffer_restore is BufferRestore.BORROW_FIRST:
-                q_extra, extra_u = _borrow_towards(
-                    available, repo_units, need, cap_room - draw_u, fixed_order
-                )
+            borrow_room = np.maximum(cap_room - draw_u, 0.0)
+
+            if policy is Policy.BORROWED_BUFFER:
+                # borrowing first for the restoration only; the shortfall against
+                # tomorrow's known obligations is raised by selling, as in the waterfall
+                shortfall_next = np.maximum(obligations_next - projected, 0.0) * live_f
+                room = np.minimum(borrow_room, np.sum(available * repo_units, axis=1))
+                extra = np.minimum(np.maximum(need - shortfall_next, 0.0), room)
+                q_extra, _ = _take(available, repo_units, extra, order)
                 available -= q_extra
                 q_u = q_u + q_extra
-                draw_u = draw_u + extra_u
-                need = need - extra_u
+                draw_u = draw_u + extra
+                borrow_room = borrow_room - extra
+                rolled_short = (1.0 - terms.availability) * extra
+                need = need - extra + rolled_short
+                lender_due_next = lender_due_next + rolled_short
 
-            # unwind pool collateral against a tranche maturing tomorrow
-            sale_units_t = np.zeros((n, n_lines))
-            sale_units_t[:, :nt] = p[:, :nt] * (1.0 - costs.treasury_rate)
-            pool_after = pool + q_u + q_repo
-            unwind_target = np.minimum(need, term_next)
-            q_unwind, unwind_cash = _take(pool, sale_units_t, unwind_target, fixed_order)
-            market_out = np.sum(q_unwind * p, axis=1)
-            coverage_after = (
-                np.sum((pool_after - q_unwind) * repo_units, axis=1) + repo_cash + repo_cash_due
-            )
-            secured_after = (
-                overnight_next
-                + (principal - due_terms).sum(axis=1)
-                + incremental_next
-                - np.minimum(unwind_cash, term_next + overnight_next)
-            )
-            accepted = (coverage_after >= secured_after) & (market_out > 0.0)
-            q_unwind = q_unwind * accepted[:, None]
-            need = need - np.where(accepted, unwind_cash, 0.0)
-
-            sale_units = sale_units_t.copy()
+            # 1. free Treasuries, shortest first
+            sale_units = np.zeros((n, n_lines))
+            sale_units[:, :nt] = p[:, :nt] * (1.0 - costs.treasury_rate)
             sale_units[:, eq] = p[:, eq] * (1.0 - costs.equity_rate)
-            sellable = available.copy()
+            q_t, v_t = _take(available, sale_units, need, order)
+            available -= q_t
+            need = need - v_t
+
+            # 2. unwind pool collateral against amounts due to the lender tomorrow
+            excess = (
+                np.sum(pool_next * repo_units_next, axis=1) + repo_cash_next - repo_requirement_next
+            )
+            target_unwind = np.minimum(need, lender_due_next)
+            for line in unwinds:
+                proceeds_unit = sale_units[:, line]
+                coverage_unit = repo_units_next[:, line]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    by_need = np.where(proceeds_unit > 0.0, target_unwind / proceeds_unit, 0.0)
+                    by_cover = np.where(
+                        coverage_unit > 0.0, np.maximum(excess, 0.0) / coverage_unit, 0.0
+                    )
+                quantity = np.minimum(np.minimum(by_need, by_cover), pool[:, line])
+                quantity = np.maximum(quantity, 0.0)
+                q_unwind[:, line] = quantity
+                target_unwind = target_unwind - quantity * proceeds_unit
+                excess = excess - quantity * coverage_unit
+                need = need - quantity * proceeds_unit
+
+            # 3. equities within the daily sale limit
+            sellable = np.zeros_like(available)
+            sellable[:, eq] = available[:, eq]
             if costs.equity_daily_limit is not None:
                 sellable[:, eq] = np.minimum(sellable[:, eq], costs.equity_daily_limit)
-            q_sale, sale_cash = _take(sellable, sale_units, need, (*fixed_order, eq))
-            available -= q_sale
-            need = need - sale_cash
+            q_e, v_e = _take(sellable, sale_units, need, (eq,))
+            available -= q_e
+            need = need - v_e
+            q_sale = q_t + q_e
 
-            if policy is Policy.BUFFER and buffer_restore is BufferRestore.SELL_FIRST:
-                q_extra, extra_u = _borrow_towards(
-                    available, repo_units, need, cap_room - draw_u, fixed_order
-                )
+            if policy is Policy.BUFFER:
+                room = np.minimum(borrow_room, np.sum(available * repo_units, axis=1))
+                extra = np.minimum(np.maximum(need, 0.0), room)
+                q_extra, _ = _take(available, repo_units, extra, order)
                 available -= q_extra
                 q_u = q_u + q_extra
-                draw_u = draw_u + extra_u
+                draw_u = draw_u + extra
 
         # reservations at the decision
         free = free - q_sale
@@ -855,7 +829,7 @@ def run_model(
         pool = pool - q_unwind
         pending_unwind = pending_unwind + q_unwind
 
-        peak = np.where(live, np.maximum(peak, cash_securities_window + cash_deadline), peak)
+        peak = np.where(live, np.maximum(peak, cash_window + cash_deadline), peak)
 
         # --- 11:00 securities window
         cash = cash + sale_receivable * live_f
@@ -864,6 +838,7 @@ def run_model(
         overnight = overnight - (applied_overnight + unwind_prepay) * live_f
         incremental = incremental - applied_incremental * live_f
         principal = principal - applied_terms * live_f[:, None]
+        drawn = drawn - applied_standby * live_f
         unwind_receivable = unwind_receivable * (1.0 - live_f)
 
         cash = cash + (draw_u + draw_s) * live_f
@@ -873,6 +848,7 @@ def run_model(
         incremental = incremental + draw_u * live_f
         drawn = drawn + draw_s * live_f
         standby_peak = np.maximum(standby_peak, drawn)
+        borrowed_peak = np.maximum(borrowed_peak, incremental)
 
         cash, paid = record.pay(cash, overnight_pay, code_overnight, Deadline.SECURITIES, day)
         overnight = overnight - np.where(paid, overnight_pay, 0.0)
@@ -881,8 +857,8 @@ def run_model(
         for j in range(n_terms):
             cash, paid = record.pay(cash, term_pay[:, j], code_term + j, Deadline.SECURITIES, day)
             principal[:, j] = principal[:, j] - np.where(paid, term_pay[:, j], 0.0)
-        cash, paid = record.pay(cash, standby_due, code_standby, Deadline.SECURITIES, day)
-        drawn = drawn - np.where(paid, standby_due, 0.0)
+        cash, paid = record.pay(cash, standby_pay, code_standby, Deadline.SECURITIES, day)
+        drawn = drawn - np.where(paid, standby_pay, 0.0)
 
         alive = record.live.astype(np.float64)
         free = np.maximum(free - (q_repo + q_sb + q_ia.sum(axis=1)) * alive[:, None], 0.0)
@@ -902,6 +878,7 @@ def run_model(
         sale_receivable = sale_receivable + proceeds
         unwind_receivable = unwind_receivable + unwound
         sold_value = sold_value + proceeds + unwound
+        unwound_value = unwound_value + unwound
         pending_sale = pending_sale * (1.0 - alive)[:, None]
         pending_unwind = pending_unwind * (1.0 - alive)[:, None]
         nav_close = nav(prices, values)
@@ -917,8 +894,8 @@ def run_model(
             cash, paid = record.pay(cash, ia_cash_due[:, k], code_ia + k, Deadline.CASH, day)
             ia_cash[:, k] = ia_cash[:, k] + np.where(paid, ia_cash_due[:, k], 0.0)
         ranked = pay[:, tie_rank]
-        order = np.argsort(-ranked, axis=1, kind="stable")
-        dealer_order = np.asarray(tie_rank)[order]
+        sequence = np.argsort(-ranked, axis=1, kind="stable")
+        dealer_order = np.asarray(tie_rank)[sequence]
         for position in range(n_dealers):
             dealer = dealer_order[:, position]
             amount = np.take_along_axis(pay_cash, dealer[:, None], axis=1)[:, 0]
@@ -957,9 +934,33 @@ def run_model(
         peak_obligation=peak,
         standby_peak=standby_peak,
         sold_value=sold_value,
+        unwound_value=unwound_value,
+        borrowed_peak=borrowed_peak,
+        equity_beyond=paths.equity_beyond.copy(),
+        node_beyond=paths.node_beyond.copy(),
         obligations=keys,
         free_cash_close=trace_cash,
     )
+
+
+_ARRAY_FIELDS: Final = (
+    "path_ids",
+    "failed",
+    "failure_day",
+    "deadline",
+    "obligation",
+    "unmet",
+    "free_cash_at_failure",
+    "nav_at_failure",
+    "min_headroom",
+    "peak_obligation",
+    "standby_peak",
+    "sold_value",
+    "unwound_value",
+    "borrowed_peak",
+    "equity_beyond",
+    "node_beyond",
+)
 
 
 def concatenate(outcomes: list[PathOutcomes]) -> PathOutcomes:
@@ -974,19 +975,11 @@ def concatenate(outcomes: list[PathOutcomes]) -> PathOutcomes:
     if any(item.obligations != keys for item in outcomes):
         raise SizingError("outcomes of different books cannot be combined")
     traces = [item.free_cash_close for item in outcomes]
+    arrays = {
+        name: np.concatenate([getattr(item, name) for item in outcomes]) for name in _ARRAY_FIELDS
+    }
     return PathOutcomes(
-        path_ids=np.concatenate([item.path_ids for item in outcomes]),
-        failed=np.concatenate([item.failed for item in outcomes]),
-        failure_day=np.concatenate([item.failure_day for item in outcomes]),
-        deadline=np.concatenate([item.deadline for item in outcomes]),
-        obligation=np.concatenate([item.obligation for item in outcomes]),
-        unmet=np.concatenate([item.unmet for item in outcomes]),
-        free_cash_at_failure=np.concatenate([item.free_cash_at_failure for item in outcomes]),
-        nav_at_failure=np.concatenate([item.nav_at_failure for item in outcomes]),
-        min_headroom=np.concatenate([item.min_headroom for item in outcomes]),
-        peak_obligation=np.concatenate([item.peak_obligation for item in outcomes]),
-        standby_peak=np.concatenate([item.standby_peak for item in outcomes]),
-        sold_value=np.concatenate([item.sold_value for item in outcomes]),
+        **arrays,
         obligations=keys,
         free_cash_close=(
             None
@@ -1006,7 +999,6 @@ def simulate(
     root_seed: int,
     chunk: int,
     received_margin_restricted: bool = False,
-    buffer_restore: BufferRestore = BufferRestore.BORROW_FIRST,
 ) -> PathOutcomes:
     """Run paths ``0 .. n_paths - 1`` in blocks of at most ``chunk`` paths.
 
@@ -1019,7 +1011,6 @@ def simulate(
             scenario,
             policy,
             received_margin_restricted=received_margin_restricted,
-            buffer_restore=buffer_restore,
         )
         for block in path_blocks(
             path_model,

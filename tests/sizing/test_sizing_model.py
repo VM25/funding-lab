@@ -10,7 +10,9 @@ Treasuries T2 24 and T5 15; repo pool T5 25 and T10 20.
 import numpy as np
 import pytest
 from sizing_testing import (
+    CONFIG_DIR,
     HORIZON,
+    control_config,
     equity_path,
     named_scenario,
     rate_path,
@@ -19,15 +21,14 @@ from sizing_testing import (
     synthetic_parameters,
 )
 
+from marginbound.config.schema import FundConfig, load_fund_config
 from marginbound.sizing.model import (
-    BUFFER_RESTORE_NOTES,
-    BufferRestore,
     Deadline,
     ObligationClass,
     PathOutcomes,
     Policy,
     SizingOptions,
-    policy_note,
+    pledge_order,
     prepare_book,
     run_model,
 )
@@ -35,12 +36,20 @@ from marginbound.sizing.paths import DEFAULT_NODES, deterministic_paths, flat_pa
 from marginbound.sizing.sensitivities import FloatArray, SizingBook
 
 
-def _book(**options: object) -> SizingBook:
+def _book(config: FundConfig | None = None, **options: object) -> SizingBook:
     return prepare_book(
-        reference_config(),
+        reference_config() if config is None else config,
         synthetic_parameters(),
         SizingOptions(**options),  # type: ignore[arg-type]
     )
+
+
+def _control(**options: object) -> SizingBook:
+    return _book(control_config(), **options)
+
+
+def _grid_point(label: str) -> FundConfig:
+    return load_fund_config(CONFIG_DIR / "grid" / f"{label}.json")
 
 
 def _failure(outcome: PathOutcomes) -> tuple[int, Deadline, ObligationClass, str, float, float]:
@@ -158,28 +167,100 @@ def test_sizing_severe_flat_no_sales_fails_at_first_term_maturity() -> None:
     assert cash == pytest.approx(3.0, abs=1e-12)
 
 
-@pytest.mark.parametrize("policy", [Policy.BUFFER, Policy.WATERFALL])
-def test_sizing_severe_flat_survives_by_unwinding_on_notice(policy: Policy) -> None:
-    """Severe regime, flat market: acting on the non-renewal notices by unwinding pool
-    collateral for settlement on the maturity dates survives to day 30.
+@pytest.mark.parametrize("policy", [Policy.WATERFALL, Policy.BUFFER, Policy.BORROWED_BUFFER])
+def test_sizing_severe_flat_survives_by_raising_cash_ahead_of_maturities(policy: Policy) -> None:
+    """Severe regime, flat market, reference: the selling policies survive to day 30.
 
-    Buffer: day 5 sells 10 + 3 - 0 = 13.00 of T2 (3.00 is tomorrow's overnight not rolled
-    at today's 0.25), so free cash is 13.00 from day 6; on day 9 it unwinds 10 + 12 - 13 =
-    9.00 of pool collateral against term 1, applied on day 10 with 3.00 of cash; day 19
-    unwinds 12.00 against term 2. Free cash ends at 10.00.
+    Day 5: 12.00 not rolled is paid from 10.00 cash and a standby draw of 2.00; tomorrow's
+    overnight not rolled at today's 0.25 is 0.75 x 4 = 3.00. Free Treasuries are sold
+    first (shortest first), so the reference raises every amount from free T2 and T5 and
+    never needs an unwind:
+
+    - waterfall: 3.00 sold on day 5; on day 9 (the business day before term 1 matures)
+      12 - 3 = 9.00; on day 19 12.00: 24.00 of proceeds, free cash 0.00 from day 10;
+    - buffer and borrowed buffer: 3 + 10 = 13.00 on day 5 (free cash 13.00 from day 6),
+      9.00 on day 9 and 12.00 on day 19: 34.00, free cash 10.00 from day 10. With
+      availability 0 from onset the borrowed buffer cannot borrow, so it sells as the
+      buffer does.
     """
     outcome = run_model(_book(), flat_paths(HORIZON), named_scenario("severe"), policy, trace=True)
     assert not outcome.failed[0]
-    if policy is Policy.BUFFER:
+    assert outcome.unwound_value[0] == 0.0
+    if policy is Policy.WATERFALL:
+        assert outcome.sold_value[0] == pytest.approx(24.0, abs=1e-9)
+        assert _cash(outcome)[6] == pytest.approx(3.0, abs=1e-9)
+        assert _cash(outcome)[HORIZON] == pytest.approx(0.0, abs=1e-9)
+    else:
+        assert outcome.sold_value[0] == pytest.approx(34.0, abs=1e-9)
         assert _cash(outcome)[6] == pytest.approx(13.0, abs=1e-9)
         assert _cash(outcome)[HORIZON] == pytest.approx(10.0, abs=1e-9)
 
 
-def test_sizing_right_way_control_receives_margin_on_equity_rise() -> None:
-    """Right-way control (forwards long): equity +40% gives V_A = +8.00 and V_B = +4.00,
-    received at the day-2 cash deadline: free cash 10.00 + 12.00 = 22.00 from day 2."""
+def test_sizing_severe_flat_unwinds_where_free_treasuries_fall_short() -> None:
+    """Severe regime, flat market, 2.4x leverage with cash 10 (free T2 31.73; repo pool T2
+    23.60, T5 84.44, T10 42.22; term tranches 62.00 each; independent amount 4.57 and 3.07
+    against 4.80 and 3.20 of T2 posted).
+
+    No sales: day 5 pays 12.00 from 10.00 cash and 2.00 of standby; term 1 (62.00) fails
+    on day 10 against the remaining standby 3.00: 59.00 unmet.
+
+    Waterfall: day 5 sets aside T2 for tomorrow's independent-amount calls at the notified
+    multiplier 1.5 ((6.855 - 4.704) / 0.98 and (4.605 - 3.136) / 0.98) and sells 3.00 of T2
+    net of the severe cost 0.25%. Day 9 needs 62 - 3 = 59.00: the remaining free T2,
+    31.73 - 2 / 0.93 - 3 / 0.9975 - 2.151 / 0.98 - 1.469 / 0.98 = 22.8781, raises 22.8209;
+    the rest, 36.1791, is unwound from the pool (T2, then T10). Day 19 unwinds 62.00 against
+    term 2. Unwound 98.1791 of 124.00 raised; no failure.
+    """
+    book = _book(_grid_point("lev24-cash10"))
+    severe = named_scenario("severe")
+    held = run_model(book, flat_paths(HORIZON), severe, Policy.NO_SALES)
+    day, deadline, obligation, _, unmet, cash = _failure(held)
+    assert (day, deadline, obligation) == (10, Deadline.SECURITIES, ObligationClass.TERM_REPO)
+    assert unmet == pytest.approx(59.0, abs=1e-9)
+    assert cash == pytest.approx(3.0, abs=1e-9)
+    sold = run_model(book, flat_paths(HORIZON), severe, Policy.WATERFALL)
+    assert not sold.failed[0]
+    free_t2 = 31.73 - 2.0 / 0.93 - 3.0 / 0.9975 - 2.151 / 0.98 - 1.469 / 0.98
+    assert sold.sold_value[0] == pytest.approx(124.0, abs=1e-9)
+    assert sold.unwound_value[0] == pytest.approx(124.0 - 3.0 - free_t2 * 0.9975, abs=1e-9)
+
+
+def test_sizing_coverage_deficit_in_securities_then_cash() -> None:
+    """6.4x leverage, cash 10, flat, independent-amount multiplier 1.5 effective day 6.
+
+    Dealer A: 8.45 x 1.5 = 12.675 against 8.80 x 0.98 = 8.624 posted: 4.051 called. Dealer
+    B: 6.95 x 1.5 = 10.425 against 7.25 x 0.98 = 7.105: 3.32. The free T2 of 2.63 counts
+    2.5774 and is delivered to Dealer A in the securities window; A's remaining 1.4736 and
+    B's 3.32 are paid in cash at the cash deadline: free cash 10 - 4.7936 = 5.2064.
+    """
     outcome = run_model(
-        _book(right_way_control=True),
+        _book(_grid_point("lev64-cash10")),
+        flat_paths(HORIZON),
+        scenario(onset_day=5, multiplier=1.5),
+        Policy.NO_SALES,
+        trace=True,
+    )
+    assert not outcome.failed[0]
+    a_cash = 8.45 * 1.5 - 8.8 * 0.98 - 2.63 * 0.98
+    b_cash = 6.95 * 1.5 - 7.25 * 0.98
+    assert _cash(outcome)[5] == pytest.approx(10.0, abs=1e-9)
+    assert _cash(outcome)[6] == pytest.approx(10.0 - a_cash - b_cash, abs=1e-9)
+
+
+def test_sizing_pledge_order_is_shortest_first() -> None:
+    book = _book()
+    assert [book.line_ids[i] for i in pledge_order(book)] == ["T2", "T5", "T10"]
+
+
+def test_sizing_right_way_control_receives_margin_on_equity_rise() -> None:
+    """Right-way control configuration (config/control.json: forwards long, swaps receive
+    fixed): equity +40% gives V_A = +8.00 and V_B = +4.00, received at the day-2 cash
+    deadline: free cash 10.00 + 12.00 = 22.00 from day 2."""
+    book = _control()
+    assert book.name == "control"
+    np.testing.assert_allclose(book.equity_delta, [20.0, 10.0])
+    outcome = run_model(
+        _control(),
         equity_path({1: 1.4}),
         named_scenario("normal"),
         Policy.NO_SALES,
@@ -198,11 +279,9 @@ def test_sizing_restricted_margin_stays_out_of_free_cash() -> None:
     10.00 throughout.
     """
     path = equity_path({1: 1.4, 2: 1.0})
-    usable = run_model(
-        _book(right_way_control=True), path, named_scenario("normal"), Policy.NO_SALES, trace=True
-    )
+    usable = run_model(_control(), path, named_scenario("normal"), Policy.NO_SALES, trace=True)
     restricted = run_model(
-        _book(right_way_control=True),
+        _control(),
         path,
         named_scenario("normal"),
         Policy.NO_SALES,
@@ -266,7 +345,7 @@ def test_sizing_standby_refused_below_nav_floor() -> None:
     with a standby draw of 2.00.
     """
     refused = run_model(
-        _book(right_way_control=True),
+        _control(),
         equity_path({1: 0.5}),
         scenario(availability=0.0),
         Policy.NO_SALES,
@@ -281,7 +360,7 @@ def test_sizing_standby_refused_below_nav_floor() -> None:
     assert unmet == pytest.approx(5.0, abs=1e-12)
     assert refused.standby_peak[0] == 0.0
     granted = run_model(
-        _book(right_way_control=True),
+        _control(),
         equity_path({1: 0.6}),
         scenario(availability=0.0),
         Policy.NO_SALES,
@@ -313,32 +392,27 @@ def test_sizing_tightened_flat_survives_every_policy() -> None:
         assert not outcome.failed[0]
 
 
-def test_sizing_buffer_borrow_first_builds_borrowing_due_at_onset() -> None:
-    """Buffer, equity +40% at close 1, onset day 5 with availability 0 there, standby 0.
+def test_sizing_borrowed_buffer_fails_where_buffer_survives() -> None:
+    """Equity +40% at close 1, onset day 5 with availability 0 there, standby 0.
 
-    Day 2: calls 8.00 + 4.00 = 12.00 against 10.00; the waterfall borrows 2.00 and ends the
-    day at 0.00. Restoring the 10.00 opening level:
+    Day 2: calls 8.00 + 4.00 = 12.00 against 10.00; both policies borrow 2.00 for the day
+    and end it at 0.00 before restoring the 10.00 opening level:
 
-    - borrow_first borrows a further 10.00: free cash 10.00 at the end of day 2,
+    - borrowed buffer borrows a further 10.00: free cash 10.00 at the end of day 2,
       incremental borrowing 12.00. On day 5 availability is 0, so the 12.00 is due in the
       securities window against 10.00: failure, 2.00 unmet.
-    - sell_first and sell_only sell T2 sized to 10.00 of proceeds net of the normal cost
-      at prior-close prices; with rates flat the day-2 close prices are the same, so 10.00
-      is received on day 3: free cash 0.00 at the end of day 2 and 10.00 at the end of
-      day 3. On day 5 the 2.00 of incremental borrowing is repaid from 10.00; no failure.
+    - buffer sells T2 sized to 10.00 of proceeds net of the normal cost at prior-close
+      prices; with rates flat the day-2 close prices are the same, so 10.00 is received on
+      day 3: free cash 0.00 at the end of day 2 and 10.00 at the end of day 3. On day 5 the
+      2.00 of incremental borrowing is repaid from 10.00 and a further 2.00 of T2 is sold
+      to restore the level: 12.00 sold in all; no failure.
     """
     path = equity_path({1: 1.4})
     terms = scenario(onset_day=5, availability=0.0)
-    borrow = run_model(
-        _book(standby_limit=0.0),
-        path,
-        terms,
-        Policy.BUFFER,
-        buffer_restore=BufferRestore.BORROW_FIRST,
-        trace=True,
-    )
-    assert _cash(borrow)[2] == pytest.approx(10.0, abs=1e-9)
-    day, deadline, obligation, counterparty, unmet, cash = _failure(borrow)
+    borrowed = run_model(_book(standby_limit=0.0), path, terms, Policy.BORROWED_BUFFER, trace=True)
+    assert _cash(borrowed)[2] == pytest.approx(10.0, abs=1e-9)
+    assert borrowed.borrowed_peak[0] == pytest.approx(12.0, abs=1e-9)
+    day, deadline, obligation, counterparty, unmet, cash = _failure(borrowed)
     assert (day, deadline, obligation, counterparty) == (
         5,
         Deadline.SECURITIES,
@@ -347,37 +421,13 @@ def test_sizing_buffer_borrow_first_builds_borrowing_due_at_onset() -> None:
     )
     assert unmet == pytest.approx(2.0, abs=1e-9)
     assert cash == pytest.approx(10.0, abs=1e-9)
-    for restore in (BufferRestore.SELL_FIRST, BufferRestore.SELL_ONLY):
-        sold = run_model(
-            _book(standby_limit=0.0),
-            path,
-            terms,
-            Policy.BUFFER,
-            buffer_restore=restore,
-            trace=True,
-        )
-        assert not sold.failed[0]
-        assert _cash(sold)[2] == pytest.approx(0.0, abs=1e-9)
-        assert _cash(sold)[3] == pytest.approx(10.0, abs=1e-9)
-        assert sold.sold_value[0] >= 10.0 - 1e-9
-
-
-def test_sizing_buffer_restore_has_no_effect_on_other_policies() -> None:
-    """The restoration order applies to the buffer policy alone."""
-    path = equity_path({1: 1.4})
-    terms = scenario(onset_day=5, availability=0.0)
-    for policy in (Policy.WATERFALL, Policy.NO_SALES):
-        runs = [
-            run_model(_book(standby_limit=0.0), path, terms, policy, buffer_restore=r, trace=True)
-            for r in BufferRestore
-        ]
-        for other in runs[1:]:
-            np.testing.assert_array_equal(_cash(other), _cash(runs[0]))
-            assert other.failed[0] == runs[0].failed[0]
-        assert policy_note(policy) is None
-    assert {policy_note(Policy.BUFFER, r) for r in BufferRestore} == set(
-        BUFFER_RESTORE_NOTES.values()
-    )
+    sold = run_model(_book(standby_limit=0.0), path, terms, Policy.BUFFER, trace=True)
+    assert not sold.failed[0]
+    assert _cash(sold)[2] == pytest.approx(0.0, abs=1e-9)
+    assert _cash(sold)[3] == pytest.approx(10.0, abs=1e-9)
+    assert sold.sold_value[0] == pytest.approx(12.0, abs=1e-9)
+    assert _cash(sold)[HORIZON] == pytest.approx(10.0, abs=1e-9)
+    assert sold.borrowed_peak[0] == pytest.approx(2.0, abs=1e-9)
 
 
 def test_sizing_variation_margin_order_by_amount_called() -> None:
@@ -398,7 +448,7 @@ def test_sizing_variation_margin_order_by_amount_called() -> None:
     nodes = np.zeros((1, HORIZON + 1, len(DEFAULT_NODES)))
     nodes[0, 2:, DEFAULT_NODES.index(5.0)] = rise
     outcome = run_model(
-        _book(right_way_control=True, standby_limit=0.0),
+        _control(standby_limit=0.0),
         deterministic_paths(ratio, nodes),
         scenario(availability=0.0),
         Policy.NO_SALES,

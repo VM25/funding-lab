@@ -8,6 +8,11 @@ Intervals on the failure share:
 With zero failures only the statement "no failure observed" and the one-sided upper bound
 are reported: a zero count is never a zero share and never a statement that failure is
 impossible.
+
+Tail attribution: the share of failing paths, and of all paths, on which some one-day
+equity log return or node change lies outside the full-sample extremes stored in the
+parameter file (above the largest or below the smallest), over the simulated horizon.
+Equity moves are compared only when the parameter file states equity extremes.
 """
 
 from __future__ import annotations
@@ -112,6 +117,68 @@ def incidence(failures: int, paths: int) -> Incidence:
     )
 
 
+TAIL_STATEMENT: Final = (
+    "paths with a one-day equity log return or node change outside the full-sample "
+    "extremes of the parameter file, over the simulated horizon"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TailAttribution:
+    """Paths whose largest one-day move lies outside the sample extremes.
+
+    Attributes:
+        statement: Definition of the attribution.
+        equity_compared: Whether equity moves were compared (equity extremes stated).
+        paths_beyond: Paths with an equity or node move outside the extremes.
+        share_of_paths: ``paths_beyond`` over all paths.
+        paths_beyond_equity: Paths with an equity move outside the extremes.
+        paths_beyond_nodes: Paths with a node move outside the extremes.
+        failures_beyond: Failing paths with an equity or node move outside the extremes.
+        share_of_failures: ``failures_beyond`` over failing paths; ``None`` without failures.
+        failures_beyond_equity: Failing paths with an equity move outside the extremes.
+        failures_beyond_nodes: Failing paths with a node move outside the extremes.
+    """
+
+    statement: str
+    equity_compared: bool
+    paths_beyond: int
+    share_of_paths: float
+    paths_beyond_equity: int
+    paths_beyond_nodes: int
+    failures_beyond: int
+    share_of_failures: float | None
+    failures_beyond_equity: int
+    failures_beyond_nodes: int
+
+
+def tail_attribution(outcomes: PathOutcomes, *, equity_compared: bool) -> TailAttribution:
+    """Tail attribution of a run.
+
+    Raises:
+        SummaryError: If the run has no paths.
+    """
+    n = int(outcomes.failed.shape[0])
+    if n == 0:
+        raise SummaryError("a run needs at least one path")
+    beyond = outcomes.equity_beyond | outcomes.node_beyond
+    failed = outcomes.failed
+    count = int(np.sum(failed))
+    failures_beyond = int(np.sum(beyond & failed))
+    return TailAttribution(
+        statement=TAIL_STATEMENT,
+        equity_compared=equity_compared,
+        paths_beyond=int(np.sum(beyond)),
+        share_of_paths=float(np.mean(beyond)),
+        paths_beyond_equity=int(np.sum(outcomes.equity_beyond)),
+        paths_beyond_nodes=int(np.sum(outcomes.node_beyond)),
+        failures_beyond=failures_beyond,
+        share_of_failures=failures_beyond / count if count else None,
+        failures_beyond_equity=int(np.sum(outcomes.equity_beyond & failed)),
+        failures_beyond_nodes=int(np.sum(outcomes.node_beyond & failed)),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RunSummary:
     """Summary of a run.
@@ -128,6 +195,7 @@ class RunSummary:
         positive_nav_share_of_failures: Share of failing paths whose first-order NAV at the
             close of the failure day is positive; ``None`` without failures.
         mean_unmet: Mean unmet amount over failing paths; ``None`` without failures.
+        tail: Tail attribution.
         simplifications: Stated simplifications of the model.
     """
 
@@ -139,6 +207,7 @@ class RunSummary:
     peak_obligation_quantiles: dict[str, float]
     positive_nav_share_of_failures: float | None
     mean_unmet: float | None
+    tail: TailAttribution
     simplifications: tuple[str, ...] = SIMPLIFICATIONS
 
 
@@ -150,8 +219,12 @@ def _quantiles(values: FloatArray) -> dict[str, float]:
     }
 
 
-def summarise(outcomes: PathOutcomes) -> RunSummary:
+def summarise(outcomes: PathOutcomes, *, equity_compared: bool) -> RunSummary:
     """Summary of the outcomes of a run.
+
+    Args:
+        outcomes: Outcomes of the run.
+        equity_compared: Whether the paths compared equity moves with stated extremes.
 
     Raises:
         SummaryError: If the run has no paths.
@@ -179,6 +252,7 @@ def summarise(outcomes: PathOutcomes) -> RunSummary:
             float(np.mean(outcomes.nav_at_failure[failed] > 0.0)) if count else None
         ),
         mean_unmet=float(np.mean(outcomes.unmet[failed])) if count else None,
+        tail=tail_attribution(outcomes, equity_compared=equity_compared),
     )
 
 

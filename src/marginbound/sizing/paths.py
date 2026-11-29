@@ -1,21 +1,31 @@
 """Market paths for liquidity sizing.
 
-Dynamics per business day ``t`` (one draw per business day, whatever the calendar gap):
+Dynamics per business day ``t`` (one draw per business day, whatever the calendar gap).
+The nine-dimensional innovation ``x_t = (dz_t, e_t)`` holds the eight zero-rate node
+changes (decimals) and the equity log return, with mean zero and the covariance ``Omega``
+of the covariance regime:
 
-- rate factors and equity: ``x_t = (f1, f2, f3, e)`` with mean zero and covariance
-  ``Sigma`` of the covariance regime; Gaussian ``x = C G`` with ``C C' = Sigma``, or
-  multivariate Student-t ``x = A G / sqrt(W / nu)`` with ``A A' = Sigma (nu - 2) / nu`` and
-  ``W`` chi-square with ``nu`` degrees of freedom, so the covariance is ``Sigma``;
-- node changes: ``dz_t = L f_t + eta_t``, with ``L`` the loadings and ``eta`` an
-  independent normal residual per node with the regime's residual variance;
-- equity: ``ln(S_t / S_{t-1}) = e_t``. The overnight carry is omitted, consistently with
-  a first-order model that carries no interest.
+- Gaussian: ``x = C G`` with ``C C' = Omega`` and ``G`` standard normal;
+- multivariate Student-t: ``x = A G / sqrt(W / nu)`` with ``A A' = Omega / k``, ``W``
+  chi-square with the regime's ``nu`` degrees of freedom shared by all nine components and
+  truncated below at the regime's truncation point ``w_q``, and ``k`` the regime's scale
+  adjustment, so the covariance of ``x`` is exactly ``Omega``. ``W`` is drawn by inverse
+  transform, ``W = F^{-1}(q + (1 - q) U)`` with ``F`` the chi-square distribution function,
+  ``q`` the truncation quantile and ``U`` uniform.
+
+Node changes cumulate directly: ``z_t - z_0 = sum_{s <= t} dz_s``. Equity:
+``ln(S_t / S_{t-1}) = e_t``; the overnight carry is omitted, consistently with a
+first-order model that carries no interest.
 
 Random numbers come from a counter-based Philox stream keyed by the root seed and the
 source label. Path ``n`` occupies its own block of the counter space, starting at
 ``n * words_per_path``, so path ``n`` is identical for any path count, starting path or
-chunking. Within a block, day ``t`` uses words ``13 (t - 1)`` to ``13 t - 1``: four normals
-for ``G``, eight normals for the residuals and one uniform for ``W``.
+chunking. Within a block, day ``t`` uses words ``10 (t - 1)`` to ``10 t - 1``: nine normals
+for ``G`` and one uniform for ``W``; under the Gaussian the uniform is not used.
+
+Each path also records whether any one-day equity log return or node change lies outside
+the full-sample extremes of the parameter file (beyond the largest or below the smallest),
+for tail attribution.
 """
 
 from __future__ import annotations
@@ -30,6 +40,8 @@ from scipy import special
 
 from marginbound.calibration.backtest import stream_key
 from marginbound.calibration.parameters import (
+    INNOVATION_COMPONENTS,
+    NODE_COMPONENTS,
     REGIME_NAMES,
     DistributionName,
     ParameterFile,
@@ -37,17 +49,21 @@ from marginbound.calibration.parameters import (
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
+BoolArray = npt.NDArray[np.bool_]
 
 MARKET_SOURCE: Final = "sizing.market"
 DEFAULT_ROOT_SEED: Final = 20251231
 """Root seed of the sizing runs: the as-of date."""
-WORDS_PER_DAY: Final = 13
-"""Raw 64-bit words per path and day: 4 factor normals, 8 residual normals, 1 uniform."""
+N_COMPONENTS: Final = len(INNOVATION_COMPONENTS)
+N_NODES: Final = len(NODE_COMPONENTS)
+EQUITY_COLUMN: Final = N_NODES
+"""Column of the equity log return in the innovation vector."""
+WORDS_PER_DAY: Final = N_COMPONENTS + 1
+"""Raw 64-bit words per path and day: nine normals and one uniform."""
 WORDS_PER_COUNTER: Final = 4
 """Philox produces four 64-bit words per counter increment."""
 DEFAULT_NODES: Final = (2.0, 5.0, 10.0)
 """Nodes kept by default: those of the Treasury lines and of the swaps."""
-_N_FACTORS: Final = 3
 _UNIFORM_SCALE: Final = 2.0**-53
 
 
@@ -65,12 +81,18 @@ class MarketPaths:
         node_change: Cumulative zero-rate change in decimals, shape (paths, days + 1,
             nodes); column 0 is zero.
         node_years: Maturities of the node columns.
+        equity_beyond: Whether a one-day equity log return of the path lies outside the
+            sample extremes, shape (paths,).
+        node_beyond: Whether a one-day change at any of the eight nodes lies outside the
+            sample extremes, shape (paths,).
     """
 
     path_ids: IntArray
     equity_ratio: FloatArray
     node_change: FloatArray
     node_years: tuple[float, ...]
+    equity_beyond: BoolArray
+    node_beyond: BoolArray
 
     @property
     def n_paths(self) -> int:
@@ -84,20 +106,62 @@ class MarketPaths:
 
 
 @dataclass(frozen=True, slots=True)
+class SampleExtremes:
+    """Full-sample one-day extremes, decimals for nodes and log returns for equity.
+
+    ``equity_smallest`` and ``equity_largest`` are ``None`` when the parameter file has no
+    equity return series; equity moves are then not compared.
+    """
+
+    node_smallest: FloatArray
+    node_largest: FloatArray
+    equity_smallest: float | None
+    equity_largest: float | None
+
+    @property
+    def equity_available(self) -> bool:
+        """Whether equity extremes are stated."""
+        return self.equity_smallest is not None and self.equity_largest is not None
+
+
+def sample_extremes(parameters: ParameterFile) -> SampleExtremes:
+    """Sample extremes stored in the parameter file."""
+    block = parameters.sample_extremes
+    return SampleExtremes(
+        node_smallest=np.array(block.node_smallest, dtype=np.float64),
+        node_largest=np.array(block.node_largest, dtype=np.float64),
+        equity_smallest=block.equity_smallest,
+        equity_largest=block.equity_largest,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class PathModel:
-    """Parameters of the daily dynamics for one covariance regime."""
+    """Parameters of the daily dynamics for one covariance regime.
+
+    Attributes:
+        regime: Covariance regime name.
+        distribution: Innovation law.
+        nu: Degrees of freedom of the regime.
+        truncation_quantile: Lower truncation quantile ``q`` of the mixing variable.
+        truncation_point: ``w_q``, the ``q`` quantile of chi-square(``nu``).
+        scale_adjustment: ``k`` with ``A A' = Omega / k``.
+        matrix: ``C`` (Gaussian) or ``A`` (Student-t), 9 x 9 lower triangular.
+        node_years: Node maturities kept in the paths.
+        all_node_years: Maturities of the eight nodes of the innovation vector.
+        extremes: Sample extremes for tail attribution.
+    """
 
     regime: str
     distribution: DistributionName
     nu: float
-    factor_matrix: FloatArray
-    """``C`` (Gaussian) or ``A`` (Student-t), 4 x 4 lower triangular."""
-    loadings: FloatArray
-    """Loadings of the kept nodes, shape (nodes, 3)."""
-    residual_sd: FloatArray
-    """Residual standard deviation of the kept nodes, decimals."""
+    truncation_quantile: float
+    truncation_point: float
+    scale_adjustment: float
+    matrix: FloatArray
     node_years: tuple[float, ...]
     all_node_years: tuple[float, ...]
+    extremes: SampleExtremes
 
 
 def path_model(
@@ -128,25 +192,25 @@ def path_model(
     law: DistributionName = (
         parameters.distribution.selected if distribution is None else distribution
     )
-    nu = parameters.distribution.nu
-    sigma = np.array(regimes[regime].sigma, dtype=np.float64)
-    scale = sigma * ((nu - 2.0) / nu) if law == "student_t" else sigma
+    spec = regimes[regime]
+    omega = np.array(spec.omega, dtype=np.float64)
+    k = spec.mixing.scale_adjustment
+    scale = omega / k if law == "student_t" else omega
     try:
-        factor_matrix = np.linalg.cholesky(scale)
+        matrix = np.linalg.cholesky(scale)
     except np.linalg.LinAlgError as exc:
         raise PathError(f"covariance of regime {regime} is not positive definite") from exc
-    columns = [all_nodes.index(node) for node in nodes]
-    loadings = np.array(parameters.loadings, dtype=np.float64)[columns, :]
-    residual = np.array(regimes[regime].node_residual_variance, dtype=np.float64)[columns]
     return PathModel(
         regime=regime,
         distribution=law,
-        nu=nu,
-        factor_matrix=factor_matrix,
-        loadings=loadings,
-        residual_sd=np.sqrt(residual),
+        nu=spec.nu,
+        truncation_quantile=spec.mixing.truncation_quantile,
+        truncation_point=spec.mixing.truncation_point,
+        scale_adjustment=k,
+        matrix=matrix,
         node_years=nodes,
         all_node_years=all_nodes,
+        extremes=sample_extremes(parameters),
     )
 
 
@@ -173,6 +237,69 @@ def _uniform(words: npt.NDArray[np.uint64]) -> FloatArray:
     return (top + 0.5) * _UNIFORM_SCALE
 
 
+def truncated_chi2_inverse(
+    uniform: FloatArray, nu: float, truncation_quantile: float, truncation_point: float
+) -> FloatArray:
+    """Chi-square(``nu``) conditioned on ``W >= w_q``, by inverse transform.
+
+    ``W = F^{-1}(q + (1 - q) U)``; the result is floored at ``w_q`` against rounding.
+    """
+    probability = truncation_quantile + (1.0 - truncation_quantile) * uniform
+    w: FloatArray = np.maximum(2.0 * special.gammaincinv(nu / 2.0, probability), truncation_point)
+    return w
+
+
+def beyond_extremes(
+    innovations: FloatArray, extremes: SampleExtremes
+) -> tuple[BoolArray, BoolArray]:
+    """Whether any one-day equity move or node move of each path lies outside the extremes.
+
+    Args:
+        innovations: Daily innovations, shape (paths, days, 9).
+        extremes: Sample extremes.
+
+    Returns:
+        Equity flags and node flags, each of shape (paths,).
+    """
+    nodes = innovations[:, :, :N_NODES]
+    node_out = np.any(
+        (nodes > extremes.node_largest[None, None, :])
+        | (nodes < extremes.node_smallest[None, None, :]),
+        axis=(1, 2),
+    )
+    if extremes.equity_smallest is None or extremes.equity_largest is None:
+        return np.zeros(innovations.shape[0], dtype=np.bool_), node_out
+    equity = innovations[:, :, EQUITY_COLUMN]
+    equity_out = np.any(
+        (equity > extremes.equity_largest) | (equity < extremes.equity_smallest), axis=1
+    )
+    return equity_out, node_out
+
+
+def innovations(
+    model: PathModel, *, root_seed: int, path_start: int, n_paths: int, n_days: int
+) -> FloatArray:
+    """Daily innovations of a block of paths, shape (paths, days, 9).
+
+    Raises:
+        PathError: If the counts are not positive.
+    """
+    words = raw_words(root_seed, path_start, n_paths, n_days)
+    block = words[:, : WORDS_PER_DAY * n_days].reshape(n_paths, n_days, WORDS_PER_DAY)
+    uniforms = _uniform(block)
+    gaussian = special.ndtri(uniforms[:, :, :N_COMPONENTS])
+    x: FloatArray = np.einsum("ij,ptj->pti", model.matrix, gaussian)
+    if model.distribution == "student_t":
+        w = truncated_chi2_inverse(
+            uniforms[:, :, N_COMPONENTS],
+            model.nu,
+            model.truncation_quantile,
+            model.truncation_point,
+        )
+        x = x / np.sqrt(w / model.nu)[:, :, None]
+    return x
+
+
 def simulate_paths(
     model: PathModel,
     *,
@@ -186,31 +313,22 @@ def simulate_paths(
     Raises:
         PathError: If the counts are not positive.
     """
-    words = raw_words(root_seed, path_start, n_paths, n_days)
-    block = words[:, : WORDS_PER_DAY * n_days].reshape(n_paths, n_days, WORDS_PER_DAY)
-    uniforms = _uniform(block)
-    normals = special.ndtri(uniforms[:, :, :12])
-    gaussian = normals[:, :, :4]
-    residual_normals = normals[:, :, 4:12]
-    innovations = np.einsum("ij,ptj->pti", model.factor_matrix, gaussian)
-    if model.distribution == "student_t":
-        chi2 = 2.0 * special.gammaincinv(model.nu / 2.0, uniforms[:, :, 12])
-        innovations = innovations / np.sqrt(chi2 / model.nu)[:, :, None]
-    factors = innovations[:, :, :_N_FACTORS]
-    equity_log = innovations[:, :, _N_FACTORS]
+    x = innovations(
+        model, root_seed=root_seed, path_start=path_start, n_paths=n_paths, n_days=n_days
+    )
+    equity_out, node_out = beyond_extremes(x, model.extremes)
     kept = [model.all_node_years.index(node) for node in model.node_years]
-    eta = residual_normals[:, :, kept] * model.residual_sd[None, None, :]
-    dz = np.einsum("jf,ptf->ptj", model.loadings, factors) + eta
-
     equity_ratio = np.ones((n_paths, n_days + 1))
-    equity_ratio[:, 1:] = np.exp(np.cumsum(equity_log, axis=1))
+    equity_ratio[:, 1:] = np.exp(np.cumsum(x[:, :, EQUITY_COLUMN], axis=1))
     node_change = np.zeros((n_paths, n_days + 1, len(model.node_years)))
-    node_change[:, 1:, :] = np.cumsum(dz, axis=1)
+    node_change[:, 1:, :] = np.cumsum(x[:, :, kept], axis=1)
     return MarketPaths(
         path_ids=np.arange(path_start, path_start + n_paths, dtype=np.int64),
         equity_ratio=equity_ratio,
         node_change=node_change,
         node_years=model.node_years,
+        equity_beyond=equity_out,
+        node_beyond=node_out,
     )
 
 
@@ -237,6 +355,8 @@ def deterministic_paths(
 ) -> MarketPaths:
     """Paths from given cumulative moves, for scenarios and tests.
 
+    The tail flags are false.
+
     Args:
         equity_ratio: ``S_t / S0`` for days 0..n, shape (paths, days + 1).
         node_change: Cumulative node changes, shape (paths, days + 1, nodes).
@@ -249,11 +369,14 @@ def deterministic_paths(
         raise PathError("equity ratios and node changes must share paths and days")
     if not (np.all(equity_ratio[:, 0] == 1.0) and np.all(node_change[:, 0, :] == 0.0)):
         raise PathError("day 0 must be the as-of state")
+    n = equity_ratio.shape[0]
     return MarketPaths(
-        path_ids=np.arange(equity_ratio.shape[0], dtype=np.int64),
+        path_ids=np.arange(n, dtype=np.int64),
         equity_ratio=np.asarray(equity_ratio, dtype=np.float64),
         node_change=np.asarray(node_change, dtype=np.float64),
         node_years=node_years,
+        equity_beyond=np.zeros(n, dtype=np.bool_),
+        node_beyond=np.zeros(n, dtype=np.bool_),
     )
 
 

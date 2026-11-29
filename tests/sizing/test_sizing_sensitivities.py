@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
-from sizing_testing import reference_config, synthetic_parameters
+from sizing_testing import control_config, reference_config, synthetic_parameters
 
-from marginbound.sizing.model import SizingOptions, prepare_book
+from marginbound.sizing.model import prepare_book
 from marginbound.sizing.sensitivities import (
     first_order_nav,
     netting_set_values,
@@ -33,12 +33,16 @@ def test_sizing_reference_book() -> None:
 
 
 def test_sizing_control_book_flips_every_direction() -> None:
+    """The control configuration file has every forward long and every swap receiving
+    fixed, with holdings and terms unchanged."""
     reference = prepare_book(reference_config(), synthetic_parameters())
-    control = prepare_book(
-        reference_config(), synthetic_parameters(), SizingOptions(right_way_control=True)
-    )
+    control = prepare_book(control_config(), synthetic_parameters())
+    assert control.name == "control"
     np.testing.assert_allclose(control.equity_delta, -reference.equity_delta)
     np.testing.assert_allclose(control.rate_delta_per_bp, -reference.rate_delta_per_bp)
+    np.testing.assert_allclose(control.free, reference.free)
+    np.testing.assert_allclose(control.repo_pool, reference.repo_pool)
+    assert control.standby_limit == reference.standby_limit
 
 
 def test_sizing_values_and_prices() -> None:

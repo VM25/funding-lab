@@ -13,6 +13,7 @@ from marginbound.sizing.summary import (
     clopper_pearson_upper,
     incidence,
     summarise,
+    tail_attribution,
     wilson_interval,
 )
 
@@ -52,6 +53,64 @@ def test_sizing_invalid_counts_are_rejected() -> None:
         wilson_interval(0, 0)
 
 
+def _outcomes(
+    failed: list[bool], equity_beyond: list[bool], node_beyond: list[bool]
+) -> PathOutcomes:
+    n = len(failed)
+    keys = (
+        ObligationKey(ObligationClass.TERM_REPO, "lender", Deadline.SECURITIES, "term_1"),
+        ObligationKey(ObligationClass.VARIATION_MARGIN, "dealer_b", Deadline.CASH),
+    )
+    mask = np.array(failed)
+    return PathOutcomes(
+        path_ids=np.arange(n),
+        failed=mask,
+        failure_day=np.where(mask, 2, 0),
+        deadline=np.where(mask, 2, 0),
+        obligation=np.where(mask, 1, -1),
+        unmet=np.where(mask, 1.0, 0.0),
+        free_cash_at_failure=np.zeros(n),
+        nav_at_failure=np.full(n, 90.0),
+        min_headroom=np.where(mask, -1.0, 5.0),
+        peak_obligation=np.ones(n),
+        standby_peak=np.zeros(n),
+        sold_value=np.zeros(n),
+        unwound_value=np.zeros(n),
+        borrowed_peak=np.zeros(n),
+        equity_beyond=np.array(equity_beyond),
+        node_beyond=np.array(node_beyond),
+        obligations=keys,
+    )
+
+
+def test_sizing_tail_attribution_constructed_case() -> None:
+    """Eight paths, four failing. Beyond the extremes: path 0 (equity, failing), path 1
+    (nodes, failing), path 2 (both, failing), path 5 (nodes, surviving). Failing paths
+    beyond: 3 of 4 = 0.75; all paths beyond: 4 of 8 = 0.5; by component among failures:
+    equity 2 (paths 0 and 2), nodes 2 (paths 1 and 2)."""
+    outcomes = _outcomes(
+        failed=[True, True, True, True, False, False, False, False],
+        equity_beyond=[True, False, True, False, False, False, False, False],
+        node_beyond=[False, True, True, False, False, True, False, False],
+    )
+    tail = tail_attribution(outcomes, equity_compared=True)
+    assert (tail.failures_beyond, tail.share_of_failures) == (3, 0.75)
+    assert (tail.paths_beyond, tail.share_of_paths) == (4, 0.5)
+    assert (tail.failures_beyond_equity, tail.failures_beyond_nodes) == (2, 2)
+    assert (tail.paths_beyond_equity, tail.paths_beyond_nodes) == (2, 3)
+    assert tail.equity_compared
+    assert summarise(outcomes, equity_compared=True).tail == tail
+
+
+def test_sizing_tail_attribution_without_failures() -> None:
+    """No failure: the share of failures is not defined; the share of all paths is."""
+    outcomes = _outcomes([False, False], [False, False], [True, False])
+    tail = tail_attribution(outcomes, equity_compared=False)
+    assert tail.share_of_failures is None
+    assert tail.share_of_paths == 0.5
+    assert not tail.equity_compared
+
+
 def test_sizing_summary_counts_and_quantiles() -> None:
     """Four paths, two failing: one on day 2 at the cash deadline, one on day 10."""
     keys = (
@@ -71,9 +130,13 @@ def test_sizing_summary_counts_and_quantiles() -> None:
         peak_obligation=np.array([12.0, 1.0, 12.0, 0.0]),
         standby_peak=np.zeros(4),
         sold_value=np.zeros(4),
+        unwound_value=np.zeros(4),
+        borrowed_peak=np.zeros(4),
+        equity_beyond=np.zeros(4, dtype=np.bool_),
+        node_beyond=np.array([True, False, False, False]),
         obligations=keys,
     )
-    summary = summarise(outcomes)
+    summary = summarise(outcomes, equity_compared=False)
     assert summary.incidence.failures == 2 and summary.incidence.share == 0.5
     assert summary.by_obligation == {
         "term_repo:lender:term_1": 1,
@@ -84,5 +147,7 @@ def test_sizing_summary_counts_and_quantiles() -> None:
     assert summary.positive_nav_share_of_failures == 0.5
     assert summary.mean_unmet == 5.5
     assert summary.min_headroom_quantiles["q0.5"] == -2.0
+    assert summary.tail.share_of_failures == 0.5
     record = as_record(summary)
     assert isinstance(record, dict) and record["simplifications"]
+    assert record["tail"]["failures_beyond"] == 1

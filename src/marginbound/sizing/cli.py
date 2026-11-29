@@ -1,7 +1,7 @@
 """Command-line interface for first-order liquidity sizing.
 
-Every output states the simplifications of the first-order model. Exit codes: 0 success,
-2 invalid input.
+Every output states the simplifications of the first-order model. Funding terms come from
+the funding-lattice file. Exit codes: 0 success, 2 invalid input.
 """
 
 from __future__ import annotations
@@ -14,43 +14,29 @@ import typer
 
 from marginbound.calibration.backtest import BacktestError
 from marginbound.calibration.parameters import ParameterFile, ParameterFileError, read_parameters
-from marginbound.config.grid import GridError, build_grid
-from marginbound.config.schema import (
-    ConfigError,
-    FundConfig,
-    RegimeSet,
-    load_fund_config,
-    load_regime_set,
-)
+from marginbound.config.grid import GridError
+from marginbound.config.lattice import FundingLattice, load_funding_lattice
+from marginbound.config.schema import ConfigError, FundConfig, load_fund_config
 from marginbound.config.timegrid import CalendarError
+from marginbound.sizing.family import FamilyError, configuration_family
 from marginbound.sizing.flat import flat_lattice
+from marginbound.sizing.funding import LatticePoint, named_point, point_by_label
 from marginbound.sizing.model import (
     SIMPLIFICATIONS,
-    BufferRestore,
-    FundingScenario,
     Policy,
     SizingOptions,
-    policy_note,
     prepare_book,
-    run_model,
     simulate,
 )
-from marginbound.sizing.paths import DEFAULT_ROOT_SEED, PathError, flat_paths, path_model
-from marginbound.sizing.selection import (
-    SELECTION_CASH,
-    SELECTION_CELL,
-    GridCandidate,
-    SelectionError,
-    select_configurations,
-)
+from marginbound.sizing.paths import DEFAULT_ROOT_SEED, PathError, path_model
 from marginbound.sizing.sensitivities import SizingError
 from marginbound.sizing.summary import as_record, summarise
-from marginbound.sizing.thresholds import thresholds
+from marginbound.sizing.thresholds import ThresholdRow, thresholds
 
 EXIT_INVALID: Final = 2
 DEFAULT_CONFIG: Final = Path("config/reference.json")
 DEFAULT_PARAMETERS: Final = Path("data/calibration/parameters.json")
-DEFAULT_REGIMES: Final = Path("config/regimes.json")
+DEFAULT_LATTICE: Final = Path("config/lattice.json")
 DEFAULT_PATHS: Final = 200_000
 DEFAULT_CHUNK: Final = 50_000
 
@@ -62,15 +48,8 @@ app = typer.Typer(
 
 ConfigOption = Annotated[Path, typer.Option("--config", help="Fund configuration JSON file.")]
 ParametersOption = Annotated[Path, typer.Option("--parameters", help="Parameter file.")]
-RegimesOption = Annotated[Path, typer.Option("--regimes", help="Funding-regime file.")]
+LatticeOption = Annotated[Path, typer.Option("--lattice", help="Funding-lattice file.")]
 JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
-ControlOption = Annotated[
-    bool, typer.Option("--control", help="Right-way control book: every direction reversed.")
-]
-RestoreOption = Annotated[
-    BufferRestore,
-    typer.Option("--buffer-restore", help="Order of selling and borrowing in the buffer policy."),
-]
 
 _INPUT_ERRORS = (
     ConfigError,
@@ -79,7 +58,7 @@ _INPUT_ERRORS = (
     ParameterFileError,
     PathError,
     SizingError,
-    SelectionError,
+    FamilyError,
     BacktestError,
     KeyError,
 )
@@ -91,20 +70,16 @@ def _fail(exc: Exception) -> typer.Exit:
 
 
 def _load(
-    config: Path, parameters: Path, regimes: Path
-) -> tuple[FundConfig, ParameterFile, RegimeSet]:
+    config: Path, parameters: Path, lattice: Path
+) -> tuple[FundConfig, ParameterFile, FundingLattice]:
     try:
-        return load_fund_config(config), read_parameters(parameters), load_regime_set(regimes)
+        return (
+            load_fund_config(config),
+            read_parameters(parameters),
+            load_funding_lattice(lattice),
+        )
     except _INPUT_ERRORS as exc:
         raise _fail(exc) from exc
-
-
-def _ia_notice(config: FundConfig) -> int:
-    return max(a.independent_amount.multiplier_notice_days for a in config.agreements)
-
-
-def _scenario(config: FundConfig, regimes: RegimeSet, name: str) -> FundingScenario:
-    return FundingScenario.from_regime(regimes.regime(name), regimes.onset_day, _ia_notice(config))
 
 
 def _emit(payload: dict[str, object], json_output: bool) -> None:
@@ -124,8 +99,16 @@ def main() -> None:
 def run(
     config: ConfigOption = DEFAULT_CONFIG,
     parameters: ParametersOption = DEFAULT_PARAMETERS,
-    regimes: RegimesOption = DEFAULT_REGIMES,
-    funding: Annotated[str, typer.Option(help="Funding regime name.")] = "normal",
+    lattice: LatticeOption = DEFAULT_LATTICE,
+    funding: Annotated[str, typer.Option(help="Named point of the funding lattice.")] = "normal",
+    point: Annotated[
+        str | None,
+        typer.Option(help="Lattice point label, for example rho0.5-h7-k0-renew-m1-s5."),
+    ] = None,
+    standby_limit: Annotated[
+        float | None,
+        typer.Option(min=0.0, help="Standby limit level of the named point (USD millions)."),
+    ] = None,
     covariance: Annotated[str, typer.Option(help="Covariance regime name.")] = "full",
     policy: Annotated[Policy, typer.Option(help="Decision policy.")] = Policy.WATERFALL,
     paths: Annotated[int, typer.Option(min=1, help="Number of paths.")] = DEFAULT_PATHS,
@@ -136,49 +119,53 @@ def run(
     restricted: Annotated[
         bool, typer.Option("--restricted", help="Hold variation margin received as restricted.")
     ] = False,
-    standby_limit: Annotated[
-        float | None, typer.Option(min=0.0, help="Standby limit override (USD millions).")
-    ] = None,
     renewal_notice: Annotated[
         int | None, typer.Option(min=0, help="Term-renewal notice override (business days).")
     ] = None,
-    control: ControlOption = False,
-    buffer_restore: RestoreOption = BufferRestore.BORROW_FIRST,
     json_output: JsonOption = False,
 ) -> None:
-    """Simulate paths of the first-order model and summarise failure incidence."""
-    fund, params, regime_set = _load(config, parameters, regimes)
-    options = SizingOptions(restricted, standby_limit, renewal_notice, control, buffer_restore)
+    """Simulate paths of the first-order model and summarise failure incidence.
+
+    The funding terms are those of a lattice point: the named point ``--funding`` at the
+    standby level ``--standby-limit`` (the configured limit when omitted), or the point
+    labelled ``--point``.
+    """
+    fund, params, grid = _load(config, parameters, lattice)
     try:
+        chosen: LatticePoint = (
+            point_by_label(grid, point)
+            if point is not None
+            else named_point(
+                grid, funding, fund.standby.limit if standby_limit is None else standby_limit
+            )
+        )
+        options = SizingOptions(restricted, chosen.standby_limit, renewal_notice)
         book = prepare_book(fund, params, options)
-        scenario = _scenario(fund, regime_set, funding)
         model = path_model(params, covariance)
         outcomes = simulate(
             book,
             model,
-            scenario,
+            chosen.scenario(grid),
             policy,
             n_paths=paths,
             root_seed=seed,
             chunk=chunk,
             received_margin_restricted=restricted,
-            buffer_restore=buffer_restore,
         )
     except _INPUT_ERRORS as exc:
         raise _fail(exc) from exc
     payload: dict[str, object] = {
         "config": book.name,
-        "funding": funding,
+        "funding": chosen.name or chosen.label,
+        "point": chosen.label,
         "covariance": covariance,
         "distribution": model.distribution,
+        "nu": model.nu,
         "policy": policy.value,
         "seed": seed,
         "options": as_record(options),
-        "summary": as_record(summarise(outcomes)),
+        "summary": as_record(summarise(outcomes, equity_compared=model.extremes.equity_available)),
     }
-    note = policy_note(policy, buffer_restore)
-    if note is not None:
-        payload["policy_note"] = note
     _emit(payload, json_output)
 
 
@@ -186,63 +173,45 @@ def run(
 def thresholds_command(
     config: ConfigOption = DEFAULT_CONFIG,
     parameters: ParametersOption = DEFAULT_PARAMETERS,
-    regimes: RegimesOption = DEFAULT_REGIMES,
-    control: ControlOption = False,
+    lattice: LatticeOption = DEFAULT_LATTICE,
     json_output: JsonOption = False,
 ) -> None:
-    """Closed-form one-day moves at which the next day's call exceeds same-day resources."""
-    fund, params, regime_set = _load(config, parameters, regimes)
+    """Closed-form one-day moves at which the next day's call exceeds same-day resources,
+    at every named point and standby level of the lattice."""
+    fund, params, grid = _load(config, parameters, lattice)
     try:
-        book = prepare_book(fund, params, SizingOptions(right_way_control=control))
-        rows = [
-            row
-            for regime in regime_set.regimes
-            for row in thresholds(book, _scenario(fund, regime_set, regime.name))
-        ]
+        rows: list[ThresholdRow] = []
+        for limit in grid.levels.standby_limit:
+            book = prepare_book(fund, params, SizingOptions(standby_limit=limit))
+            for named in grid.named_points:
+                chosen = named_point(grid, named.name, limit)
+                rows.extend(thresholds(book, chosen.scenario(grid)))
     except _INPUT_ERRORS as exc:
         raise _fail(exc) from exc
-    _emit(
-        {"simplifications": list(SIMPLIFICATIONS), "rows": as_record(rows)},
-        json_output,
-    )
+    _emit({"simplifications": list(SIMPLIFICATIONS), "rows": as_record(rows)}, json_output)
 
 
 @app.command()
 def flat(
     config: ConfigOption = DEFAULT_CONFIG,
     parameters: ParametersOption = DEFAULT_PARAMETERS,
+    lattice: LatticeOption = DEFAULT_LATTICE,
     policy: Annotated[Policy, typer.Option(help="Decision policy.")] = Policy.WATERFALL,
-    onset: Annotated[int, typer.Option(min=1, help="Onset day.")] = 5,
-    control: ControlOption = False,
-    buffer_restore: RestoreOption = BufferRestore.BORROW_FIRST,
     json_output: JsonOption = False,
 ) -> None:
     """Flat-market outcome at every point of the funding lattice."""
+    fund, params, grid = _load(config, parameters, lattice)
     try:
-        fund, params = load_fund_config(config), read_parameters(parameters)
-        outcomes = flat_lattice(
-            fund,
-            params,
-            policy,
-            onset_day=onset,
-            options=SizingOptions(right_way_control=control, buffer_restore=buffer_restore),
-        )
+        outcomes = flat_lattice(fund, params, grid, policy)
     except _INPUT_ERRORS as exc:
         raise _fail(exc) from exc
-    note = policy_note(policy, buffer_restore)
     if json_output:
         _emit(
-            {
-                "simplifications": list(SIMPLIFICATIONS),
-                "policy_note": note,
-                "outcomes": as_record(list(outcomes)),
-            },
+            {"simplifications": list(SIMPLIFICATIONS), "outcomes": as_record(list(outcomes))},
             True,
         )
         return
     typer.echo("simplifications: " + "; ".join(SIMPLIFICATIONS))
-    if note is not None:
-        typer.echo("policy note: " + note)
     for item in outcomes:
         if item.failed:
             typer.echo(
@@ -256,79 +225,16 @@ def flat(
 
 
 @app.command()
-def select(
+def family(
     reference: ConfigOption = DEFAULT_CONFIG,
-    parameters: ParametersOption = DEFAULT_PARAMETERS,
-    regimes: RegimesOption = DEFAULT_REGIMES,
-    paths: Annotated[int, typer.Option(min=1, help="Number of paths.")] = DEFAULT_PATHS,
-    seed: Annotated[int, typer.Option(help="Root seed of the market stream.")] = (
-        DEFAULT_ROOT_SEED
-    ),
-    chunk: Annotated[int, typer.Option(min=1, help="Paths per block.")] = DEFAULT_CHUNK,
-    buffer_restore: RestoreOption = BufferRestore.BORROW_FIRST,
     json_output: JsonOption = False,
 ) -> None:
-    """Apply the selection rule to the grid built from the reference configuration."""
-    fund, params, regime_set = _load(reference, parameters, regimes)
-    funding, covariance, policy_name = SELECTION_CELL
-    policy = Policy(policy_name)
+    """The fixed family of six configurations built from the reference."""
     try:
-        grid = build_grid(fund)
-        model = path_model(params, covariance)
-        candidates: list[GridCandidate] = []
-        for point in grid:
-            if not point.constructible or point.config is None:
-                candidates.append(
-                    GridCandidate(point.label, point.leverage, point.cash, False, point.reason)
-                )
-                continue
-            book = prepare_book(point.config, params)
-            scenario = _scenario(point.config, regime_set, funding)
-            flat_run = run_model(
-                book,
-                flat_paths(book.horizon_days),
-                scenario,
-                policy,
-                buffer_restore=buffer_restore,
-            )
-            flat_failure = None
-            if flat_run.failed[0]:
-                key = flat_run.obligations[int(flat_run.obligation[0])]
-                flat_failure = (
-                    f"day {int(flat_run.failure_day[0])} {key.obligation.value} "
-                    f"unmet {float(flat_run.unmet[0]):.6f}"
-                )
-            share = None
-            if point.cash == SELECTION_CASH and flat_failure is None:
-                outcomes = simulate(
-                    book,
-                    model,
-                    scenario,
-                    policy,
-                    n_paths=paths,
-                    root_seed=seed,
-                    chunk=chunk,
-                    buffer_restore=buffer_restore,
-                )
-                share = float(outcomes.failed.mean())
-            candidates.append(
-                GridCandidate(
-                    point.label, point.leverage, point.cash, True, "", flat_failure, share
-                )
-            )
-        result = select_configurations(candidates)
+        members = configuration_family(load_fund_config(reference))
     except _INPUT_ERRORS as exc:
         raise _fail(exc) from exc
     _emit(
-        {
-            "simplifications": list(SIMPLIFICATIONS),
-            "selection_cell": list(SELECTION_CELL),
-            "policy_note": policy_note(policy, buffer_restore),
-            "buffer_restore": buffer_restore.value,
-            "paths": paths,
-            "seed": seed,
-            "candidates": as_record(candidates),
-            "result": as_record(result),
-        },
+        {"family": [{"label": m.label, "leverage": m.leverage, "cash": m.cash} for m in members]},
         json_output,
     )

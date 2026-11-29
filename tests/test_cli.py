@@ -24,7 +24,7 @@ def test_version_prints_package_version() -> None:
         ["sizing", "run"],
         ["sizing", "thresholds"],
         ["sizing", "flat"],
-        ["sizing", "select"],
+        ["sizing", "family"],
     ],
 )
 def test_sub_command_help_exits_zero(command: list[str]) -> None:

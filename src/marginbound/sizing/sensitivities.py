@@ -85,7 +85,6 @@ class SizingBook:
     """
 
     name: str
-    right_way_control: bool
     dealers: tuple[str, ...]
     lender: str
     line_ids: tuple[str, ...]
@@ -167,7 +166,6 @@ def build_book(
     config: FundConfig,
     parameters: ParameterFile,
     *,
-    right_way_control: bool = False,
     standby_limit: float | None = None,
     renewal_notice_days: int | None = None,
 ) -> SizingBook:
@@ -176,7 +174,6 @@ def build_book(
     Args:
         config: Fund configuration.
         parameters: Parameter file supplying the swap sensitivity and the node maturities.
-        right_way_control: Reverse the direction of every forward and swap.
         standby_limit: Standby facility limit replacing the configured one.
         renewal_notice_days: Term-renewal notice replacing the configured one.
 
@@ -193,7 +190,6 @@ def build_book(
     n_lines, n_dealers = len(line_ids), len(dealers)
 
     per_unit = swap_sensitivity_per_unit(parameters)
-    flip = -1.0 if right_way_control else 1.0
     equity_delta = np.zeros(n_dealers)
     rate_delta = np.zeros(n_dealers)
     for trade in config.trades:
@@ -201,10 +197,10 @@ def build_book(
         match trade:
             case EquityForward():
                 sign = -1.0 if trade.position is ForwardPosition.SHORT else 1.0
-                equity_delta[k] += flip * sign * trade.notional
+                equity_delta[k] += sign * trade.notional
             case OvernightIndexSwap():
                 sign = 1.0 if trade.position is SwapPosition.PAY_FIXED else -1.0
-                rate_delta[k] += flip * sign * trade.notional * per_unit
+                rate_delta[k] += sign * trade.notional * per_unit
 
     requirements = independent_amount_requirements(config, multiplier=1.0)
     ia_schedule = np.array([req.schedule_total for req in requirements])
@@ -265,8 +261,7 @@ def build_book(
     ia_cash = np.array([config.cash_independent_amount(d) for d in dealers], dtype=np.float64)
 
     return SizingBook(
-        name=config.name + ("-control" if right_way_control else ""),
-        right_way_control=right_way_control,
+        name=config.name,
         dealers=dealers,
         lender=config.repo.lender_id,
         line_ids=line_ids,

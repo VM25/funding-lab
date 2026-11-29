@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from marginbound.calibration.parameters import ParameterFile, read_parameters
-from marginbound.config.schema import CostLevel, FundConfig, RegimeSet, load_fund_config
-from marginbound.config.schema import load_regime_set as _load_regime_set
-from marginbound.sizing.model import FundingScenario
+from marginbound.config.lattice import FundingLattice, load_funding_lattice
+from marginbound.config.schema import CostLevel, FundConfig, load_fund_config
+from marginbound.sizing.funding import FundingScenario, named_point
 from marginbound.sizing.paths import DEFAULT_NODES, MarketPaths, deterministic_paths
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,21 +24,27 @@ def reference_config() -> FundConfig:
 
 
 @cache
+def control_config() -> FundConfig:
+    """The right-way control configuration preset."""
+    return load_fund_config(CONFIG_DIR / "control.json")
+
+
+@cache
 def synthetic_parameters() -> ParameterFile:
     """The synthetic parameter fixture."""
     return read_parameters(FIXTURE)
 
 
 @cache
-def regime_set() -> RegimeSet:
-    """The funding-regime preset."""
-    return _load_regime_set(CONFIG_DIR / "regimes.json")
+def funding_lattice() -> FundingLattice:
+    """The funding-lattice preset."""
+    return load_funding_lattice(CONFIG_DIR / "lattice.json")
 
 
-def named_scenario(name: str) -> FundingScenario:
-    """Scenario of a named funding regime with onset day 5 and one day of notice."""
-    regimes = regime_set()
-    return FundingScenario.from_regime(regimes.regime(name), regimes.onset_day, 1)
+def named_scenario(name: str, standby_limit: float = 5.0) -> FundingScenario:
+    """Scenario of a named lattice point (onset day 5)."""
+    lattice = funding_lattice()
+    return named_point(lattice, name, standby_limit).scenario(lattice)
 
 
 def scenario(
@@ -57,13 +63,15 @@ def scenario(
         onset_day=onset_day,
         overnight_rollover_onset=rollover_onset,
         overnight_rollover_after=1.0,
-        term_renewal=renewal,
         uncommitted_availability=availability,
+        availability_lag_days=0,
+        term_renewal=renewal,
         repo_haircut=haircut,
         haircut_lag_days=1,
         liquidation_cost=cost,
         ia_multiplier=multiplier,
-        ia_lag_days=1,
+        ia_notice_offset_days=0,
+        ia_effective_lag_days=1,
     )
 
 
