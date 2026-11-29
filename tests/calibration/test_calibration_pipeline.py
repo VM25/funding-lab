@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 import pytest
+from scipy import integrate, stats
 from typer.testing import CliRunner
 
 from marginbound.calibration.assumptions import read_assumptions
@@ -20,10 +21,15 @@ from marginbound.calibration.cli import MIN_MC_SUMS, app
 from marginbound.calibration.diagnostics import (
     clopper_pearson_upper,
     model_excess_kurtosis,
-    negative_node_share,
     sd_ratio,
+    simulate_path_summary,
 )
-from marginbound.calibration.parameters import read_parameters
+from marginbound.calibration.mixing import truncated_mixing
+from marginbound.calibration.parameters import (
+    INNOVATION_COMPONENTS,
+    NODE_COMPONENTS,
+    read_parameters,
+)
 from marginbound.calibration.pipeline import (
     CalibrationError,
     EquitySource,
@@ -32,6 +38,7 @@ from marginbound.calibration.pipeline import (
     run_calibration,
 )
 from marginbound.calibration.records import read_diagnostics
+from marginbound.calibration.student_t import fit_student_t
 from marginbound.data.manifest import (
     Manifest,
     OutputRecord,
@@ -64,37 +71,78 @@ def test_sd_ratio() -> None:
     assert r.ratio == pytest.approx(np.std(values, ddof=1))
 
 
-def test_negative_node_share_extremes() -> None:
-    loadings = np.full((8, 3), 1e-4)
-    sigma = np.eye(4)
-    high = negative_node_share(
-        np.full(8, 1.0), loadings, sigma, Distribution.GAUSSIAN, 5.0, 1, n_paths=2000
-    )
-    assert high.paths_negative == 0
-    low = negative_node_share(
-        np.full(8, 1e-12), loadings, sigma, Distribution.STUDENT_T, 5.0, 1, n_paths=2000
-    )
-    # Every node follows the same symmetric walk from zero; it stays positive for 30 steps
-    # with probability near C(30, 15) / 2^30 = 0.14, so about 86% of paths go negative.
-    assert 0.8 < low.share < 0.92
+def _omega(node_sd: float, equity_sd: float) -> np.ndarray:
+    """Nine-dimensional covariance: every node moves together with standard deviation
+    ``node_sd``; the equity return is independent."""
+    omega = np.zeros((9, 9))
+    omega[:8, :8] = node_sd**2 * (0.999 * np.ones((8, 8)) + 0.001 * np.eye(8))
+    omega[8, 8] = equity_sd**2
+    return omega
 
 
-def test_negative_node_share_residuals_add_paths() -> None:
-    """A node at 0.1% with zero factor loading turns negative only through its residual:
-    with residual sd 0.1% a day, nearly every 30-day path crosses zero."""
-    loadings = np.zeros((8, 3))
-    nodes = np.full(8, 1.0)
-    nodes[0] = 0.001
-    residual = np.zeros(8)
-    residual[0] = 1e-6
-    without = negative_node_share(
-        nodes, loadings, np.eye(3), Distribution.GAUSSIAN, 5.0, 2, n_paths=2000
+def test_path_summary_negative_nodes() -> None:
+    mixing = truncated_mixing(5.0)
+    omega = _omega(1e-4, 0.01)
+    high = simulate_path_summary(
+        np.full(8, 1.0), omega, Distribution.GAUSSIAN, mixing, 1, 5, (-1.0, 1.0), None, 2000
     )
-    with_residual = negative_node_share(
-        nodes, loadings, np.eye(3), Distribution.GAUSSIAN, 5.0, 2, residual, n_paths=2000
+    assert high.paths_negative == 0 and high.equity is None
+    low = simulate_path_summary(
+        np.full(8, 1e-12), omega, Distribution.STUDENT_T, mixing, 1, 5, (-1.0, 1.0), None, 2000
     )
-    assert without.paths_negative == 0
-    assert with_residual.share > 0.5
+    # Every node follows nearly the same symmetric walk from zero; it stays positive for
+    # 30 steps with probability near C(30, 15) / 2^30 = 0.14.
+    assert 0.8 < low.paths_negative / low.n_paths < 0.95
+
+
+def test_path_summary_beyond_sample() -> None:
+    """With bounds at the one-day 1% and 99% Gaussian quantiles, a 30-day Gaussian path
+    stays inside with probability 0.98^30 = 0.545 for each component; the Student-t with
+    the same covariance has more paths beyond the bounds."""
+    mixing = truncated_mixing(3.0)
+    omega = _omega(5e-4, 0.01)
+    z = 2.3263478740408408
+    node = (-z * 5e-4, z * 5e-4)
+    equity = (-z * 0.01, z * 0.01)
+    gauss = simulate_path_summary(
+        np.full(8, 1.0), omega, Distribution.GAUSSIAN, mixing, 3, 5, node, equity, 20_000
+    )
+    assert gauss.equity is not None
+    expected = 1.0 - 0.98**30
+    for counts in (gauss.node, gauss.equity):
+        assert abs(counts.beyond / 20_000 - expected) < 0.015
+        assert counts.beyond <= counts.above + counts.below
+        assert abs(counts.above - counts.below) < 0.05 * counts.beyond
+    far = (-5.0 * 0.01, 5.0 * 0.01)
+    student = simulate_path_summary(
+        np.full(8, 1.0), omega, Distribution.STUDENT_T, mixing, 3, 5, node, far, 20_000
+    )
+    assert student.equity is not None
+
+    def tail(w: float) -> float:
+        z = 5.0 * np.sqrt(w * mixing.scale_adjustment / mixing.nu)
+        return float(2.0 * stats.norm.sf(z) * stats.chi2.pdf(w, mixing.nu))
+
+    lower = mixing.truncation_point
+    day = sum(
+        integrate.quad(tail, a, b, limit=200)[0]
+        for a, b in ((lower, 1.0), (1.0, 10.0), (10.0, np.inf))
+    ) / (1.0 - mixing.truncation_quantile)
+    path = 1.0 - (1.0 - day) ** 30
+    se = np.sqrt(path * (1.0 - path) / 20_000)
+    assert abs(student.equity.beyond / 20_000 - path) < 5.0 * se
+    gauss_far = simulate_path_summary(
+        np.full(8, 1.0), omega, Distribution.GAUSSIAN, mixing, 3, 5, node, far, 20_000
+    )
+    assert gauss_far.equity is not None and gauss_far.equity.beyond <= 3
+    with pytest.raises(ValueError):
+        simulate_path_summary(
+            np.full(8, 1.0), omega[:8, :8], Distribution.GAUSSIAN, mixing, 3, 5, node, None
+        )
+    with pytest.raises(ValueError):
+        simulate_path_summary(
+            np.full(8, 1.0), omega, Distribution.GAUSSIAN, mixing, 3, 5, (1.0, -1.0), None
+        )
 
 
 N_DAYS = 1400
@@ -194,47 +242,81 @@ def test_end_to_end_estimate(tmp_path: Path) -> None:
     result = run_calibration(inputs, root_seed=5, n_sums=100_000)
     p = result.parameters
     d = result.diagnostics
-    assert p.schema_version == 2 and p.provenance == "calibration"
+    assert p.schema_version == 3 and p.provenance == "calibration"
     assert p.sample.calendar == "rates_and_equity"
     assert p.distribution.selected == "student_t"
     assert p.distribution.nu_bounds == (2.5, 200.0)
-    assert p.distribution.estimated_on == ("f1", "f2", "f3", "equity_log_return")
+    lr9 = p.distribution.likelihood_ratio_rule
+    lr4 = p.distribution.likelihood_ratio_four_dimensional
+    assert lr9.components == INNOVATION_COMPONENTS
+    assert lr4.components == ("f1", "f2", "f3", "equity_log_return")
+    assert lr9.gaussian_rejected and lr9.statistic > lr9.critical_value
+    assert lr9.statistic == pytest.approx(2.0 * lr9.log_likelihood_gain)
+    assert d.likelihood_ratio.lr_statistic == lr9.statistic
+    assert d.likelihood_ratio_four_dimensional.lr_statistic == lr4.statistic
     assert len(d.gaussian.rows) == 16
     assert d.gaussian.holm_p_value_basis == "binomial_exact"
     regimes = p.regimes.by_name()
     assert all(r.window.n_obs == 250 for k, r in regimes.items() if k != "full")
     # Planted windows: equity variance raised on rows 200-449, rate variance on 700-949.
-    dates = inputs.changes.sort("date").get_column("date").to_list()
+    changes = inputs.changes.sort("date")
+    dates = changes.get_column("date").to_list()
     assert abs(dates.index(regimes["equity_stressed"].window.start) - 200) <= 10
     assert abs(dates.index(regimes["rate_stressed"].window.start) - 700) <= 10
     assert regimes["rate_stressed"].window.selecting_series == "repo_collateral"
     assert regimes["calm"].window.selecting_series == "margin_outflow"
+    x = changes.select(*[f"d_{c}" for c in NODE_COLUMNS], EQUITY_COLUMN).to_numpy()
+    for r in regimes.values():
+        start = dates.index(r.window.start)
+        window = x[start : start + r.window.n_obs]
+        omega = np.asarray(r.omega)
+        # Omega reproduces every variance and covariance of the window exactly.
+        assert np.allclose(omega, np.cov(window, rowvar=False), rtol=1e-12, atol=0.0)
+        assert r.smallest_eigenvalue == pytest.approx(np.linalg.eigvalsh(omega)[0], rel=1e-9)
+        fit = fit_student_t(window, np.cov(window, rowvar=False))
+        assert r.nu == pytest.approx(fit.nu, rel=1e-9)
+        assert r.nu_estimated_on == INNOVATION_COMPONENTS
+        m = truncated_mixing(r.nu)
+        assert r.mixing.truncation_point == m.truncation_point
+        assert r.mixing.scale_adjustment == m.scale_adjustment
+        assert r.annual_equity_volatility == pytest.approx(np.sqrt(252.0 * omega[8, 8]))
+    full = np.asarray(p.regimes.full.omega)
+    cov4 = np.asarray(p.factors.covariance)
+    assert np.allclose(cov4[:3, :3], np.eye(3), atol=1e-10)
+    loadings = np.asarray(p.factors.loadings)
+    assert np.allclose(np.sum(loadings**2, axis=1) / np.diag(full)[:8], p.factors.captured_share)
+    ext = p.sample_extremes
+    assert ext.node_largest == pytest.approx(tuple(x[:, :8].max(axis=0)))
+    assert ext.node_smallest == pytest.approx(tuple(x[:, :8].min(axis=0)))
+    assert ext.equity_largest == pytest.approx(x[:, 8].max())
+    assert ext.equity_smallest == pytest.approx(x[:, 8].min())
     assert p.swap_spread.synthetic is True
     assert p.equity.basis == "estimate" and p.equity.citation is not None
     assert "not redistributed" in p.equity.citation
     assert set(p.sources) == {s.value for s in SourceId}
-    assert len(d.negative_nodes) == 8
+    assert len(d.paths) == 8
+    assert all(r.equity is not None and r.node.component == "d_y5" for r in d.paths)
+    assert all(r.n_paths == 100_000 and r.horizon_days == 30 for r in d.paths)
     assert len(d.regimes) == 4
-    full = np.asarray(p.regimes.full.sigma)
-    assert np.allclose(full[:3, :3], np.eye(3), atol=1e-10)
     record = {r.regime: r for r in d.regimes}
-    for name, r in record.items():
-        nodes = r.nodes
-        assert len(nodes.captured_share) == 8
-        resid = np.asarray(regimes[name].node_residual_variance) * 1e8
-        assert np.allclose(resid, nodes.residual_variance_bp2)
-        assert np.all(resid >= 0.0)
-    assert record["full"].sd_ratio["f1"] == pytest.approx(1.0)
-    assert record["rate_stressed"].sd_ratio["f1"] > 1.5
+    for name, rec in record.items():
+        assert len(rec.captured_share) == 8
+        assert rec.tail.nu == regimes[name].nu
+        assert rec.mixing.scale_adjustment < rec.mixing.untruncated_scale_adjustment
+    assert record["full"].sd_ratio["d_y5"] == pytest.approx(1.0)
+    assert record["rate_stressed"].sd_ratio["d_y5"] > 1.5
     assert record["equity_stressed"].sd_ratio["equity_log_return"] > 1.5
+    sd = {(q.series, q.horizon_days): q.ratio for q in d.sd_ratios}
+    assert {h for _, h in sd} == {1, 5, 30}
+    # The repo series is linear in the node changes, so its one-day model standard
+    # deviation from Omega equals the sample standard deviation.
+    assert sd[("repo_collateral", 1)] == pytest.approx(1.0, rel=1e-12)
     o = p.as_of.overnight
     assert o.r_on == pytest.approx(0.035) and len(o.fixings) == 10
     assert o.r_cc == pytest.approx(365 * np.log1p(0.035 / 360))
     assert date(2025, 12, 31) not in o.fixing_dates
     assert p.as_of.short_spread == pytest.approx(o.r_cc - p.as_of.node_values[0])
-    assert all(
-        isinstance(k.student_t_model, float) or k.student_t_model == "infinite" for k in d.kurtosis
-    )
+    assert all(np.isfinite(k.student_t_truncated_model) for k in d.kurtosis)
     params_json = json.loads(json.dumps(p.model_dump(mode="json")))
     diag_json = json.loads(json.dumps(d.model_dump(mode="json")))
     assert _max_array_length(params_json) < 100
@@ -252,12 +334,15 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
     assumptions = read_assumptions(ASSUMPTIONS)
     result = run_calibration(inputs, root_seed=5, n_sums=100_000, assumptions=assumptions)
     p = result.parameters
+    assert p.schema_version == 3
     assert p.sample.calendar == "rates_only"
     assert p.equity.basis == "assumption" and p.equity.label == "synthetic assumption"
     assert p.equity.citation is None
-    assert p.distribution.estimated_on == ("f1", "f2", "f3")
+    assert p.distribution.likelihood_ratio_rule.components == NODE_COMPONENTS
+    assert p.distribution.likelihood_ratio_four_dimensional.components == ("f1", "f2", "f3")
     assert SourceId.FRENCH_DAILY_FACTORS.value not in p.sources
     assert "output.model_sample" not in p.input_checksums
+    assert p.sample_extremes.equity_largest is None
     regimes = p.regimes.by_name()
     vols = p.equity.annual_volatility
     assert vols["full"] == pytest.approx(0.20)
@@ -266,11 +351,22 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
     assert vols["calm"] == pytest.approx(0.10)
     assert regimes["equity_stressed"].window.rule == "full_sample"
     assert regimes["equity_stressed"].equity_volatility_multiplier == 2.0
+    assert regimes["equity_stressed"].nu == regimes["full"].nu
     assert regimes["calm"].window.selecting_series == "swap_margin_outflow"
+    x = inputs.changes.sort("date").select(*[f"d_{c}" for c in NODE_COLUMNS]).to_numpy()
+    dates = inputs.changes.sort("date").get_column("date").to_list()
     for r in regimes.values():
-        sigma = np.asarray(r.sigma)
-        assert np.all(sigma[:3, 3] == 0.0)
-    assert result.diagnostics.test_series == ("swap_margin_outflow", "repo_collateral")
+        omega = np.asarray(r.omega)
+        assert omega.shape == (9, 9)
+        assert np.all(omega[:8, 8] == 0.0)
+        start = dates.index(r.window.start)
+        window = x[start : start + r.window.n_obs]
+        assert np.allclose(omega[:8, :8], np.cov(window, rowvar=False), rtol=1e-12, atol=0.0)
+        assert r.nu == pytest.approx(fit_student_t(window, np.cov(window, rowvar=False)).nu)
+        assert r.nu_estimated_on == NODE_COMPONENTS
+    d = result.diagnostics
+    assert d.test_series == ("swap_margin_outflow", "repo_collateral")
+    assert len(d.paths) == 8 and all(r.equity is None for r in d.paths)
 
 
 def test_rate_only_changes_drop_incomplete_dates() -> None:
@@ -304,7 +400,7 @@ def test_cli_run_and_report(tmp_path: Path) -> None:
     assert too_few.exit_code == 2
     result = runner.invoke(app, [*base, "--mc-sums", str(MIN_MC_SUMS)])
     assert result.exit_code == 0, result.output
-    assert read_parameters(out_dir / "parameters.json").schema_version == 2
+    assert read_parameters(out_dir / "parameters.json").schema_version == 3
     diagnostics = read_diagnostics(out_dir / "diagnostics.json")
     assert diagnostics.monte_carlo[0].n_sums == MIN_MC_SUMS
     report = runner.invoke(app, ["report", "--out-dir", str(out_dir)])

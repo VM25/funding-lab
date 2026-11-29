@@ -11,8 +11,9 @@ Daily series, in currency units:
   value times modified duration times the decimal change at the matching node).
 
 The model counterpart of each series is the linear combination ``w'x`` of the innovation
-vector ``x = (f1, f2, f3, e)``, or ``x = (f1, f2, f3)`` without equity: the node changes
-are ``L f`` and, to first order, the simple return is the log return ``e``.
+vector ``x = (dz_1, ..., dz_8, e)``, or ``x = (dz_1, ..., dz_8)`` without equity. The
+swap and repo legs are exactly linear in the node changes; the equity leg replaces the
+simple return by the log return ``e``, which agrees to first order.
 """
 
 from enum import StrEnum
@@ -102,28 +103,31 @@ def empirical_series(
 
 def model_weights(
     series: BookSeries,
-    loadings: FloatArray,
+    n_nodes: int,
     dv01_per_bp: float,
     include_equity: bool = True,
 ) -> FloatArray:
     """Weights ``w`` such that the model series is ``w'x``.
 
-    ``x = (f1, f2, f3, e)`` when ``include_equity`` and ``(f1, f2, f3)`` otherwise.
+    ``x = (dz_1, ..., dz_n, e)`` when ``include_equity`` and ``(dz_1, ..., dz_n)``
+    otherwise, with node changes in decimals.
 
     Raises:
-        SeriesError: If ``series`` needs the equity component and it is excluded.
+        SeriesError: If ``series`` needs the equity component and it is excluded, or
+            ``n_nodes`` does not match the model nodes.
     """
-    n_factors = loadings.shape[1]
-    w = np.zeros(n_factors + (1 if include_equity else 0), dtype=np.float64)
+    if n_nodes != len(NODE_MATURITIES_YEARS):
+        raise SeriesError(f"expected {len(NODE_MATURITIES_YEARS)} nodes, got {n_nodes}")
+    w = np.zeros(n_nodes + (1 if include_equity else 0), dtype=np.float64)
     if series in (BookSeries.MARGIN_OUTFLOW, BookSeries.SWAP_MARGIN_OUTFLOW):
-        w[:n_factors] = -dv01_per_bp * BP_PER_DECIMAL * loadings[_node_index(5.0), :]
+        w[_node_index(5.0)] = -dv01_per_bp * BP_PER_DECIMAL
         if series is BookSeries.MARGIN_OUTFLOW:
             if not include_equity:
                 raise SeriesError("the margin outflow needs the equity component")
-            w[n_factors] = EQUITY_FORWARD_UNITS
+            w[n_nodes] = EQUITY_FORWARD_UNITS
         return w
     for maturity, market_value, duration in REPO_POOL:
-        w[:n_factors] -= market_value * duration * loadings[_node_index(maturity), :]
+        w[_node_index(maturity)] -= market_value * duration
     return w
 
 

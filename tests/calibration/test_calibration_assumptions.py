@@ -11,7 +11,7 @@ from marginbound.calibration.assumptions import (
     AssumptionError,
     EquityAssumptions,
     read_assumptions,
-    synthetic_innovation_covariance,
+    synthetic_omega,
 )
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "equity_assumptions.json"
@@ -52,23 +52,40 @@ def test_every_value_is_labelled_synthetic() -> None:
     assert set(found) == {"synthetic assumption"}
 
 
-def test_covariance_from_assumptions() -> None:
-    """Daily sd 0.2 * 2 / sqrt(252); with rho = 0.3 on f1 and sd(f1) = 1.5 the covariance
-    is 0.3 * 1.5 * 0.4 / sqrt(252)."""
+def test_omega_from_assumptions() -> None:
+    """Node block kept; equity variance (0.2 * 2)^2 / 252; with rho = 0.3 on f1 the
+    projected factor covariance of the equity return is 0.3 sd(f1) sd(e), the other
+    factor covariances are zero, and the node covariances are ``L a``."""
     data = raw()
     data["correlation_with_rate_factors"]["f1"]["value"] = 0.3
     a = EquityAssumptions.model_validate(data)
-    factor = np.diag([2.25, 1.0, 1.0])
-    sigma = synthetic_innovation_covariance(factor, a, "equity_stressed")
+    rng = np.random.default_rng(4)
+    loadings = rng.standard_normal((8, 3)) * 1e-4
+    rates = loadings @ np.diag([2.25, 1.0, 0.5]) @ loadings.T + np.eye(8) * 1e-10
+    omega = synthetic_omega(rates, loadings, a, "equity_stressed")
     daily = 0.4 / np.sqrt(252.0)
-    assert sigma[3, 3] == pytest.approx(daily**2)
-    assert sigma[0, 3] == pytest.approx(0.3 * 1.5 * daily) and sigma[3, 0] == sigma[0, 3]
-    assert sigma[1, 3] == 0.0
-    assert np.array_equal(sigma[:3, :3], factor)
+    assert omega.shape == (9, 9)
+    assert np.array_equal(omega[:8, :8], rates)
+    assert omega[8, 8] == pytest.approx(daily**2)
+    assert np.array_equal(omega[8, :8], omega[:8, 8])
+    p = np.linalg.solve(loadings.T @ loadings, loadings.T)
+    factor_cov = p @ rates @ p.T
+    cross = p @ omega[:8, 8]
+    assert cross[0] == pytest.approx(0.3 * np.sqrt(factor_cov[0, 0]) * daily, rel=1e-10)
+    assert cross[1:] == pytest.approx([0.0, 0.0], abs=1e-12 * abs(cross[0]))
+    assert np.linalg.eigvalsh(omega)[0] > 0.0
     with pytest.raises(AssumptionError):
-        synthetic_innovation_covariance(np.eye(2), a, "full")
+        synthetic_omega(rates[:7, :7], loadings, a, "full")
     with pytest.raises(AssumptionError):
         a.multiplier("unknown")
+
+
+def test_committed_assumptions_give_zero_cross_covariance() -> None:
+    a = read_assumptions(CONFIG)
+    loadings = np.eye(8)[:, :3] * 1e-4
+    omega = synthetic_omega(np.eye(8) * 1e-8, loadings, a, "calm")
+    assert np.all(omega[8, :8] == 0.0)
+    assert omega[8, 8] == pytest.approx(0.1**2 / 252.0)
 
 
 @pytest.mark.parametrize(

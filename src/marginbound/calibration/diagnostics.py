@@ -2,7 +2,8 @@
 
 * ratio of empirical to model standard deviation of non-overlapping multi-day sums;
 * excess kurtosis of the test series at several horizons, empirical and model;
-* share of simulated paths on which any zero-rate node becomes negative.
+* share of simulated 30-day paths on which any zero-rate node becomes negative, and on
+  which a one-day equity or reference-node move exceeds the sample extremes.
 """
 
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from scipy import stats
 
 from marginbound.calibration.backtest import Distribution, keyed_generator
 from marginbound.calibration.factors import FloatArray
+from marginbound.calibration.mixing import TruncatedMixing, mixing_factor
 from marginbound.calibration.series import block_sums
 
 NEGATIVE_NODE_PATHS: Final = 100_000
@@ -61,8 +63,9 @@ def empirical_excess_kurtosis(values: FloatArray, horizon: int) -> tuple[int, fl
 def model_excess_kurtosis(distribution: Distribution, nu: float, horizon: int) -> float | None:
     """Excess kurtosis of an ``horizon``-day sum of i.i.d. model days.
 
-    Zero under the Gaussian; ``6 / ((nu - 4) h)`` under the Student-t, and ``None`` when
-    ``nu <= 4`` (infinite fourth moment).
+    Zero under the Gaussian; ``6 / ((nu - 4) h)`` under the untruncated Student-t, and
+    ``None`` when ``nu <= 4`` (infinite fourth moment). The truncated mixing has finite
+    kurtosis for every ``nu``; see ``mixing_excess_kurtosis``.
     """
     if distribution is Distribution.GAUSSIAN:
         return 0.0
@@ -79,77 +82,116 @@ def clopper_pearson_upper(successes: int, trials: int, confidence: float) -> flo
 
 
 @dataclass(frozen=True, slots=True)
-class NegativeNodeShare:
-    """Simulated paths with any negative node at any day.
+class BeyondCounts:
+    """Paths with a one-day move of one component beyond given sample bounds.
+
+    Attributes:
+        largest: Sample largest one-day value of the component.
+        smallest: Sample smallest one-day value of the component.
+        above: Paths with a one-day value above ``largest``.
+        below: Paths with a one-day value below ``smallest``.
+        beyond: Paths with either.
+    """
+
+    largest: float
+    smallest: float
+    above: int
+    below: int
+    beyond: int
+
+
+@dataclass(frozen=True, slots=True)
+class PathSummary:
+    """Counts over simulated paths of the innovations ``x = (dz, e)``.
+
+    Node levels are ``z_t = z_0 + sum_{s <= t} dz_s``.
 
     Attributes:
         n_paths: Simulated paths.
         horizon_days: Days per path.
         paths_negative: Paths on which some node is below zero on some day.
-        upper_bound: One-sided 95% Clopper-Pearson upper bound of the share.
+        equity: Paths beyond the equity sample extremes, or ``None`` without bounds.
+        node: Paths beyond the sample extremes of the reference node.
     """
 
     n_paths: int
     horizon_days: int
     paths_negative: int
-    upper_bound: float
-
-    @property
-    def share(self) -> float:
-        """Observed share of paths with a negative node."""
-        return self.paths_negative / self.n_paths
+    equity: BeyondCounts | None
+    node: BeyondCounts
 
 
-def negative_node_share(
+def simulate_path_summary(
     node_values: FloatArray,
-    loadings: FloatArray,
-    sigma: FloatArray,
+    omega: FloatArray,
     distribution: Distribution,
-    nu: float,
+    mixing: TruncatedMixing,
     root_seed: int,
-    residual_variance: FloatArray | None = None,
+    reference_node: int,
+    node_bounds: tuple[float, float],
+    equity_bounds: tuple[float, float] | None,
     n_paths: int = NEGATIVE_NODE_PATHS,
     horizon_days: int = NEGATIVE_NODE_HORIZON_DAYS,
     chunk: int = 10_000,
-) -> NegativeNodeShare:
-    """Simulate node paths ``z_t = z_0 + sum_s (L f_s + eta_s)`` and count paths with a
-    negative node.
+) -> PathSummary:
+    """Simulate ``n_paths`` paths of ``horizon_days`` daily innovations and count paths
+    with a negative node and paths beyond the sample extremes.
 
-    The innovations ``x = (f, e)`` are drawn with covariance ``sigma``; under the
-    Student-t, ``x = sqrt((nu - 2) / W) C g`` with ``W ~ chi2(nu)``, ``g`` standard normal
-    and ``C C' = sigma``. The node residuals ``eta`` are independent normals with variance
-    ``residual_variance`` (decimal^2; omitted when ``None``). The normal, chi-square and
-    residual draws come from separate keyed streams shared by every regime and
-    distribution, so comparisons are paired.
+    The innovations are ``x = C g`` under the Gaussian and ``x = C g sqrt(nu / (W k))``
+    under the Student-t, with ``C C' = omega``, ``g`` standard normal and ``W``
+    chi-square(``nu``) truncated below at ``w_q``; both have covariance ``omega``. The
+    last component of ``x`` is the equity log return. Bounds are ``(smallest,
+    largest)`` one-day values. The normal and chi-square draws come from separate keyed
+    streams shared by every regime and distribution, so comparisons are paired.
+
+    Raises:
+        ValueError: If the shapes or bounds are inconsistent.
     """
-    if nu <= 2.0:
-        raise ValueError(f"nu must exceed 2, got {nu}")
-    chol = np.linalg.cholesky(sigma)
-    n_nodes, n_factors = loadings.shape
-    if residual_variance is not None and residual_variance.shape != (n_nodes,):
-        raise ValueError(f"residual variance must have {n_nodes} entries")
-    normal_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.normal")
-    chi2_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.chi2")
-    residual_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.residual")
+    dim = omega.shape[0]
+    n_nodes = node_values.shape[0]
+    if omega.shape != (dim, dim) or dim != n_nodes + 1:
+        raise ValueError(f"omega {omega.shape} does not match {n_nodes} nodes and equity")
+    if not 0 <= reference_node < n_nodes:
+        raise ValueError(f"reference node {reference_node} out of range")
+    bounds: list[tuple[int, tuple[float, float]]] = [(reference_node, node_bounds)]
+    if equity_bounds is not None:
+        bounds.append((n_nodes, equity_bounds))
+    if any(lo > hi for _, (lo, hi) in bounds):
+        raise ValueError("a smallest bound exceeds the largest")
+    chol = np.linalg.cholesky(omega)
+    normal_rng = keyed_generator(root_seed, "diagnostics.paths.normal")
+    chi2_rng = keyed_generator(root_seed, "diagnostics.paths.chi2")
     negative = 0
+    counts = np.zeros((len(bounds), 3), dtype=np.int64)
     done = 0
     while done < n_paths:
         size = min(chunk, n_paths - done)
-        g = normal_rng.standard_normal((size, horizon_days, sigma.shape[0]))
-        w = chi2_rng.chisquare(nu, (size, horizon_days))
+        g = normal_rng.standard_normal((size, horizon_days, dim))
+        scale = mixing_factor(chi2_rng, mixing, (size, horizon_days))
         x = g @ chol.T
         if distribution is Distribution.STUDENT_T:
-            x = x * np.sqrt((nu - 2.0) / w)[:, :, None]
-        dz = x[:, :, :n_factors] @ loadings.T
-        if residual_variance is not None:
-            eta = residual_rng.standard_normal((size, horizon_days, n_nodes))
-            dz = dz + eta * np.sqrt(residual_variance)[None, None, :]
-        levels = node_values[None, None, :] + np.cumsum(dz, axis=1)
+            x = x * scale[:, :, None]
+        levels = node_values[None, None, :] + np.cumsum(x[:, :, :n_nodes], axis=1)
         negative += int(np.sum(np.any(levels < 0.0, axis=(1, 2))))
+        for j, (col, (lo, hi)) in enumerate(bounds):
+            above = np.any(x[:, :, col] > hi, axis=1)
+            below = np.any(x[:, :, col] < lo, axis=1)
+            counts[j] += (int(np.sum(above)), int(np.sum(below)), int(np.sum(above | below)))
         done += size
-    return NegativeNodeShare(
+    beyond = [
+        BeyondCounts(
+            largest=hi,
+            smallest=lo,
+            above=int(counts[j, 0]),
+            below=int(counts[j, 1]),
+            beyond=int(counts[j, 2]),
+        )
+        for j, (_, (lo, hi)) in enumerate(bounds)
+    ]
+    return PathSummary(
         n_paths=n_paths,
         horizon_days=horizon_days,
         paths_negative=negative,
-        upper_bound=clopper_pearson_upper(negative, n_paths, UPPER_BOUND_CONFIDENCE),
+        equity=beyond[1] if equity_bounds is not None else None,
+        node=beyond[0],
     )

@@ -1,8 +1,9 @@
 """Schema of the calibration diagnostics file.
 
 Monetary quantities are in currency units; variances of node changes are in basis
-points squared; loadings in basis points per unit factor. The file holds summary
-statistics only; no daily observation of any input series is recorded.
+points squared and standard deviations in basis points; loadings in basis points per
+unit factor. The file holds summary statistics only; no daily observation of any input
+series is recorded.
 """
 
 import json
@@ -108,8 +109,9 @@ class RuleOutcome(_Model):
     coverage_limitation: bool
 
 
-class StudentTRecord(_Model):
-    """Profile-likelihood fit; the profile is recorded on a thinned grid."""
+class TailFitRecord(_Model):
+    """Profile-likelihood fit of ``nu`` with the likelihood-ratio test of the Gaussian;
+    the profile is recorded on a thinned grid."""
 
     nu: Finite
     nu_bounds: tuple[Finite, Finite]
@@ -119,6 +121,10 @@ class StudentTRecord(_Model):
     log_likelihood: Finite
     gaussian_log_likelihood: Finite
     gain: Finite
+    lr_statistic: Finite
+    lr_p_value: Finite
+    lr_critical_value: Finite
+    gaussian_rejected: bool
     profile_grid: tuple[Finite, ...]
     profile_log_likelihood: tuple[Finite, ...]
 
@@ -135,26 +141,29 @@ class FactorRecord(_Model):
     residual_share: tuple[Finite, ...]
 
 
-class NodeVarianceRecord(_Model):
-    """Variance decomposition of the node changes in one regime window.
+class MixingRecord(_Model):
+    """Truncated mixing variable of a regime.
 
-    ``captured_share`` is the diagonal of ``L Sigma_f L'`` over the node sample variance;
-    ``residual_variance_bp2`` is the difference floored at zero.
+    ``model_excess_kurtosis`` is the one-day excess kurtosis of any linear combination
+    of the innovations under the truncated mixing, finite for every ``nu``.
     """
 
-    node_variance_bp2: tuple[Finite, ...]
-    factor_variance_bp2: tuple[Finite, ...]
-    residual_variance_bp2: tuple[Finite, ...]
-    captured_share: tuple[Finite, ...]
-    floored: tuple[bool, ...]
+    truncation_quantile: Finite
+    truncation_point: Finite
+    scale_adjustment: Finite
+    untruncated_scale_adjustment: Finite
+    model_excess_kurtosis: Finite
 
 
 class RegimeRecord(_Model):
-    """Window and volatility of one regime against the full sample.
+    """Window, covariance and tail parameter of one regime.
 
     ``sd_ratio`` is the sample standard deviation in the window over that of the full
-    sample, for each factor, the equity log return (when observed) and each test series.
-    For an assumed equity block the equity entry is the declared multiplier.
+    sample, for each innovation component and each test series; for an assumed equity
+    block the equity entry is the declared multiplier. ``captured_share`` is the share of
+    each node's window variance reproduced by the three factors with the full-sample
+    loadings; it may exceed one. The simulation uses ``omega`` and reproduces every node
+    variance regardless.
     """
 
     regime: RegimeName
@@ -164,14 +173,19 @@ class RegimeRecord(_Model):
     start: date
     end: date
     n_obs: int
+    smallest_eigenvalue: Finite
+    tail: TailFitRecord
+    mixing: MixingRecord
     sd_ratio: dict[str, Finite]
     annualised_equity_volatility: Finite
     equity_basis: Literal["estimate", "assumption"]
-    nodes: NodeVarianceRecord
+    node_sd_bp: tuple[Finite, ...]
+    captured_share: tuple[Finite, ...]
 
 
 class SdRatioRecord(_Model):
-    """Empirical against model standard deviation of multi-day sums, full-sample Sigma."""
+    """Empirical against model standard deviation of non-overlapping multi-day sums,
+    model from the full-sample ``omega``."""
 
     series: str
     horizon_days: int
@@ -182,7 +196,9 @@ class SdRatioRecord(_Model):
 
 
 class KurtosisRecord(_Model):
-    """Excess kurtosis of non-overlapping sums."""
+    """Excess kurtosis of non-overlapping sums: empirical, Gaussian, untruncated
+    Student-t (``infinite`` when ``nu <= 4``) and Student-t with the truncated mixing,
+    all at the full-sample ``nu``."""
 
     series: str
     horizon_days: int
@@ -190,19 +206,38 @@ class KurtosisRecord(_Model):
     empirical: Finite
     gaussian_model: Finite
     student_t_model: Finite | Literal["infinite"]
+    student_t_truncated_model: Finite
 
 
-class NegativeNodeRecord(_Model):
-    """Simulated paths with any negative zero-rate node."""
+class BeyondSampleRecord(_Model):
+    """Simulated paths with a one-day move beyond the full-sample extremes of one
+    component."""
+
+    component: str
+    sample_largest: Finite
+    sample_smallest: Finite
+    paths_above: int
+    paths_below: int
+    paths_beyond: int
+    share_beyond: Finite
+    upper_bound_95: Finite
+
+
+class PathRecord(_Model):
+    """Simulated 30-day paths of one regime and distribution, with the regime's
+    ``omega``, ``nu`` and truncated mixing; ``equity`` is ``None`` without an equity
+    return series."""
 
     regime: RegimeName
     distribution: DistributionName
-    includes_node_residuals: bool
+    nu: Finite
     n_paths: int
     horizon_days: int
     paths_negative: int
-    share: Finite
-    upper_bound_95: Finite
+    share_negative: Finite
+    upper_bound_95_negative: Finite
+    equity: BeyondSampleRecord | None
+    node: BeyondSampleRecord
 
 
 class SplitSampleRecord(_Model):
@@ -254,14 +289,15 @@ class OvernightRecord(_Model):
 class Diagnostics(_Model):
     """Calibration diagnostics."""
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     equity_basis: Literal["estimate", "assumption"]
     equity_citation: str | None
     test_series: tuple[str, ...]
     root_seed: int
     overnight: OvernightRecord
     factors: FactorRecord
-    student_t: StudentTRecord
+    likelihood_ratio: TailFitRecord
+    likelihood_ratio_four_dimensional: TailFitRecord
     selection: RuleOutcome
     gaussian: CandidateRecord
     student_t_coverage: CandidateRecord
@@ -270,7 +306,7 @@ class Diagnostics(_Model):
     split_sample: tuple[SplitSampleRecord, ...]
     sd_ratios: tuple[SdRatioRecord, ...]
     kurtosis: tuple[KurtosisRecord, ...]
-    negative_nodes: tuple[NegativeNodeRecord, ...]
+    paths: tuple[PathRecord, ...]
     means: MeanRecord
     daily_model_sd: dict[str, Finite]
 

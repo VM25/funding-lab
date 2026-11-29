@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import Annotated, Final
 
-import numpy as np
 import typer
 
 from marginbound.calibration.assumptions import AssumptionError, read_assumptions
@@ -16,7 +15,6 @@ from marginbound.calibration.parameters import (
 )
 from marginbound.calibration.pipeline import (
     DEFAULT_ROOT_SEED,
-    TRADING_DAYS_PER_YEAR,
     CalibrationError,
     EquitySource,
     load_inputs,
@@ -40,7 +38,7 @@ DEFAULT_ASSUMPTIONS: Final = Path("config/equity_assumptions.json")
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
-    help="Estimate rate factors, the innovation covariance and its distribution.",
+    help="Estimate the regime simulation covariances, tail parameters and rate factors.",
 )
 
 DataDir = Annotated[Path, typer.Option("--data-dir", help="Data directory with the manifest.")]
@@ -143,40 +141,57 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
     typer.echo("loadings, bp per unit factor (node maturity years: f1 f2 f3):")
     for m, row in zip(parameters.node_maturities_years, f.loadings_bp, strict=True):
         typer.echo(f"  {m:5.2f}: {_fmt(row, '9.4f')}")
-    full = np.asarray(parameters.regimes.full.sigma)
-    typer.echo("full-sample Sigma (f1, f2, f3, equity log return):")
-    for row in parameters.regimes.full.sigma:
+    fb = parameters.factors
+    typer.echo(f"captured share by node {_fmt(fb.captured_share, '.4f')}")
+    typer.echo(f"full-sample covariance ({', '.join(fb.components)}):")
+    for row in fb.covariance:
         typer.echo(f"  {_fmt(row, '13.6e')}")
-    typer.echo(f"annualised equity volatility {np.sqrt(TRADING_DAYS_PER_YEAR * full[3, 3]):.4f}")
     d = parameters.distribution
-    typer.echo(
-        f"nu {d.nu:.4f} on {d.nu_bounds} (at bound {d.nu_at_bound}), fitted on "
-        f"{', '.join(d.estimated_on)}; log-likelihood gain {d.log_likelihood_gain:.3f}"
-    )
-    p = d.likelihood_ratio_rule
-    typer.echo(
-        f"rule in force (likelihood ratio): LR {p.statistic:.3f}, p {p.p_value:.3e}, "
-        f"critical {p.critical_value:.4f}, Gaussian rejected {p.gaussian_rejected}; "
-        f"selected {d.selected}"
-    )
+    for label, lr in (
+        ("rule in force (likelihood ratio)", d.likelihood_ratio_rule),
+        ("four-dimensional likelihood ratio", d.likelihood_ratio_four_dimensional),
+    ):
+        typer.echo(
+            f"{label} on {len(lr.components)} components: nu {lr.nu:.4f}, gain "
+            f"{lr.log_likelihood_gain:.3f}, LR {lr.statistic:.3f}, p {lr.p_value:.3e}, "
+            f"critical {lr.critical_value:.4f}, Gaussian rejected {lr.gaussian_rejected}"
+        )
+    typer.echo(f"selected {d.selected}")
     c = d.coverage_rule
     typer.echo(
         f"original coverage rule: {c.outcome}, would select {c.selected}, limitation "
         f"{c.limitation}; Holm rejections Gaussian {c.gaussian_holm_rejections}, "
         f"Student-t {c.student_t_holm_rejections}"
     )
-    typer.echo("coverage tests, full-sample Sigma:")
+    typer.echo("coverage tests, model standard deviations from the full-sample omega:")
     _table(diagnostics.gaussian)
     _table(diagnostics.student_t_coverage)
     typer.echo("regimes (sd ratio against the full sample):")
+    regimes = parameters.regimes.by_name()
     for g in diagnostics.regimes:
+        rp = regimes[g.regime]
+        mix = rp.mixing
         ratios = " ".join(f"{k}={v:.3f}" for k, v in g.sd_ratio.items())
         typer.echo(
             f"  {g.regime:15} {g.start}..{g.end} n={g.n_obs:4d} rule {g.rule} "
             f"({g.selecting_series}) equity vol {g.annualised_equity_volatility:.4f}"
         )
+        typer.echo(
+            f"    nu {rp.nu:.4f} (at bound {rp.nu_at_bound}); smallest eigenvalue "
+            f"{rp.smallest_eigenvalue:.6e}; w_q {mix.truncation_point:.6e} at q "
+            f"{mix.truncation_quantile:.0e}, k {mix.scale_adjustment:.8f}"
+        )
         typer.echo(f"    {ratios}")
-        typer.echo(f"    captured share by node {_fmt(g.nodes.captured_share, '.4f')}")
+        typer.echo(f"    captured share by node {_fmt(g.captured_share, '.4f')}")
+    ext = parameters.sample_extremes
+    typer.echo(f"sample extremes, bp ({', '.join(ext.nodes)}):")
+    typer.echo(f"  largest  {_fmt(tuple(v * 1e4 for v in ext.node_largest), '8.2f')}")
+    typer.echo(f"  smallest {_fmt(tuple(v * 1e4 for v in ext.node_smallest), '8.2f')}")
+    if ext.equity_largest is not None and ext.equity_smallest is not None:
+        typer.echo(
+            f"  equity log return largest {ext.equity_largest:.6f}, smallest "
+            f"{ext.equity_smallest:.6f}"
+        )
     t0 = parameters.as_of
     o = t0.overnight
     typer.echo(
@@ -201,19 +216,26 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
     typer.echo("sd ratios (empirical / model):")
     for q in diagnostics.sd_ratios:
         typer.echo(f"  {q.series:19} h={q.horizon_days:2d} n={q.n_blocks:4d} ratio {q.ratio:.4f}")
-    typer.echo("excess kurtosis (empirical, Student-t model):")
+    typer.echo("excess kurtosis (empirical, Student-t model, truncated mixing):")
     for k in diagnostics.kurtosis:
         model = (
             k.student_t_model if isinstance(k.student_t_model, str) else f"{k.student_t_model:.3f}"
         )
         typer.echo(
-            f"  {k.series:19} h={k.horizon_days:2d} n={k.n_blocks:4d} {k.empirical:8.3f} {model}"
+            f"  {k.series:19} h={k.horizon_days:2d} n={k.n_blocks:4d} {k.empirical:8.3f} "
+            f"{model} truncated {k.student_t_truncated_model:.3f}"
         )
-    typer.echo("paths with a negative node:")
-    for nn in diagnostics.negative_nodes:
+    typer.echo("simulated paths: negative node; one-day move beyond the sample extremes:")
+    for pr in diagnostics.paths:
+        equity = (
+            "-"
+            if pr.equity is None
+            else f"{pr.equity.paths_beyond:6d} ({pr.equity.share_beyond:.6f})"
+        )
         typer.echo(
-            f"  {nn.regime:15} {nn.distribution:9} {nn.paths_negative:6d}/{nn.n_paths} "
-            f"share {nn.share:.6f} upper95 {nn.upper_bound_95:.2e}"
+            f"  {pr.regime:15} {pr.distribution:9} nu {pr.nu:7.3f} negative "
+            f"{pr.paths_negative:6d}/{pr.n_paths} ({pr.share_negative:.6f}); equity {equity}; "
+            f"{pr.node.component} {pr.node.paths_beyond:6d} ({pr.node.share_beyond:.6f})"
         )
 
 

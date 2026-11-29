@@ -1,13 +1,11 @@
-"""Innovation covariance, covariance regimes and node residual variances.
+"""Simulation covariance, covariance regimes and sample extremes.
 
-The innovation vector is ``x = (f1, f2, f3, e)``: the three factor values obtained by
-projecting node changes on the full-sample loadings, ``f = (L'L)^{-1} L' dz``, and the
-equity log return. Regime windows are contiguous runs of observations selected by the
-variance of a selecting series; the loadings are not re-estimated in a window, so
-factors keep their full-sample meaning. In every window the residual variance of a node
-is its sample variance less the diagonal of ``L Sigma_f L'``, floored at zero, with
-``Sigma_f`` the factor covariance of the window; node variances are therefore
-reproduced in every regime unless the floor binds.
+The simulated innovation vector is ``x = (dz_1, ..., dz_8, e)``: the daily changes of
+the eight zero-rate nodes, decimals, and the equity log return. The simulation
+covariance ``Omega`` of a regime is the sample covariance of ``x`` over the regime
+window, so every node variance, cross-node covariance and portfolio variance of the
+window is reproduced. Regime windows are contiguous runs of observations selected by
+the variance of a selecting series.
 """
 
 from dataclasses import dataclass
@@ -17,7 +15,7 @@ from typing import Final
 
 import numpy as np
 
-from marginbound.calibration.factors import FloatArray, sample_covariance
+from marginbound.calibration.factors import FloatArray, project, sample_covariance
 
 REGIME_WINDOW: Final = 250
 """Length of a regime window, observations."""
@@ -113,11 +111,19 @@ def check_positive_definite(
     return smallest
 
 
-def innovation_matrix(factors: FloatArray, equity_log_return: FloatArray) -> FloatArray:
-    """Stack factors and equity log returns as ``x = (f1, f2, f3, e)`` per row."""
-    if factors.shape[0] != equity_log_return.shape[0]:
-        raise CovarianceError("factor and equity samples differ in length")
-    stacked: FloatArray = np.column_stack([factors, equity_log_return]).astype(np.float64)
+def innovation_matrix(node_changes: FloatArray, equity_log_return: FloatArray | None) -> FloatArray:
+    """Stack node changes and, when given, the equity log return per row.
+
+    Raises:
+        CovarianceError: If the inputs differ in length or are not two-dimensional.
+    """
+    if node_changes.ndim != 2:
+        raise CovarianceError(f"node changes must be two-dimensional, got {node_changes.shape}")
+    if equity_log_return is None:
+        return node_changes.astype(np.float64)
+    if node_changes.shape[0] != equity_log_return.shape[0]:
+        raise CovarianceError("node and equity samples differ in length")
+    stacked: FloatArray = np.column_stack([node_changes, equity_log_return]).astype(np.float64)
     return stacked
 
 
@@ -202,55 +208,49 @@ def select_window(
 
 
 @dataclass(frozen=True, slots=True)
-class NodeResiduals:
-    """Decomposition of node variances in one window.
+class SampleExtremes:
+    """Largest and smallest one-day value of each innovation component.
 
     Attributes:
-        node_variance: Sample variance of each node's change, decimal^2.
-        factor_variance: Diagonal of ``L Sigma_f L'``, decimal^2.
-        residual_variance: ``max(node_variance - factor_variance, 0)``, decimal^2.
+        largest: Largest one-day value per component, in the units of the component.
+        smallest: Smallest one-day value per component.
     """
 
-    node_variance: FloatArray
-    factor_variance: FloatArray
-    residual_variance: FloatArray
-
-    @property
-    def captured_share(self) -> FloatArray:
-        """Share of each node's variance captured by the factors, ``factor / node``."""
-        share: FloatArray = self.factor_variance / self.node_variance
-        return share
-
-    @property
-    def floored(self) -> tuple[bool, ...]:
-        """Whether the zero floor binds at each node."""
-        return tuple(bool(v) for v in self.factor_variance > self.node_variance)
+    largest: FloatArray
+    smallest: FloatArray
 
 
-def node_residuals(
-    node_changes: FloatArray, loadings: FloatArray, factor_covariance: FloatArray
-) -> NodeResiduals:
-    """Node residual variances of one window.
+def sample_extremes(x: FloatArray) -> SampleExtremes:
+    """Column-wise largest and smallest values of ``x`` (rows are observations).
 
-    Args:
-        node_changes: Node changes in the window, shape (observations, nodes), decimals.
-        loadings: Full-sample ``L``, shape (nodes, factors).
-        factor_covariance: ``Sigma_f`` of the window, shape (factors, factors).
+    Raises:
+        CovarianceError: If ``x`` is empty or contains a non-finite value.
+    """
+    if x.ndim != 2 or x.shape[0] == 0:
+        raise CovarianceError(f"need a non-empty two-dimensional sample, got {x.shape}")
+    if not np.all(np.isfinite(x)):
+        raise CovarianceError("non-finite value in the sample")
+    return SampleExtremes(largest=x.max(axis=0), smallest=x.min(axis=0))
+
+
+def captured_share(node_changes: FloatArray, loadings: FloatArray) -> FloatArray:
+    """Share of each node's sample variance reproduced by the factors with fixed loadings.
+
+    The factors are the projections ``f = (L'L)^{-1} L' dz`` of ``node_changes``; the
+    share is ``diag(L Sigma_f L') / diag(S)`` with ``Sigma_f`` and ``S`` the sample
+    covariances of ``f`` and ``dz``. It may exceed one outside the sample on which
+    ``L`` was estimated.
 
     Raises:
         CovarianceError: If the shapes are inconsistent or a node has zero variance.
     """
-    n_nodes, n_factors = loadings.shape
+    n_nodes = loadings.shape[0]
     if node_changes.ndim != 2 or node_changes.shape[1] != n_nodes:
         raise CovarianceError(f"node changes {node_changes.shape} do not match {n_nodes} nodes")
-    if factor_covariance.shape != (n_factors, n_factors):
-        raise CovarianceError(f"factor covariance must be {n_factors} x {n_factors}")
+    f = project(node_changes, loadings)
+    factor_cov = sample_covariance(f)
     node_variance = np.var(node_changes, axis=0, ddof=1)
     if np.any(node_variance <= 0.0):
         raise CovarianceError("a node has zero variance in the window")
-    factor_variance = np.einsum("ik,kl,il->i", loadings, factor_covariance, loadings)
-    return NodeResiduals(
-        node_variance=node_variance,
-        factor_variance=factor_variance,
-        residual_variance=np.maximum(node_variance - factor_variance, 0.0),
-    )
+    share: FloatArray = np.einsum("ik,kl,il->i", loadings, factor_cov, loadings) / node_variance
+    return share

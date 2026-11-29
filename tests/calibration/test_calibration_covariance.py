@@ -1,4 +1,5 @@
-"""Positive-definiteness guard, regime windows, node residuals and the as-of state."""
+"""Positive-definiteness guard, regime windows, captured shares, extremes and the as-of
+state."""
 
 from datetime import date, timedelta
 
@@ -18,13 +19,16 @@ from marginbound.calibration.covariance import (
     CovarianceError,
     Regime,
     WindowRule,
+    captured_share,
     check_positive_definite,
     full_window,
     innovation_covariance,
-    node_residuals,
+    innovation_matrix,
     rolling_variance,
+    sample_extremes,
     select_window,
 )
+from marginbound.calibration.factors import fit_factors
 from marginbound.data.sample import NODE_COLUMNS
 
 
@@ -80,37 +84,43 @@ def test_regime_windows_find_planted_segments() -> None:
         select_window(Regime.CALM, WindowRule.SMALLEST_VARIANCE, "s", values, dates[:-1], 250)
 
 
-def test_node_residuals_hand_computed() -> None:
-    """Two nodes, one factor with loadings (1, 2) and factor variance 0.5.
-
-    Node variances of the sample are 1 and 1 (columns +-1 alternating), so the factor
-    parts are 0.5 and 2.0, the residuals 0.5 and 0 (floored), the shares 0.5 and 2.0.
-    """
+def test_captured_share_hand_computed() -> None:
+    """Two nodes, one factor with loadings (1, 2): the projection is ``f = (dz1 + 2 dz2)
+    / 5``. With dz1 = dz2 = +-1 alternating, f = +-0.6, so the factor parts of the node
+    variances are 0.36 s and 1.44 s with s the sample variance of the columns."""
     changes = np.tile([[1.0, 1.0], [-1.0, -1.0]], (50, 1))
-    scale = np.var(changes[:, 0], ddof=1)
-    loadings = np.array([[1.0], [2.0]])
-    r = node_residuals(changes, loadings, np.array([[0.5]]))
-    assert r.node_variance == pytest.approx([scale, scale])
-    assert r.factor_variance == pytest.approx([0.5, 2.0])
-    assert r.residual_variance == pytest.approx([scale - 0.5, 0.0])
-    assert r.captured_share == pytest.approx([0.5 / scale, 2.0 / scale])
-    assert r.floored == (False, True)
+    share = captured_share(changes, np.array([[1.0], [2.0]]))
+    assert share == pytest.approx([0.36, 1.44])
     with pytest.raises(CovarianceError):
-        node_residuals(changes, loadings, np.eye(2))
+        captured_share(changes, np.ones((3, 1)))
+    with pytest.raises(CovarianceError):
+        captured_share(np.column_stack([changes[:, 0], np.zeros(100)]), np.ones((2, 1)))
 
 
-def test_node_residuals_reproduce_full_sample_variance() -> None:
-    """With the full-sample loadings and the projected factors' covariance, factor plus
-    residual variance equals the node variance when no floor binds."""
-    from marginbound.calibration.factors import fit_factors, project, sample_covariance
-
+def test_captured_share_full_sample_equals_loadings() -> None:
+    """On the estimation sample the factors are uncorrelated with unit variance, so the
+    share is ``diag(L L') / diag(S)``."""
     rng = np.random.default_rng(11)
     dz = rng.standard_normal((800, 8)) @ rng.standard_normal((8, 8)) * 1e-4
     model = fit_factors(dz)
-    f = project(dz, model.loadings)
-    r = node_residuals(dz, model.loadings, sample_covariance(f))
-    assert r.residual_variance == pytest.approx(model.residual_variance, rel=1e-9, abs=1e-20)
-    assert r.factor_variance + r.residual_variance == pytest.approx(r.node_variance, rel=1e-12)
+    share = captured_share(dz, model.loadings)
+    assert share == pytest.approx(1.0 - model.residual_share, rel=1e-10)
+    assert np.all(share <= 1.0 + 1e-12)
+
+
+def test_innovation_matrix_and_extremes() -> None:
+    nodes = np.array([[0.1, -0.2], [0.3, 0.0], [-0.4, 0.5]])
+    equity = np.array([0.01, -0.03, 0.02])
+    x = innovation_matrix(nodes, equity)
+    assert x.shape == (3, 3) and np.array_equal(x[:, 2], equity)
+    assert np.array_equal(innovation_matrix(nodes, None), nodes)
+    with pytest.raises(CovarianceError):
+        innovation_matrix(nodes, equity[:2])
+    ext = sample_extremes(x)
+    assert ext.largest.tolist() == [0.3, 0.5, 0.02]
+    assert ext.smallest.tolist() == [-0.4, -0.2, -0.03]
+    with pytest.raises(CovarianceError):
+        sample_extremes(np.array([[np.nan]]))
 
 
 def test_rolling_variance() -> None:

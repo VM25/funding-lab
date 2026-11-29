@@ -1,11 +1,17 @@
 """Schema of the calibrated parameter file.
 
-Units: rates, spreads and their changes are decimals per annum; loadings are the decimal
-change of a node per unit factor; the covariance is of daily innovations
-``x = (f1, f2, f3, e)`` with dimensionless factors and the equity log return ``e``;
-residual variances are of daily node changes, decimal^2; monetary sensitivities are in
-currency units. SOFR fixings are ACT/360 simple rates; ``r_cc`` is continuously
-compounded ACT/365.
+Units: rates, spreads and their changes are decimals per annum; the simulation
+covariance ``omega`` of a regime is of the daily innovations
+``x = (dz_3m, dz_6m, dz_1y, dz_2y, dz_3y, dz_5y, dz_7y, dz_10y, e)``, node changes in
+decimals and the equity log return ``e``; loadings are the decimal change of a node per
+unit factor; the factor covariance is of ``(f1, f2, f3, e)`` with dimensionless factors;
+monetary sensitivities are in currency units. SOFR fixings are ACT/360 simple rates;
+``r_cc`` is continuously compounded ACT/365.
+
+Simulation: ``x = A G / sqrt(W / nu)`` with ``G`` standard normal, ``W`` chi-square with
+the regime's ``nu`` truncated below at ``truncation_point`` and
+``A A' = omega / scale_adjustment``, so the covariance of ``x`` is ``omega``; under the
+Gaussian, ``x = C G`` with ``C C' = omega``.
 """
 
 import json
@@ -15,8 +21,20 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-SCHEMA_VERSION: Literal[2] = 2
-INNOVATION_COMPONENTS: tuple[str, ...] = ("f1", "f2", "f3", "equity_log_return")
+SCHEMA_VERSION: Literal[3] = 3
+NODE_COMPONENTS: tuple[str, ...] = (
+    "d_z3m",
+    "d_z6m",
+    "d_y1",
+    "d_y2",
+    "d_y3",
+    "d_y5",
+    "d_y7",
+    "d_y10",
+)
+EQUITY_COMPONENT = "equity_log_return"
+INNOVATION_COMPONENTS: tuple[str, ...] = (*NODE_COMPONENTS, EQUITY_COMPONENT)
+FACTOR_COMPONENTS: tuple[str, ...] = ("f1", "f2", "f3", EQUITY_COMPONENT)
 REGIME_NAMES: tuple[str, ...] = ("full", "equity_stressed", "rate_stressed", "calm")
 N_FACTORS = 3
 
@@ -85,34 +103,59 @@ class RegimeWindowSpec(_Model):
     note: str
 
 
-class RegimeParameters(_Model):
-    """Innovation covariance and node residual variances of one regime.
+def _check_square_symmetric(matrix: tuple[tuple[float, ...], ...], size: int, name: str) -> None:
+    if len(matrix) != size or any(len(row) != size for row in matrix):
+        raise ValueError(f"{name} must be {size} x {size}")
+    for i in range(size):
+        for j in range(i):
+            if matrix[i][j] != matrix[j][i]:
+                raise ValueError(f"{name} must be symmetric")
+
+
+class MixingParameters(_Model):
+    """Truncated chi-square mixing variable of a regime.
 
     Attributes:
-        window: Window of the rate block (and, when estimated, of the equity block).
-        sigma: 4 x 4 covariance in the order of ``INNOVATION_COMPONENTS``.
-        smallest_eigenvalue: Smallest eigenvalue of ``sigma``.
-        node_residual_variance: Variance of the independent normal residual of each node,
-            decimal^2, in the order of the node maturities.
+        truncation_quantile: Lower truncation quantile ``q`` of ``W``.
+        truncation_point: ``w_q``, the ``q`` quantile of chi-square(``nu``).
+        scale_adjustment: ``k = nu / (nu - 2) * S_{nu-2}(w_q) / S_nu(w_q)``.
+    """
+
+    truncation_quantile: Finite = Field(gt=0.0, lt=1.0)
+    truncation_point: Finite = Field(gt=0.0)
+    scale_adjustment: Finite = Field(gt=1.0)
+
+
+class RegimeParameters(_Model):
+    """Simulation covariance and tail parameter of one regime.
+
+    Attributes:
+        window: Estimation window.
+        omega: 9 x 9 covariance of daily innovations in the order of
+            ``INNOVATION_COMPONENTS``.
+        smallest_eigenvalue: Smallest eigenvalue of ``omega``.
+        nu: Degrees of freedom of the multivariate Student-t on the window.
+        nu_at_bound: Whether ``nu`` lies at a bound of the search interval.
+        nu_estimated_on: Components of the profile likelihood of ``nu``.
+        mixing: Truncation of the mixing variable at ``nu``.
+        annual_equity_volatility: ``sqrt(252 omega_ee)``, decimal per annum.
         equity_volatility_multiplier: Declared multiplier of the annual equity volatility,
             present only when the equity block is an assumption.
     """
 
     window: RegimeWindowSpec
-    sigma: tuple[tuple[Finite, ...], ...]
+    omega: tuple[tuple[Finite, ...], ...]
     smallest_eigenvalue: Finite = Field(gt=0.0)
-    node_residual_variance: tuple[NonNegative, ...]
+    nu: Finite = Field(gt=2.0)
+    nu_at_bound: bool
+    nu_estimated_on: tuple[str, ...]
+    mixing: MixingParameters
+    annual_equity_volatility: Finite = Field(gt=0.0)
     equity_volatility_multiplier: Finite | None = None
 
     @model_validator(mode="after")
     def _square_symmetric(self) -> Self:
-        size = len(INNOVATION_COMPONENTS)
-        if len(self.sigma) != size or any(len(row) != size for row in self.sigma):
-            raise ValueError(f"sigma must be {size} x {size}")
-        for i in range(size):
-            for j in range(i):
-                if self.sigma[i][j] != self.sigma[j][i]:
-                    raise ValueError("sigma must be symmetric")
+        _check_square_symmetric(self.omega, len(INNOVATION_COMPONENTS), "omega")
         return self
 
 
@@ -132,6 +175,77 @@ class Regimes(_Model):
             "rate_stressed": self.rate_stressed,
             "calm": self.calm,
         }
+
+
+class FactorBlock(_Model):
+    """Rate factors of the full sample, used for stress coordinates and severity.
+
+    Attributes:
+        loadings: ``L``, shape (nodes, 3): the first three eigenvectors of the full-sample
+            covariance of node changes, each scaled by the square root of its eigenvalue.
+        explained_variance: Share of total node-change variance of each factor.
+        captured_share: Share of each node's variance captured by the three factors,
+            ``diag(L L') / diag(S)``.
+        components: Order of ``covariance``.
+        covariance: Full-sample 4 x 4 covariance of ``(f1, f2, f3, e)`` with
+            ``f = (L'L)^{-1} L' dz``.
+        smallest_eigenvalue: Smallest eigenvalue of ``covariance``.
+    """
+
+    loadings: tuple[tuple[Finite, ...], ...]
+    explained_variance: tuple[Finite, ...]
+    captured_share: tuple[Finite, ...]
+    components: tuple[str, ...] = FACTOR_COMPONENTS
+    covariance: tuple[tuple[Finite, ...], ...]
+    smallest_eigenvalue: Finite = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def _shapes(self) -> Self:
+        if self.components != FACTOR_COMPONENTS:
+            raise ValueError(f"factor components must be {FACTOR_COMPONENTS}")
+        if any(len(row) != N_FACTORS for row in self.loadings):
+            raise ValueError(f"loadings must have {N_FACTORS} columns")
+        if len(self.explained_variance) != N_FACTORS:
+            raise ValueError(f"explained variance must have {N_FACTORS} entries")
+        if len(self.captured_share) != len(self.loadings):
+            raise ValueError("captured share must have one entry per node")
+        _check_square_symmetric(self.covariance, len(FACTOR_COMPONENTS), "factor covariance")
+        return self
+
+
+class SampleExtremesBlock(_Model):
+    """Largest and smallest one-day change over the full sample.
+
+    Attributes:
+        nodes: Node components, in the order of the node values.
+        node_largest: Largest one-day change at each node, decimal.
+        node_smallest: Smallest one-day change at each node, decimal.
+        equity_largest: Largest one-day equity log return, or ``None`` without an equity
+            return series.
+        equity_smallest: Smallest one-day equity log return, or ``None``.
+    """
+
+    nodes: tuple[str, ...] = NODE_COMPONENTS
+    node_largest: tuple[Finite, ...]
+    node_smallest: tuple[Finite, ...]
+    equity_largest: Finite | None
+    equity_smallest: Finite | None
+
+    @model_validator(mode="after")
+    def _shapes(self) -> Self:
+        if self.nodes != NODE_COMPONENTS:
+            raise ValueError(f"nodes must be {NODE_COMPONENTS}")
+        size = len(NODE_COMPONENTS)
+        if len(self.node_largest) != size or len(self.node_smallest) != size:
+            raise ValueError(f"node extremes must have {size} entries")
+        pairs = list(zip(self.node_smallest, self.node_largest, strict=True))
+        if (self.equity_largest is None) != (self.equity_smallest is None):
+            raise ValueError("equity extremes must both be given or both be absent")
+        if self.equity_largest is not None and self.equity_smallest is not None:
+            pairs.append((self.equity_smallest, self.equity_largest))
+        if any(lo > hi for lo, hi in pairs):
+            raise ValueError("a smallest value exceeds the largest")
+        return self
 
 
 class SwapSpreadAssumption(_Model):
@@ -194,8 +308,23 @@ class AsOfParameters(_Model):
 
 
 class LikelihoodRatioSummary(_Model):
-    """Outcome of the likelihood-ratio rule."""
+    """Likelihood-ratio test of the Gaussian against the multivariate Student-t.
 
+    Attributes:
+        components: Innovation components of the test.
+        nu: Fitted degrees of freedom.
+        log_likelihood_gain: Student-t over Gaussian log-likelihood at ``nu``.
+        statistic: ``2 max(gain, 0)``.
+        p_value: p-value under the equal mixture of a point mass at zero and
+            chi-square(1).
+        critical_value: Rejection threshold at 5%.
+        gaussian_rejected: Whether the statistic exceeds the critical value.
+        selected: Distribution the test adopts.
+    """
+
+    components: tuple[str, ...]
+    nu: Finite = Field(gt=2.0)
+    log_likelihood_gain: Finite
     statistic: Finite = Field(ge=0.0)
     p_value: Finite = Field(ge=0.0, le=1.0)
     critical_value: Finite
@@ -219,23 +348,20 @@ class DistributionParameters(_Model):
     Attributes:
         selected: Distribution adopted by the rule in force.
         rule_in_force: Name of the rule that selects the distribution.
-        nu: Fitted degrees of freedom of the multivariate Student-t.
-        nu_bounds: Search interval of ``nu``.
-        nu_at_bound: Whether ``nu`` lies at a bound of the interval.
-        estimated_on: Innovation components used in the fit and the rules.
-        log_likelihood_gain: Student-t over Gaussian log-likelihood at ``nu``.
-        likelihood_ratio_rule: Outcome of the rule in force.
+        nu_bounds: Search interval of every ``nu``.
+        likelihood_ratio_rule: Test on the full-sample simulated innovations; the rule
+            in force.
+        likelihood_ratio_four_dimensional: The same test on the three factors and the
+            equity return (on the three factors without an equity series), reported
+            beside it.
         coverage_rule: Outcome of the coverage rule, reported beside it.
     """
 
     selected: DistributionName
     rule_in_force: Literal["likelihood_ratio"] = "likelihood_ratio"
-    nu: Finite = Field(gt=2.0)
     nu_bounds: tuple[Finite, Finite]
-    nu_at_bound: bool
-    estimated_on: tuple[str, ...]
-    log_likelihood_gain: Finite
     likelihood_ratio_rule: LikelihoodRatioSummary
+    likelihood_ratio_four_dimensional: LikelihoodRatioSummary
     coverage_rule: CoverageRuleSummary
 
     @model_validator(mode="after")
@@ -254,7 +380,7 @@ class EquitySensitivity(_Model):
 
 
 class EquityBlock(_Model):
-    """Equity entries of the regime covariances, stated per regime.
+    """Equity row and column of the regime covariances, stated per regime.
 
     Attributes:
         basis: ``estimate`` when computed from an equity return series, ``assumption``
@@ -262,7 +388,8 @@ class EquityBlock(_Model):
         label: ``estimate from data`` or ``synthetic assumption``.
         annual_volatility: Annualised volatility of the equity log return by regime
             (252 trading days), decimal.
-        correlation_with_factors: Correlation with ``f1, f2, f3`` by regime.
+        correlation_with_factors: Correlation with ``f1, f2, f3`` by regime, from
+            ``omega`` and the full-sample loadings.
         volatility_multipliers: Declared regime multipliers, for an assumption.
         sensitivity: Declared sensitivity ranges, for an assumption.
         source_id: Data source of an estimate.
@@ -325,16 +452,16 @@ class ParameterFile(_Model):
     ``synthetic_fixture`` for a hand-set file of round values used in tests.
     """
 
-    schema_version: Literal[2] = SCHEMA_VERSION
+    schema_version: Literal[3] = SCHEMA_VERSION
     provenance: Literal["calibration", "synthetic_fixture"]
     description: str
     sample: SampleDescriptor
     input_checksums: dict[str, InputChecksum]
     node_maturities_years: tuple[Finite, ...]
     innovation_components: tuple[str, ...] = INNOVATION_COMPONENTS
-    loadings: tuple[tuple[Finite, ...], ...]
-    explained_variance: tuple[Finite, ...]
     regimes: Regimes
+    factors: FactorBlock
+    sample_extremes: SampleExtremesBlock
     distribution: DistributionParameters
     as_of: AsOfParameters
     swap_spread: SwapSpreadAssumption
@@ -344,20 +471,26 @@ class ParameterFile(_Model):
     @model_validator(mode="after")
     def _shapes(self) -> Self:
         n_nodes = len(self.node_maturities_years)
-        if len(self.loadings) != n_nodes or any(len(row) != N_FACTORS for row in self.loadings):
+        if self.innovation_components != INNOVATION_COMPONENTS:
+            raise ValueError(f"innovation components must be {INNOVATION_COMPONENTS}")
+        if n_nodes != len(NODE_COMPONENTS):
+            raise ValueError(f"expected {len(NODE_COMPONENTS)} node maturities")
+        if len(self.factors.loadings) != n_nodes:
             raise ValueError(f"loadings must be {n_nodes} x {N_FACTORS}")
         if len(self.as_of.node_values) != n_nodes:
             raise ValueError("as-of node values do not match the node maturities")
-        if self.innovation_components != INNOVATION_COMPONENTS:
-            raise ValueError(f"innovation components must be {INNOVATION_COMPONENTS}")
-        if len(self.explained_variance) != N_FACTORS:
-            raise ValueError(f"explained variance must have {N_FACTORS} entries")
+        lo, hi = self.distribution.nu_bounds
         for name, regime in self.regimes.by_name().items():
-            if len(regime.node_residual_variance) != n_nodes:
-                raise ValueError(f"regime {name}: residual variances do not match the nodes")
             assumed = regime.equity_volatility_multiplier is not None
             if assumed != (self.equity.basis == "assumption"):
                 raise ValueError(f"regime {name}: multiplier present only for an assumption")
+            if not lo <= regime.nu <= hi:
+                raise ValueError(f"regime {name}: nu outside the search interval")
+            if regime.annual_equity_volatility != self.equity.annual_volatility[name]:
+                raise ValueError(f"regime {name}: equity volatility differs from the block")
+        observed = self.sample_extremes.equity_largest is not None
+        if observed != (self.equity.basis == "estimate"):
+            raise ValueError("equity extremes are present exactly for an estimated block")
         return self
 
 

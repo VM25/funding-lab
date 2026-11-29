@@ -5,9 +5,14 @@ each rate factor, a volatility multiplier per stressed or calm regime (the full 
 has multiplier one) and the ranges over which these values are varied in sensitivity
 runs. Every value carries the label ``synthetic assumption``.
 
-Daily equity variance in a regime is ``(sigma_annual * multiplier)^2 / 252``; the
-covariance with factor ``k`` is ``rho_k * sd(f_k) * sd(e)`` with ``sd(f_k)`` the factor
-standard deviation of the regime window.
+Daily equity variance in a regime is ``(sigma_annual * multiplier)^2 / 252``. The
+equity row of the nine-dimensional simulation covariance is built so that the equity
+return has correlation ``rho_k`` with factor ``k``: with ``P = (L'L)^{-1} L'`` the
+projection on the full-sample loadings, ``Sigma_f = P Omega_r P'`` the factor covariance
+of the regime window and ``a_k = rho_k sd(f_k) sd(e)``, the covariance of the node
+changes with the equity return is ``L a``. Then ``P L a = a`` reproduces the declared
+factor covariances, and the equity return is uncorrelated with the node variation
+outside the span of ``L``.
 """
 
 from pathlib import Path
@@ -120,25 +125,43 @@ class EquityAssumptions(_Model):
         return self.annual_volatility.value * self.multiplier(regime)
 
 
-def synthetic_innovation_covariance(
-    factor_covariance: FloatArray, assumptions: EquityAssumptions, regime: str
+def synthetic_omega(
+    rate_covariance: FloatArray,
+    loadings: FloatArray,
+    assumptions: EquityAssumptions,
+    regime: str,
 ) -> FloatArray:
-    """4 x 4 covariance of ``(f1, f2, f3, e)`` from a factor block and the assumptions.
+    """Nine-dimensional covariance of ``(dz, e)`` from a node block and the assumptions.
+
+    Args:
+        rate_covariance: Sample covariance of the node changes in the regime window,
+            decimal^2, shape (nodes, nodes).
+        loadings: Full-sample ``L``, shape (nodes, 3).
+        assumptions: Declared equity assumptions.
+        regime: Regime name, for the volatility multiplier.
 
     Raises:
-        AssumptionError: If the factor block is not 3 x 3.
+        AssumptionError: If the shapes are inconsistent.
     """
-    if factor_covariance.shape != (3, 3):
-        raise AssumptionError(f"factor covariance must be 3 x 3, got {factor_covariance.shape}")
+    n_nodes = rate_covariance.shape[0]
+    if rate_covariance.shape != (n_nodes, n_nodes) or loadings.shape != (
+        n_nodes,
+        len(RATE_FACTORS),
+    ):
+        raise AssumptionError(
+            f"rate covariance {rate_covariance.shape} and loadings {loadings.shape} "
+            "are inconsistent"
+        )
     daily_sd = assumptions.annual_volatility_of(regime) / np.sqrt(TRADING_DAYS_PER_YEAR)
-    factor_sd = np.sqrt(np.diag(factor_covariance))
-    cross = assumptions.correlations() * factor_sd * daily_sd
-    sigma = np.zeros((4, 4), dtype=np.float64)
-    sigma[:3, :3] = factor_covariance
-    sigma[:3, 3] = cross
-    sigma[3, :3] = cross
-    sigma[3, 3] = daily_sd**2
-    return sigma
+    projection = np.linalg.solve(loadings.T @ loadings, loadings.T)
+    factor_sd = np.sqrt(np.diag(projection @ rate_covariance @ projection.T))
+    cross = loadings @ (assumptions.correlations() * factor_sd * daily_sd)
+    omega = np.zeros((n_nodes + 1, n_nodes + 1), dtype=np.float64)
+    omega[:n_nodes, :n_nodes] = rate_covariance
+    omega[:n_nodes, n_nodes] = cross
+    omega[n_nodes, :n_nodes] = cross
+    omega[n_nodes, n_nodes] = daily_sd**2
+    return omega
 
 
 def read_assumptions(path: Path) -> EquityAssumptions:
