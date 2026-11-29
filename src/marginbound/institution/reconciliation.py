@@ -161,6 +161,15 @@ class MarkMismatchError(InstitutionError):
     """Raised when reconciliation is asked for a market state other than the last valued."""
 
 
+class MarkValuationError(InstitutionError):
+    """Raised when an instrument cannot be valued at the state's last mark.
+
+    The market state passed is the last valued one, but the valuation context it implies
+    cannot value every instrument, for example because an overnight fixing a started swap
+    period compounds over is missing, or a note has paid out.
+    """
+
+
 def _reconciled_day(state: InstitutionState, market_state: MarketState) -> int:
     days = [market_state.day]
     entries = state.ledger.entries
@@ -274,6 +283,8 @@ def reconcile(state: InstitutionState, market_state: MarketState) -> Reconciliat
 
     Raises:
         MarkMismatchError: If ``market_state`` is not the state's last valued market state.
+        MarkValuationError: If an instrument cannot be valued at that market state with the
+            fixings recorded on the state.
         ReconciliationBreachError: If any item fails; the error names the first failing
             item and carries the full report. Nothing is recorded on the state.
     """
@@ -290,7 +301,7 @@ def reconcile(state: InstitutionState, market_state: MarketState) -> Reconciliat
         security_items = _security_items(state, context)
         derivative_items = _derivative_items(state, context)
     except InstrumentError as error:
-        raise MarkMismatchError(f"instruments cannot be valued at the mark: {error}") from error
+        raise MarkValuationError(f"instruments cannot be valued at the mark: {error}") from error
     attribution, nav_change = _attribution(state, day, nav)
     residual = math.fsum(attribution.values()) - nav_change
     items = [

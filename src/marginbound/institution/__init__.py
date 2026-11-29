@@ -75,6 +75,7 @@ from marginbound.institution.postings import (
 from marginbound.institution.reconciliation import (
     Comparison,
     MarkMismatchError,
+    MarkValuationError,
     ReconciliationBreachError,
     ReconciliationItem,
     ReconciliationReport,
@@ -142,6 +143,7 @@ __all__ = [
     "LocationError",
     "LocationKind",
     "MarkMismatchError",
+    "MarkValuationError",
     "Moment",
     "MomentError",
     "NegativeBalanceError",
