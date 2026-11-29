@@ -9,12 +9,12 @@ Same-day resources on a day with no margin flow beforehand and a flat market:
 - the standby facility: its limit less the amount drawn, limited by the free collateral
   left after the uncommitted borrowing at the facility haircuts and equity share.
 
-Before onset the terms are normal. From onset the onset day's overnight principal not
-rolled (and incremental borrowing not rolled) is first paid from free cash, then
-uncommitted borrowing at the onset day's availability and haircut, then the standby
-facility; the resources are what remains, with the availability and haircut of the day
-after onset. When the onset day's payment itself cannot be met the
-row records the unmet amount and the resources are zero.
+Before onset the terms are the scenario's normal terms. From onset the onset day's
+overnight principal not rolled (and incremental borrowing not rolled) is first paid from
+free cash, then uncommitted borrowing at the onset day's availability and haircut, then
+the standby facility; the resources are what remains, with the availability and haircut
+of the day after onset. When the onset day's payment itself cannot be met the row records
+the unmet amount and the resources are zero.
 
 The call on a one-day move is first order: ``sum_k max(-delta_k, 0) x move`` for the
 direction in which a netting set pays. Equity moves are in percent of the index; rate
@@ -178,15 +178,18 @@ def _row(
 def thresholds(book: SizingBook, scenario: FundingScenario) -> tuple[ThresholdRow, ThresholdRow]:
     """Threshold rows before onset and from onset for a funding scenario."""
     principal = book.repo_principal
-    uncommitted, left = _uncommitted(book, book.free, 1.0, book.repo_haircut, principal)
+    normal = scenario.normal
+    uncommitted, left = _uncommitted(
+        book, book.free, normal.uncommitted_availability, normal.repo_haircut, principal
+    )
     before = Resources(
         free_cash=book.opening_cash,
         uncommitted=uncommitted,
         standby=_standby(book, left, book.standby_drawn),
     )
 
-    onset = day_schedule(book, scenario, scenario.onset_day)
-    after_terms = day_schedule(book, scenario, scenario.onset_day + 1)
+    onset = day_schedule(scenario, scenario.onset_day)
+    after_terms = day_schedule(scenario, scenario.onset_day + 1)
     outflow = (1.0 - onset.rollover) * book.overnight + (
         1.0 - onset.availability
     ) * book.incremental

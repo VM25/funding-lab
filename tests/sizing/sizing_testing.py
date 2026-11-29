@@ -7,8 +7,14 @@ import numpy as np
 
 from marginbound.calibration.parameters import ParameterFile, read_parameters
 from marginbound.config.lattice import FundingLattice, load_funding_lattice
-from marginbound.config.schema import CostLevel, FundConfig, load_fund_config
-from marginbound.sizing.funding import FundingScenario, named_point
+from marginbound.config.schema import (
+    CostLevel,
+    FundConfig,
+    RegimeSet,
+    load_fund_config,
+    load_regime_set,
+)
+from marginbound.sizing.funding import FundingScenario, NormalTerms, named_point
 from marginbound.sizing.paths import DEFAULT_NODES, MarketPaths, deterministic_paths
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +47,24 @@ def funding_lattice() -> FundingLattice:
     return load_funding_lattice(CONFIG_DIR / "lattice.json")
 
 
+@cache
+def funding_regimes() -> RegimeSet:
+    """The funding-regime preset."""
+    return load_regime_set(CONFIG_DIR / "regimes.json")
+
+
+NORMAL_TERMS = NormalTerms(
+    overnight_rollover=1.0,
+    uncommitted_availability=1.0,
+    repo_haircut=0.05,
+    term_renewal=True,
+    ia_multiplier=1.0,
+    liquidation_cost=CostLevel.NORMAL,
+)
+"""Normal terms of the reference: full rollover and availability, 5% haircut, renewal,
+multiplier 1, normal sale cost."""
+
+
 def named_scenario(name: str, standby_limit: float = 5.0) -> FundingScenario:
     """Scenario of a named lattice point (onset day 5)."""
     lattice = funding_lattice()
@@ -69,9 +93,11 @@ def scenario(
         repo_haircut=haircut,
         haircut_lag_days=1,
         liquidation_cost=cost,
+        liquidation_lag_days=0,
         ia_multiplier=multiplier,
         ia_notice_offset_days=0,
         ia_effective_lag_days=1,
+        normal=NORMAL_TERMS,
     )
 
 

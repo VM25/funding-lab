@@ -7,6 +7,8 @@ term repo 12 maturing on day 10 and 12 on day 20; lender cap 60; standby limit 5
 Treasuries T2 24 and T5 15; repo pool T5 25 and T10 20.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 from sizing_testing import (
@@ -33,7 +35,7 @@ from marginbound.sizing.model import (
     run_model,
 )
 from marginbound.sizing.paths import DEFAULT_NODES, deterministic_paths, flat_paths
-from marginbound.sizing.sensitivities import FloatArray, SizingBook
+from marginbound.sizing.sensitivities import FloatArray, SizingBook, SizingError
 
 
 def _book(config: FundConfig | None = None, **options: object) -> SizingBook:
@@ -463,3 +465,114 @@ def test_sizing_variation_margin_order_by_amount_called() -> None:
     )
     assert unmet == pytest.approx(3.0, abs=1e-9)
     assert cash == pytest.approx(4.0, abs=1e-9)
+
+
+def _standby_book() -> SizingBook:
+    """Reference book with its opening state replaced: no free cash and no free Treasuries,
+    a standby draw of 2.00 outstanding against 3.00 of T2 in the standby pool. First-order
+    NAV at the as-of close: pool 45 + standby pool 3 + custodians 6 + equity 40 - repo 40 -
+    standby 2 = 52.00, below 70% of the opening NAV of 100, so the standby condition fails
+    on day 1 and the 2.00 drawn is due in the securities window of day 2."""
+    book = _book()
+    free = book.free.copy()
+    free[: book.n_treasury] = 0.0
+    standby_pool = np.zeros(book.n_lines)
+    standby_pool[book.line_ids.index("T2")] = 3.0
+    return dataclasses.replace(
+        book, free=free, standby_pool=standby_pool, standby_drawn=2.0, opening_cash=0.0
+    )
+
+
+def test_sizing_unwind_proceeds_repay_standby_principal() -> None:
+    """Standby principal of 2.00 falls due on day 2 against no free cash.
+
+    No sales: the repayment fails at the securities deadline of day 2 with 2.00 unmet.
+
+    Waterfall: on day 1 tomorrow's known obligation is the 2.00 of standby principal. With no
+    free Treasuries, pool collateral is unwound: the pool has no T2, so T10 is taken,
+    2.00 / (1 - 0.00015) = 2.0003 of value, accepted because coverage after removal is
+    (45 - 2.0003) x 0.95 = 40.85 >= 40. At settlement on day 2 the net proceeds of 2.00 are
+    applied to the standby principal due in that day's securities window: nothing is paid
+    from free cash, nothing is left over and no failure occurs.
+    """
+    book = _standby_book()
+    held = run_model(book, flat_paths(HORIZON), named_scenario("normal"), Policy.NO_SALES)
+    day, deadline, obligation, counterparty, unmet, cash = _failure(held)
+    assert (day, deadline, obligation, counterparty) == (
+        2,
+        Deadline.SECURITIES,
+        ObligationClass.STANDBY_REPAYMENT,
+        "repo_lender",
+    )
+    assert unmet == pytest.approx(2.0, abs=1e-12)
+    assert cash == 0.0
+    unwound = run_model(
+        book, flat_paths(HORIZON), named_scenario("normal"), Policy.WATERFALL, trace=True
+    )
+    assert not unwound.failed[0]
+    assert unwound.unwound_value[0] == pytest.approx(2.0, abs=1e-12)
+    assert unwound.sold_value[0] == pytest.approx(2.0, abs=1e-12)
+    np.testing.assert_allclose(_cash(unwound), 0.0, atol=1e-12)
+
+
+def test_sizing_projected_coverage_call_met_in_securities() -> None:
+    """Independent-amount multiplier 1.5 notified on day 5, effective day 6, flat market,
+    buffer policy (target: tomorrow's obligations plus the opening free cash of 10.00).
+
+    Reference: the day-6 calls, A 3.60 x 1.5 - 3.675 = 1.725 and B 2.10 x 1.5 - 2.205 =
+    0.945, are met in free T2 (24.00), so the projection carries no cash need and nothing is
+    sold: free cash 10.00 throughout.
+
+    6.4x leverage with cash 10: free T2 of 2.63 (2.5774 at 98%) is set aside for Dealer A's
+    4.051; the remainder 1.4736 and B's 3.32 are a projected cash need of 4.7936, raised on
+    day 5 by selling equity (no free Treasuries are left and nothing is due to the lender).
+    The sale settles on day 6 before the cash deadline: free cash 10.00 + 4.7936 - 4.7936.
+    """
+    terms = scenario(onset_day=5, multiplier=1.5)
+    reference = run_model(_book(), flat_paths(HORIZON), terms, Policy.BUFFER, trace=True)
+    assert not reference.failed[0]
+    assert reference.sold_value[0] == 0.0
+    np.testing.assert_allclose(_cash(reference), 10.0, atol=1e-12)
+    levered = run_model(
+        _book(_grid_point("lev64-cash10")), flat_paths(HORIZON), terms, Policy.BUFFER, trace=True
+    )
+    assert not levered.failed[0]
+    cash_need = (8.45 * 1.5 - 8.8 * 0.98 - 2.63 * 0.98) + (6.95 * 1.5 - 7.25 * 0.98)
+    assert cash_need == pytest.approx(4.7936, abs=1e-9)
+    assert levered.sold_value[0] == pytest.approx(cash_need, abs=1e-9)
+    assert levered.unwound_value[0] == 0.0
+    assert _cash(levered)[6] == pytest.approx(10.0, abs=1e-9)
+
+
+def test_sizing_tail_flags_stop_at_the_failure_day() -> None:
+    """Equity +40% at close 1, no availability, standby 0, no sales: failure on day 2. A day
+    beyond the window range on day 2 counts; one on day 3 comes after the failure and does
+    not. On a surviving path every day to the horizon counts."""
+    book = _book(standby_limit=0.0)
+    path = equity_path({1: 1.4})
+    for equity_day, node_day, expected in ((2, 0, (True, False)), (3, 2, (False, True))):
+        flagged = dataclasses.replace(
+            path,
+            first_beyond_day=np.array([min(d for d in (equity_day, node_day) if d > 0)]),
+            first_equity_beyond_day=np.array([equity_day]),
+            first_node_beyond_day=np.array([node_day]),
+        )
+        outcome = run_model(book, flagged, scenario(availability=0.0), Policy.NO_SALES)
+        assert int(outcome.failure_day[0]) == 2
+        assert (bool(outcome.equity_beyond[0]), bool(outcome.node_beyond[0])) == expected
+    survivor = dataclasses.replace(
+        flat_paths(HORIZON),
+        first_beyond_day=np.array([HORIZON]),
+        first_equity_beyond_day=np.array([HORIZON]),
+        first_node_beyond_day=np.array([0]),
+    )
+    outcome = run_model(_book(), survivor, named_scenario("normal"), Policy.WATERFALL)
+    assert not outcome.failed[0]
+    assert bool(outcome.equity_beyond[0]) and not bool(outcome.node_beyond[0])
+
+
+def test_sizing_normal_haircut_must_match_the_configuration() -> None:
+    terms = scenario()
+    other = dataclasses.replace(terms, normal=dataclasses.replace(terms.normal, repo_haircut=0.07))
+    with pytest.raises(SizingError, match="normal repo haircut"):
+        run_model(_book(), flat_paths(HORIZON), other, Policy.WATERFALL)

@@ -2,16 +2,21 @@
 
 Dynamics per business day ``t`` (one draw per business day, whatever the calendar gap).
 The nine-dimensional innovation ``x_t = (dz_t, e_t)`` holds the eight zero-rate node
-changes (decimals) and the equity log return, with mean zero and the covariance ``Omega``
-of the covariance regime:
+changes (decimals) and the equity log-return innovation, with mean zero and the
+covariance ``Omega`` of the covariance regime:
 
 - Gaussian: ``x = C G`` with ``C C' = Omega`` and ``G`` standard normal;
 - multivariate Student-t: ``x = A G / sqrt(W / nu)`` with ``A A' = Omega / k``, ``W``
-  chi-square with the regime's ``nu`` degrees of freedom shared by all nine components and
-  truncated below at the regime's truncation point ``w_q``, and ``k`` the regime's scale
-  adjustment, so the covariance of ``x`` is exactly ``Omega``. ``W`` is drawn by inverse
-  transform, ``W = F^{-1}(q + (1 - q) U)`` with ``F`` the chi-square distribution function,
-  ``q`` the truncation quantile and ``U`` uniform.
+  chi-square with ``nu`` degrees of freedom shared by all nine components and truncated
+  below at ``w_q``, and ``k`` the scale adjustment of the truncated mixing variable, so the
+  covariance of ``x`` is exactly ``Omega``. ``W`` is drawn by inverse transform,
+  ``W = F^{-1}(q + (1 - q) U)`` with ``F`` the chi-square distribution function, ``q`` the
+  truncation quantile and ``U`` uniform.
+
+``Omega`` is that of the regime; ``nu``, ``q``, ``w_q`` and ``k`` are the tail parameter of
+the parameter file, one value for every regime. The innovation law is the parameter
+file's selected law unless the Gaussian or the Student-t is requested explicitly, as for a
+tail-law sensitivity.
 
 Node changes cumulate directly: ``z_t - z_0 = sum_{s <= t} dz_s``. Equity:
 ``ln(S_t / S_{t-1}) = e_t``; the overnight carry is omitted, consistently with a
@@ -21,11 +26,15 @@ Random numbers come from a counter-based Philox stream keyed by the root seed an
 source label. Path ``n`` occupies its own block of the counter space, starting at
 ``n * words_per_path``, so path ``n`` is identical for any path count, starting path or
 chunking. Within a block, day ``t`` uses words ``10 (t - 1)`` to ``10 t - 1``: nine normals
-for ``G`` and one uniform for ``W``; under the Gaussian the uniform is not used.
+for ``G`` and one uniform for ``W``; under the Gaussian the uniform is not used, so the two
+laws share their normals path by path.
 
-Each path also records whether any one-day equity log return or node change lies outside
-the full-sample extremes of the parameter file (beyond the largest or below the smallest),
-for tail attribution.
+Tail attribution: a simulated day lies beyond the window range when its equity log-return
+innovation, or its change at the 5-year node, is outside the range of one-day values over
+the regime's calibration window (above the largest or below the smallest). Each path
+records the first such day for equity, for the 5-year node and for either; the first day
+is 0 when there is none. Equity is compared only when the parameter file states an equity
+range.
 """
 
 from __future__ import annotations
@@ -42,9 +51,11 @@ from marginbound.calibration.backtest import stream_key
 from marginbound.calibration.parameters import (
     INNOVATION_COMPONENTS,
     NODE_COMPONENTS,
+    REFERENCE_NODE_COMPONENT,
     REGIME_NAMES,
     DistributionName,
     ParameterFile,
+    WindowRange,
 )
 
 FloatArray = npt.NDArray[np.float64]
@@ -57,18 +68,51 @@ DEFAULT_ROOT_SEED: Final = 20251231
 N_COMPONENTS: Final = len(INNOVATION_COMPONENTS)
 N_NODES: Final = len(NODE_COMPONENTS)
 EQUITY_COLUMN: Final = N_NODES
-"""Column of the equity log return in the innovation vector."""
+"""Column of the equity log-return innovation in the innovation vector."""
+REFERENCE_NODE_COLUMN: Final = NODE_COMPONENTS.index(REFERENCE_NODE_COMPONENT)
+"""Column of the 5-year node change compared with the window range."""
 WORDS_PER_DAY: Final = N_COMPONENTS + 1
 """Raw 64-bit words per path and day: nine normals and one uniform."""
 WORDS_PER_COUNTER: Final = 4
 """Philox produces four 64-bit words per counter increment."""
 DEFAULT_NODES: Final = (2.0, 5.0, 10.0)
 """Nodes kept by default: those of the Treasury lines and of the swaps."""
+DISTRIBUTIONS: Final[tuple[DistributionName, ...]] = ("gaussian", "student_t")
 _UNIFORM_SCALE: Final = 2.0**-53
 
 
 class PathError(ValueError):
     """Raised when paths cannot be generated from the inputs."""
+
+
+@dataclass(frozen=True, slots=True)
+class WindowBounds:
+    """One-day range over a regime's calibration window.
+
+    Node bounds are decimal changes at the 5-year node; equity bounds are log returns, or
+    ``None`` when the parameter file states no equity range, in which case equity is not
+    compared.
+    """
+
+    node_smallest: float
+    node_largest: float
+    equity_smallest: float | None
+    equity_largest: float | None
+
+    @property
+    def equity_compared(self) -> bool:
+        """Whether equity innovations are compared with a stated range."""
+        return self.equity_smallest is not None and self.equity_largest is not None
+
+
+def window_bounds(window_range: WindowRange) -> WindowBounds:
+    """Bounds of a regime's window range from the parameter file."""
+    return WindowBounds(
+        node_smallest=window_range.node_smallest,
+        node_largest=window_range.node_largest,
+        equity_smallest=window_range.equity_smallest,
+        equity_largest=window_range.equity_largest,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,18 +125,19 @@ class MarketPaths:
         node_change: Cumulative zero-rate change in decimals, shape (paths, days + 1,
             nodes); column 0 is zero.
         node_years: Maturities of the node columns.
-        equity_beyond: Whether a one-day equity log return of the path lies outside the
-            sample extremes, shape (paths,).
-        node_beyond: Whether a one-day change at any of the eight nodes lies outside the
-            sample extremes, shape (paths,).
+        first_beyond_day: First day whose equity innovation or 5-year change lies outside
+            the window range, 0 when none, shape (paths,).
+        first_equity_beyond_day: First day whose equity innovation lies outside the range.
+        first_node_beyond_day: First day whose 5-year change lies outside the range.
     """
 
     path_ids: IntArray
     equity_ratio: FloatArray
     node_change: FloatArray
     node_years: tuple[float, ...]
-    equity_beyond: BoolArray
-    node_beyond: BoolArray
+    first_beyond_day: IntArray
+    first_equity_beyond_day: IntArray
+    first_node_beyond_day: IntArray
 
     @property
     def n_paths(self) -> int:
@@ -106,50 +151,20 @@ class MarketPaths:
 
 
 @dataclass(frozen=True, slots=True)
-class SampleExtremes:
-    """Full-sample one-day extremes, decimals for nodes and log returns for equity.
-
-    ``equity_smallest`` and ``equity_largest`` are ``None`` when the parameter file has no
-    equity return series; equity moves are then not compared.
-    """
-
-    node_smallest: FloatArray
-    node_largest: FloatArray
-    equity_smallest: float | None
-    equity_largest: float | None
-
-    @property
-    def equity_available(self) -> bool:
-        """Whether equity extremes are stated."""
-        return self.equity_smallest is not None and self.equity_largest is not None
-
-
-def sample_extremes(parameters: ParameterFile) -> SampleExtremes:
-    """Sample extremes stored in the parameter file."""
-    block = parameters.sample_extremes
-    return SampleExtremes(
-        node_smallest=np.array(block.node_smallest, dtype=np.float64),
-        node_largest=np.array(block.node_largest, dtype=np.float64),
-        equity_smallest=block.equity_smallest,
-        equity_largest=block.equity_largest,
-    )
-
-
-@dataclass(frozen=True, slots=True)
 class PathModel:
     """Parameters of the daily dynamics for one covariance regime.
 
     Attributes:
         regime: Covariance regime name.
         distribution: Innovation law.
-        nu: Degrees of freedom of the regime.
+        nu: Degrees of freedom of the Student-t, the same for every regime.
         truncation_quantile: Lower truncation quantile ``q`` of the mixing variable.
         truncation_point: ``w_q``, the ``q`` quantile of chi-square(``nu``).
         scale_adjustment: ``k`` with ``A A' = Omega / k``.
         matrix: ``C`` (Gaussian) or ``A`` (Student-t), 9 x 9 lower triangular.
         node_years: Node maturities kept in the paths.
         all_node_years: Maturities of the eight nodes of the innovation vector.
-        extremes: Sample extremes for tail attribution.
+        window: One-day range over the regime's calibration window.
     """
 
     regime: str
@@ -161,7 +176,7 @@ class PathModel:
     matrix: FloatArray
     node_years: tuple[float, ...]
     all_node_years: tuple[float, ...]
-    extremes: SampleExtremes
+    window: WindowBounds
 
 
 def path_model(
@@ -175,26 +190,30 @@ def path_model(
     Args:
         parameters: Parameter file.
         regime: One of ``full``, ``equity_stressed``, ``rate_stressed``, ``calm``.
-        distribution: Innovation law; the selected one when ``None``.
+        distribution: ``gaussian`` or ``student_t``; the parameter file's selected law when
+            ``None``.
         nodes: Node maturities to keep.
 
     Raises:
-        PathError: If the regime or a node is unknown, or the covariance is not positive
-            definite.
+        PathError: If the regime, the law or a node is unknown, or the covariance is not
+            positive definite.
     """
     regimes = parameters.regimes.by_name()
     if regime not in regimes:
         raise PathError(f"unknown covariance regime {regime!r}; expected one of {REGIME_NAMES}")
+    law: DistributionName = (
+        parameters.distribution.selected if distribution is None else distribution
+    )
+    if law not in DISTRIBUTIONS:
+        raise PathError(f"unknown innovation law {law!r}; expected one of {DISTRIBUTIONS}")
     all_nodes = tuple(parameters.node_maturities_years)
     missing = [node for node in nodes if node not in all_nodes]
     if missing:
         raise PathError(f"nodes {missing} are not in the parameter file")
-    law: DistributionName = (
-        parameters.distribution.selected if distribution is None else distribution
-    )
     spec = regimes[regime]
+    tail = parameters.distribution.tail
     omega = np.array(spec.omega, dtype=np.float64)
-    k = spec.mixing.scale_adjustment
+    k = tail.mixing.scale_adjustment
     scale = omega / k if law == "student_t" else omega
     try:
         matrix = np.linalg.cholesky(scale)
@@ -203,14 +222,14 @@ def path_model(
     return PathModel(
         regime=regime,
         distribution=law,
-        nu=spec.nu,
-        truncation_quantile=spec.mixing.truncation_quantile,
-        truncation_point=spec.mixing.truncation_point,
+        nu=tail.nu,
+        truncation_quantile=tail.mixing.truncation_quantile,
+        truncation_point=tail.mixing.truncation_point,
         scale_adjustment=k,
         matrix=matrix,
         node_years=nodes,
         all_node_years=all_nodes,
-        extremes=sample_extremes(parameters),
+        window=window_bounds(spec.window_range),
     )
 
 
@@ -249,31 +268,37 @@ def truncated_chi2_inverse(
     return w
 
 
-def beyond_extremes(
-    innovations: FloatArray, extremes: SampleExtremes
-) -> tuple[BoolArray, BoolArray]:
-    """Whether any one-day equity move or node move of each path lies outside the extremes.
+def _first_day(mask: BoolArray) -> IntArray:
+    """First day (1-based) on which ``mask`` holds, 0 when it never does; mask (paths, days)."""
+    day: IntArray = np.where(np.any(mask, axis=1), np.argmax(mask, axis=1) + 1, 0).astype(np.int64)
+    return day
+
+
+def beyond_window(innovations: FloatArray, window: WindowBounds) -> tuple[BoolArray, BoolArray]:
+    """Days whose equity innovation, or 5-year node change, lies outside the window range.
 
     Args:
         innovations: Daily innovations, shape (paths, days, 9).
-        extremes: Sample extremes.
+        window: Window range of the regime.
 
     Returns:
-        Equity flags and node flags, each of shape (paths,).
+        Equity flags and 5-year node flags, each of shape (paths, days).
     """
-    nodes = innovations[:, :, :N_NODES]
-    node_out = np.any(
-        (nodes > extremes.node_largest[None, None, :])
-        | (nodes < extremes.node_smallest[None, None, :]),
-        axis=(1, 2),
-    )
-    if extremes.equity_smallest is None or extremes.equity_largest is None:
-        return np.zeros(innovations.shape[0], dtype=np.bool_), node_out
+    node = innovations[:, :, REFERENCE_NODE_COLUMN]
+    node_out = (node > window.node_largest) | (node < window.node_smallest)
+    if window.equity_smallest is None or window.equity_largest is None:
+        return np.zeros(node.shape, dtype=np.bool_), node_out
     equity = innovations[:, :, EQUITY_COLUMN]
-    equity_out = np.any(
-        (equity > extremes.equity_largest) | (equity < extremes.equity_smallest), axis=1
-    )
+    equity_out = (equity > window.equity_largest) | (equity < window.equity_smallest)
     return equity_out, node_out
+
+
+def first_beyond_days(
+    innovations: FloatArray, window: WindowBounds
+) -> tuple[IntArray, IntArray, IntArray]:
+    """First day beyond the window range: either component, equity, 5-year node."""
+    equity_out, node_out = beyond_window(innovations, window)
+    return _first_day(equity_out | node_out), _first_day(equity_out), _first_day(node_out)
 
 
 def innovations(
@@ -316,7 +341,7 @@ def simulate_paths(
     x = innovations(
         model, root_seed=root_seed, path_start=path_start, n_paths=n_paths, n_days=n_days
     )
-    equity_out, node_out = beyond_extremes(x, model.extremes)
+    first_any, first_equity, first_node = first_beyond_days(x, model.window)
     kept = [model.all_node_years.index(node) for node in model.node_years]
     equity_ratio = np.ones((n_paths, n_days + 1))
     equity_ratio[:, 1:] = np.exp(np.cumsum(x[:, :, EQUITY_COLUMN], axis=1))
@@ -327,8 +352,9 @@ def simulate_paths(
         equity_ratio=equity_ratio,
         node_change=node_change,
         node_years=model.node_years,
-        equity_beyond=equity_out,
-        node_beyond=node_out,
+        first_beyond_day=first_any,
+        first_equity_beyond_day=first_equity,
+        first_node_beyond_day=first_node,
     )
 
 
@@ -355,7 +381,7 @@ def deterministic_paths(
 ) -> MarketPaths:
     """Paths from given cumulative moves, for scenarios and tests.
 
-    The tail flags are false.
+    No day is marked beyond a window range.
 
     Args:
         equity_ratio: ``S_t / S0`` for days 0..n, shape (paths, days + 1).
@@ -370,13 +396,15 @@ def deterministic_paths(
     if not (np.all(equity_ratio[:, 0] == 1.0) and np.all(node_change[:, 0, :] == 0.0)):
         raise PathError("day 0 must be the as-of state")
     n = equity_ratio.shape[0]
+    none = np.zeros(n, dtype=np.int64)
     return MarketPaths(
         path_ids=np.arange(n, dtype=np.int64),
         equity_ratio=np.asarray(equity_ratio, dtype=np.float64),
         node_change=np.asarray(node_change, dtype=np.float64),
         node_years=node_years,
-        equity_beyond=np.zeros(n, dtype=np.bool_),
-        node_beyond=np.zeros(n, dtype=np.bool_),
+        first_beyond_day=none,
+        first_equity_beyond_day=none.copy(),
+        first_node_beyond_day=none.copy(),
     )
 
 

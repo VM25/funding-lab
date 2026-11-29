@@ -13,17 +13,24 @@ close of ``t - 1``; the events of the day follow the timed order:
    uncommitted borrowing, then the standby facility; the policy proposes sales, unwinds
    and further borrowing.
 3. Securities window: (6a) yesterday's sale proceeds net of cost; (6a') unwind proceeds
-   net of cost, applied to every amount due to the lender that day in the order of 6c,
-   then to prepay overnight repo, the remainder to free cash; (6b) draws; (6c) overnight
+   net of cost, applied only to the principal due to the lender in that day's securities
+   window (overnight not rolled, incremental borrowing not rolled, term principal at a
+   maturity that is not renewed, standby principal due), in the order of 6c, then to
+   prepay overnight repo, the remainder to free cash; the cash part of a coverage deficit
+   is not among them and stays due at the cash deadline; (6b) draws; (6c) overnight
    principal not rolled, incremental borrowing not rolled, term principal at a maturity
    that is not renewed, standby principal when a condition failed the day before; (6d)
    repo and standby coverage deliveries in securities; (6e) independent-amount deliveries
    in securities.
-4. Close (16:00): marks of day ``t``; accepted sales and unwinds execute at these marks.
+4. Close (16:00): marks of day ``t``; accepted sales and unwinds execute at these marks,
+   at the sale cost in force on day ``t``.
 5. Cash deadline (18:45): the cash part of coverage deficits (repo, standby, independent
    amount by dealer), variation margin by dealer with the larger amount called first and
    ties by dealer identifier; then variation margin received arrives, usable from the next
    day. There is no same-cutoff netting.
+
+Funding terms come from a ``FundingScenario``: its normal terms apply until each coordinate
+changes; the sale cost and the equity daily sale limit change on the onset day itself.
 
 Contract rules at this level of detail:
 
@@ -80,6 +87,7 @@ approximate cross-check of liquidity demands, not a simulation of the full contr
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import Final
@@ -222,23 +230,32 @@ class TermEvent:
     notice_day: int
 
 
-def day_schedule(book: SizingBook, scenario: FundingScenario, day: int) -> DaySchedule:
-    """Terms in force on a day."""
+def day_schedule(scenario: FundingScenario, day: int) -> DaySchedule:
+    """Terms in force on a day: the scenario's normal terms until each coordinate changes.
+
+    The sale cost and equity sale limit change on ``scenario.liquidation_day``, the onset
+    day itself under a zero liquidation lag, and apply to sales executed at that day's close.
+    """
     onset = scenario.onset_day
+    normal = scenario.normal
     if day < onset:
-        rollover, cost = 1.0, CostLevel.NORMAL
+        rollover = normal.overnight_rollover
+    elif day == onset:
+        rollover = scenario.overnight_rollover_onset
     else:
-        rollover = (
-            scenario.overnight_rollover_onset if day == onset else scenario.overnight_rollover_after
-        )
-        cost = scenario.liquidation_cost
+        rollover = scenario.overnight_rollover_after
     availability = (
-        scenario.uncommitted_availability if day >= onset + scenario.availability_lag_days else 1.0
+        scenario.uncommitted_availability
+        if day >= onset + scenario.availability_lag_days
+        else normal.uncommitted_availability
     )
     haircut = (
-        scenario.repo_haircut if day >= onset + scenario.haircut_lag_days else book.repo_haircut
+        scenario.repo_haircut if day >= onset + scenario.haircut_lag_days else normal.repo_haircut
     )
-    multiplier = scenario.ia_multiplier if day >= scenario.ia_effective_day else 1.0
+    multiplier = (
+        scenario.ia_multiplier if day >= scenario.ia_effective_day else normal.ia_multiplier
+    )
+    cost = scenario.liquidation_cost if day >= scenario.liquidation_day else normal.liquidation_cost
     return DaySchedule(rollover, availability, haircut, multiplier, cost)
 
 
@@ -249,7 +266,11 @@ def term_events(book: SizingBook, scenario: FundingScenario) -> tuple[TermEvent,
         maturity = term.maturity_day
         while maturity <= book.horizon_days:
             notice = maturity - book.renewal_notice_days
-            renewed = scenario.term_renewal if notice >= scenario.onset_day else True
+            renewed = (
+                scenario.term_renewal
+                if notice >= scenario.onset_day
+                else scenario.normal.term_renewal
+            )
             if not renewed:
                 events.append(TermEvent(j, maturity, notice))
                 break
@@ -277,10 +298,10 @@ class PathOutcomes:
         sold_value: Proceeds of sales and unwinds net of cost.
         unwound_value: Proceeds of unwinds net of cost.
         borrowed_peak: Largest incremental borrowing outstanding.
-        equity_beyond: Whether a one-day equity move of the path lies outside the sample
-            extremes.
-        node_beyond: Whether a one-day node move of the path lies outside the sample
-            extremes.
+        equity_beyond: Whether the equity innovation of some day up to the failure day
+            (day ``horizon`` on a surviving path) lies outside the regime's window range.
+        node_beyond: Whether the 5-year node change of some day up to the failure day
+            (day ``horizon`` on a surviving path) lies outside the regime's window range.
         obligations: Keys of the obligation codes.
         free_cash_close: Free cash at the end of each day (paths, days + 1), when traced.
     """
@@ -407,6 +428,12 @@ def _apply_in_order(
     return applied, rest
 
 
+def within(first_day: IntArray, last_day: IntArray) -> BoolArray:
+    """Whether a first day beyond the window range (0 when none) falls by ``last_day``."""
+    inside: BoolArray = (first_day > 0) & (first_day <= last_day)
+    return inside
+
+
 class _Recorder:
     """Failure records and running statistics of a run."""
 
@@ -511,6 +538,11 @@ def run_model(
         raise SizingError(f"paths cover {paths.n_days} days, the horizon is {n_days}")
     if scenario.onset_day < 1:
         raise SizingError("the onset day must be at least 1")
+    if not math.isclose(scenario.normal.repo_haircut, book.repo_haircut, abs_tol=1e-12):
+        raise SizingError(
+            f"the normal repo haircut {scenario.normal.repo_haircut} differs from the "
+            f"configured {book.repo_haircut}"
+        )
     n = paths.n_paths
     n_lines, n_dealers, n_terms = book.n_lines, len(book.dealers), len(book.terms)
     nt, eq = book.n_treasury, book.equity_index
@@ -588,8 +620,8 @@ def run_model(
     nav_prev = nav(prices_prev, values_prev)
 
     for day in range(1, n_days + 1):
-        terms = day_schedule(book, scenario, day)
-        terms_next = day_schedule(book, scenario, day + 1)
+        terms = day_schedule(scenario, day)
+        terms_next = day_schedule(scenario, day + 1)
         costs = book.sale_costs[terms.cost]
         live = record.live.copy()
         live_f = live.astype(np.float64)
@@ -921,6 +953,7 @@ def run_model(
         prices_prev, values_prev = prices, values
         nav_prev = nav(prices, values)
 
+    last_day = np.where(record.live, n_days, record.failure_day)
     return PathOutcomes(
         path_ids=paths.path_ids.copy(),
         failed=~record.live,
@@ -936,8 +969,8 @@ def run_model(
         sold_value=sold_value,
         unwound_value=unwound_value,
         borrowed_peak=borrowed_peak,
-        equity_beyond=paths.equity_beyond.copy(),
-        node_beyond=paths.node_beyond.copy(),
+        equity_beyond=within(paths.first_equity_beyond_day, last_day),
+        node_beyond=within(paths.first_node_beyond_day, last_day),
         obligations=keys,
         free_cash_close=trace_cash,
     )

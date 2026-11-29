@@ -9,9 +9,10 @@ from marginbound.sizing.model import Policy, prepare_book, simulate
 from marginbound.sizing.paths import (
     EQUITY_COLUMN,
     PathError,
-    SampleExtremes,
-    beyond_extremes,
+    WindowBounds,
+    beyond_window,
     deterministic_paths,
+    first_beyond_days,
     flat_paths,
     innovations,
     path_model,
@@ -41,7 +42,7 @@ def test_sizing_path_identity_across_counts_and_chunks(law: str) -> None:
     np.testing.assert_array_equal(head.equity_ratio, full.equity_ratio[:10])
     np.testing.assert_array_equal(head.node_change, full.node_change[:10])
     np.testing.assert_array_equal(middle.equity_ratio, full.equity_ratio[5:8])
-    np.testing.assert_array_equal(middle.node_beyond, full.node_beyond[5:8])
+    np.testing.assert_array_equal(middle.first_beyond_day, full.first_beyond_day[5:8])
     np.testing.assert_array_equal(middle.path_ids, np.array([5, 6, 7]))
     joined = np.concatenate([full.equity_ratio[:7], tail.equity_ratio])
     np.testing.assert_array_equal(joined, full.equity_ratio)
@@ -89,29 +90,48 @@ def test_sizing_gaussian_reproduces_the_regime_covariance() -> None:
 
 
 def test_sizing_student_t_has_the_regime_covariance() -> None:
-    """Student-t on the fixture calm regime (nu = 6, scale adjustment 1.49995): with
+    """Student-t on the fixture calm regime (nu = 4, scale adjustment 1.99911): with
     A A' = omega / k the equity variance is omega_ee = 2.5e-5 within 5% over 200,000 draws."""
     params = synthetic_parameters()
     model = path_model(params, "calm", "student_t")
-    assert model.nu == 6.0
+    assert model.nu == 4.0
+    assert np.array(params.regimes.calm.omega)[EQUITY_COLUMN, EQUITY_COLUMN] == 2.5e-5
     x = innovations(model, root_seed=SEED, path_start=0, n_paths=200_000, n_days=1)[:, 0, :]
     assert np.var(x[:, EQUITY_COLUMN]) == pytest.approx(2.5e-5, rel=0.05)
 
 
-def test_sizing_student_t_uses_the_regime_tail_parameter() -> None:
-    """Each regime carries its own nu, truncation point and scale adjustment."""
+def test_sizing_student_t_uses_one_tail_parameter_and_the_regime_covariance() -> None:
+    """Every regime uses the tail parameter of the file (nu, truncation and scale
+    adjustment) with its own omega: A A' k = omega."""
     params = synthetic_parameters()
-    for name in ("full", "equity_stressed", "rate_stressed", "calm"):
-        regime = params.regimes.by_name()[name]
+    tail = params.distribution.tail
+    for name, regime in params.regimes.by_name().items():
         model = path_model(params, name, "student_t")
-        assert model.nu == regime.nu
-        assert model.truncation_point == regime.mixing.truncation_point
+        assert model.nu == tail.nu
+        assert model.truncation_quantile == tail.mixing.truncation_quantile
+        assert model.truncation_point == tail.mixing.truncation_point
+        assert model.scale_adjustment == tail.mixing.scale_adjustment
         np.testing.assert_allclose(
-            model.matrix @ model.matrix.T * regime.mixing.scale_adjustment,
+            model.matrix @ model.matrix.T * tail.mixing.scale_adjustment,
             np.array(regime.omega),
             rtol=1e-12,
             atol=1e-20,
         )
+
+
+def test_sizing_gaussian_is_an_explicit_option() -> None:
+    """The fixture selects the Student-t; the Gaussian is requested explicitly and uses
+    C C' = omega with no mixing variable. An unknown law is rejected."""
+    params = synthetic_parameters()
+    assert params.distribution.selected == "student_t"
+    assert path_model(params, "full").distribution == "student_t"
+    model = path_model(params, "full", "gaussian")
+    assert model.distribution == "gaussian"
+    np.testing.assert_allclose(
+        model.matrix @ model.matrix.T, np.array(params.regimes.full.omega), rtol=1e-12, atol=1e-20
+    )
+    with pytest.raises(PathError):
+        path_model(params, "full", "laplace")  # type: ignore[arg-type]
 
 
 def test_sizing_student_t_scales_the_gaussian_draw() -> None:
@@ -129,9 +149,9 @@ def test_sizing_student_t_scales_the_gaussian_draw() -> None:
 def test_sizing_truncated_inverse_transform() -> None:
     """W = F^{-1}(q + (1 - q) U): U -> 0 gives the truncation point; the median of the
     truncated law is the (q + (1 - q) / 2) quantile; E[nu / W | W >= w_q] on a fine
-    midpoint grid of U equals the scale adjustment of the calm regime (nu = 6)."""
-    regime = synthetic_parameters().regimes.calm
-    q, w_q, nu = regime.mixing.truncation_quantile, regime.mixing.truncation_point, regime.nu
+    midpoint grid of U equals the scale adjustment of the fixture (nu = 4)."""
+    tail = synthetic_parameters().distribution.tail
+    q, w_q, nu = tail.mixing.truncation_quantile, tail.mixing.truncation_point, tail.nu
     w0 = truncated_chi2_inverse(np.array([1e-300]), nu, q, w_q)
     assert w0[0] == pytest.approx(w_q, rel=1e-6)
     median = truncated_chi2_inverse(np.array([0.5]), nu, q, w_q)
@@ -139,45 +159,74 @@ def test_sizing_truncated_inverse_transform() -> None:
     grid = (np.arange(1_000_000) + 0.5) / 1_000_000
     w = truncated_chi2_inverse(grid, nu, q, w_q)
     assert np.all(w >= w_q)
-    assert float(np.mean(nu / w)) == pytest.approx(regime.mixing.scale_adjustment, rel=1e-3)
+    assert float(np.mean(nu / w)) == pytest.approx(tail.mixing.scale_adjustment, rel=1e-3)
 
 
-def test_sizing_tail_flags_against_the_sample_extremes() -> None:
-    """Node flags compare every one-day node change with the stored extremes (fixture:
-    +-0.003 at every node); without stated equity extremes equity is not compared."""
+def test_sizing_tail_days_against_the_regime_window_range() -> None:
+    """The first day beyond the window range compares the 5-year node change of each day
+    with the regime's range (fixture rate-stressed regime: +-0.0045); other nodes are not
+    compared, and without a stated equity range equity is not compared."""
     params = synthetic_parameters()
     model = path_model(params, "rate_stressed")
-    assert not model.extremes.equity_available
+    assert (model.window.node_smallest, model.window.node_largest) == (-0.0045, 0.0045)
+    assert not model.window.equity_compared
     x = innovations(model, root_seed=SEED, path_start=0, n_paths=2_000, n_days=30)
     paths = simulate_paths(model, root_seed=SEED, path_start=0, n_paths=2_000, n_days=30)
-    expected = np.any(np.abs(x[:, :, :8]) > 0.003, axis=(1, 2))
-    np.testing.assert_array_equal(paths.node_beyond, expected)
-    assert not np.any(paths.equity_beyond)
-    assert 0 < int(np.sum(expected)) < 2_000
+    out = np.abs(x[:, :, 5]) > 0.0045
+    expected = np.where(out.any(axis=1), out.argmax(axis=1) + 1, 0)
+    np.testing.assert_array_equal(paths.first_node_beyond_day, expected)
+    np.testing.assert_array_equal(paths.first_beyond_day, expected)
+    assert not np.any(paths.first_equity_beyond_day)
+    assert 0 < int(np.sum(expected > 0)) < 2_000
+    other_nodes = np.abs(np.delete(x[:, :, :8], 5, axis=2)) > 0.0045
+    assert np.any(other_nodes.any(axis=(1, 2)) & (expected == 0))
 
 
-def test_sizing_tail_flags_with_equity_extremes() -> None:
-    """Constructed case: two paths, one day; path 0 has an equity log return of 0.10 above
-    the largest 0.09, path 1 a 2-year change of -0.004 below the smallest -0.003."""
-    extremes = SampleExtremes(
-        node_smallest=np.full(8, -0.003),
-        node_largest=np.full(8, 0.003),
-        equity_smallest=-0.12,
-        equity_largest=0.09,
+def test_sizing_tail_days_use_the_range_of_the_regime_simulated() -> None:
+    """The same normals under the full regime (range +-0.003) and the rate-stressed regime
+    (+-0.0045): a day flagged under the wider range is flagged under the narrower one only
+    if its move also exceeds 0.003; the flags are those of each regime's own range."""
+    params = synthetic_parameters()
+    full = path_model(params, "full")
+    stressed = path_model(params, "rate_stressed")
+    assert (full.window.node_smallest, full.window.node_largest) == (-0.003, 0.003)
+    x_full = innovations(full, root_seed=SEED, path_start=0, n_paths=500, n_days=30)
+    paths = simulate_paths(full, root_seed=SEED, path_start=0, n_paths=500, n_days=30)
+    out = np.abs(x_full[:, :, 5]) > 0.003
+    np.testing.assert_array_equal(
+        paths.first_node_beyond_day, np.where(out.any(axis=1), out.argmax(axis=1) + 1, 0)
     )
-    x = np.zeros((2, 1, 9))
-    x[0, 0, EQUITY_COLUMN] = 0.10
+    assert stressed.window != full.window
+
+
+def test_sizing_tail_days_with_an_equity_range() -> None:
+    """Constructed case, three paths over three days, range: 5-year node [-0.003, 0.003],
+    equity [-0.12, 0.09]. Path 0: equity 0.10 on day 2 (beyond). Path 1: 2-year change
+    -0.004 on day 1 (not compared) and 5-year change -0.004 on day 3. Path 2: equity -0.12
+    on day 1 (at the bound, inside). First days: any (2, 3, 0), equity (2, 0, 0), node
+    (0, 3, 0)."""
+    window = WindowBounds(
+        node_smallest=-0.003, node_largest=0.003, equity_smallest=-0.12, equity_largest=0.09
+    )
+    x = np.zeros((3, 3, 9))
+    x[0, 1, EQUITY_COLUMN] = 0.10
     x[1, 0, 3] = -0.004
-    equity, nodes = beyond_extremes(x, extremes)
-    np.testing.assert_array_equal(equity, [True, False])
-    np.testing.assert_array_equal(nodes, [False, True])
+    x[1, 2, 5] = -0.004
+    x[2, 0, EQUITY_COLUMN] = -0.12
+    first_any, first_equity, first_node = first_beyond_days(x, window)
+    np.testing.assert_array_equal(first_any, [2, 3, 0])
+    np.testing.assert_array_equal(first_equity, [2, 0, 0])
+    np.testing.assert_array_equal(first_node, [0, 3, 0])
+    equity, node = beyond_window(x, window)
+    assert equity.shape == node.shape == (3, 3)
 
 
 def test_sizing_flat_and_deterministic_paths() -> None:
     flat = flat_paths(30, 2)
     assert flat.n_paths == 2 and flat.n_days == 30
     assert np.all(flat.equity_ratio == 1.0) and np.all(flat.node_change == 0.0)
-    assert not np.any(flat.equity_beyond) and not np.any(flat.node_beyond)
+    assert not np.any(flat.first_beyond_day)
+    assert not np.any(flat.first_equity_beyond_day) and not np.any(flat.first_node_beyond_day)
     with pytest.raises(PathError):
         deterministic_paths(np.full((1, 3), 1.1), np.zeros((1, 3, 3)))
 

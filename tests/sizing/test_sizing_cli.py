@@ -40,6 +40,38 @@ def test_sizing_cli_run_small() -> None:
     assert payload["summary"]["tail"]["equity_compared"] is False
     assert payload["funding"] == "normal"
     assert payload["point"] == "rho1-h5-k1-renew-m1-s5"
+    assert payload["distribution"] == "student_t" and payload["nu"] == 4.0
+    assert payload["flat_path"]["flat_path_failure"] is False
+    assert payload["flat_path"]["deterministic_boundary"] is False
+
+
+def test_sizing_cli_run_gaussian_sensitivity() -> None:
+    """The Gaussian is selected explicitly; the severe regime with no sales is a flat-path
+    failure on day 10 (term 1)."""
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--parameters",
+            str(FIXTURE),
+            "--paths",
+            "30",
+            "--distribution",
+            "gaussian",
+            "--funding",
+            "severe",
+            "--policy",
+            "no_sales",
+            "--json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["distribution"] == "gaussian" and payload["nu"] is None
+    label = payload["flat_path"]
+    assert label["flat_path_failure"] is True
+    assert (label["flat"]["day"], label["flat"]["detail"]) == (10, "term_1")
+    assert label["deterministic_boundary"] == (payload["summary"]["incidence"]["failures"] == 30)
 
 
 def test_sizing_cli_run_lattice_point_and_policy() -> None:
@@ -83,5 +115,14 @@ def test_sizing_cli_invalid_input_exits_2() -> None:
     assert result.exit_code == 2
     result = runner.invoke(
         app, ["run", "--parameters", str(FIXTURE), "--point", "rho2-h5", "--paths", "5"]
+    )
+    assert result.exit_code == 2
+    result = runner.invoke(
+        app,
+        ["run", "--parameters", str(FIXTURE), "--funding", "complete_withdrawal", "--paths", "5"],
+    )
+    assert result.exit_code == 2
+    result = runner.invoke(
+        app, ["run", "--parameters", str(FIXTURE), "--regimes", "missing.json", "--paths", "5"]
     )
     assert result.exit_code == 2

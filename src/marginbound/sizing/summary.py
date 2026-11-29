@@ -9,10 +9,12 @@ With zero failures only the statement "no failure observed" and the one-sided up
 are reported: a zero count is never a zero share and never a statement that failure is
 impossible.
 
-Tail attribution: the share of failing paths, and of all paths, on which some one-day
-equity log return or node change lies outside the full-sample extremes stored in the
-parameter file (above the largest or below the smallest), over the simulated horizon.
-Equity moves are compared only when the parameter file states equity extremes.
+Tail attribution: a day is beyond the window range when its equity log-return innovation
+or its change at the 5-year node lies outside the range of one-day values over the
+calibration window of the regime simulated; a path is beyond the window range when any day
+up to its failure day, or up to the horizon on a surviving path, is. Both the share of
+failing paths and the share of all paths beyond the window range are reported. Equity is
+compared only when the parameter file states an equity range.
 """
 
 from __future__ import annotations
@@ -118,26 +120,27 @@ def incidence(failures: int, paths: int) -> Incidence:
 
 
 TAIL_STATEMENT: Final = (
-    "paths with a one-day equity log return or node change outside the full-sample "
-    "extremes of the parameter file, over the simulated horizon"
+    "paths on which the equity log-return innovation or the 5-year node change of some day "
+    "up to the failure day (the horizon on a surviving path) lies outside its one-day range "
+    "over the regime's calibration window"
 )
 
 
 @dataclass(frozen=True, slots=True)
 class TailAttribution:
-    """Paths whose largest one-day move lies outside the sample extremes.
+    """Paths with a day beyond the window range, up to the failure day or the horizon.
 
     Attributes:
         statement: Definition of the attribution.
-        equity_compared: Whether equity moves were compared (equity extremes stated).
-        paths_beyond: Paths with an equity or node move outside the extremes.
+        equity_compared: Whether equity innovations were compared (equity range stated).
+        paths_beyond: Paths beyond the window range.
         share_of_paths: ``paths_beyond`` over all paths.
-        paths_beyond_equity: Paths with an equity move outside the extremes.
-        paths_beyond_nodes: Paths with a node move outside the extremes.
-        failures_beyond: Failing paths with an equity or node move outside the extremes.
+        paths_beyond_equity: Paths with an equity innovation outside the range.
+        paths_beyond_nodes: Paths with a 5-year node change outside the range.
+        failures_beyond: Failing paths beyond the window range.
         share_of_failures: ``failures_beyond`` over failing paths; ``None`` without failures.
-        failures_beyond_equity: Failing paths with an equity move outside the extremes.
-        failures_beyond_nodes: Failing paths with a node move outside the extremes.
+        failures_beyond_equity: Failing paths with an equity innovation outside the range.
+        failures_beyond_nodes: Failing paths with a 5-year node change outside the range.
     """
 
     statement: str
@@ -224,7 +227,8 @@ def summarise(outcomes: PathOutcomes, *, equity_compared: bool) -> RunSummary:
 
     Args:
         outcomes: Outcomes of the run.
-        equity_compared: Whether the paths compared equity moves with stated extremes.
+        equity_compared: Whether the paths compared equity innovations with a stated
+            range.
 
     Raises:
         SummaryError: If the run has no paths.

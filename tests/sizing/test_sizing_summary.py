@@ -84,7 +84,7 @@ def _outcomes(
 
 
 def test_sizing_tail_attribution_constructed_case() -> None:
-    """Eight paths, four failing. Beyond the extremes: path 0 (equity, failing), path 1
+    """Eight paths, four failing. Beyond the window range: path 0 (equity, failing), path 1
     (nodes, failing), path 2 (both, failing), path 5 (nodes, surviving). Failing paths
     beyond: 3 of 4 = 0.75; all paths beyond: 4 of 8 = 0.5; by component among failures:
     equity 2 (paths 0 and 2), nodes 2 (paths 1 and 2)."""

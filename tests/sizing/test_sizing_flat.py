@@ -4,9 +4,17 @@ import pytest
 from sizing_testing import funding_lattice, reference_config, synthetic_parameters
 
 from marginbound.config.schema import CostLevel
-from marginbound.sizing.flat import flat_lattice
+from marginbound.sizing.flat import (
+    DETERMINISTIC_BOUNDARY,
+    FLAT_PATH_FAILURE,
+    NO_FLAT_PATH_FAILURE,
+    cell_label,
+    flat_failure,
+    flat_lattice,
+    label_cell,
+)
 from marginbound.sizing.funding import LatticePoint, lattice_points, named_point, point_by_label
-from marginbound.sizing.model import Policy
+from marginbound.sizing.model import Policy, prepare_book
 from marginbound.sizing.sensitivities import SizingError
 
 NAMED = ("normal", "tightened", "severe", "complete_withdrawal")
@@ -111,3 +119,52 @@ def test_sizing_unknown_haircut_has_no_cost_level() -> None:
         LatticePoint(1.0, 0.06, 1.0, True, 1.0, 5.0).scenario(funding_lattice())
     with pytest.raises(SizingError):
         point_by_label(funding_lattice(), "rho1-h6-k1-renew-m1-s5")
+
+
+def test_sizing_cell_label_of_a_flat_path_failure() -> None:
+    """Complete withdrawal with standby 5 fails on the flat path on day 5 with 1.00 unmet;
+    a cell in which 900 of 1,000 paths fail is a flat-path failure, not a deterministic
+    boundary; with every path failing it is both."""
+    lattice = funding_lattice()
+    point = named_point(lattice, "complete_withdrawal", 5.0)
+    book = prepare_book(reference_config(), synthetic_parameters())
+    label = cell_label(book, point.scenario(lattice), Policy.WATERFALL, failures=900, paths=1000)
+    assert label.flat_path_failure and not label.deterministic_boundary
+    assert label.flat is not None
+    assert (label.flat.day, label.flat.deadline, label.flat.obligation) == (
+        5,
+        "securities",
+        "overnight_repo",
+    )
+    assert label.flat.unmet == pytest.approx(1.0, abs=1e-12)
+    assert label.statement.startswith(FLAT_PATH_FAILURE + " on day 5")
+    every = label_cell(label.flat, 1000, 1000)
+    assert every.flat_path_failure and every.deterministic_boundary
+    assert every.statement.endswith(DETERMINISTIC_BOUNDARY)
+
+
+def test_sizing_cell_label_without_a_flat_path_failure() -> None:
+    """Normal funding survives the flat path: no flat-path failure; a cell in which every
+    simulated path fails would still be a deterministic boundary, and none otherwise."""
+    lattice = funding_lattice()
+    book = prepare_book(reference_config(), synthetic_parameters())
+    terms = named_point(lattice, "normal", 5.0).scenario(lattice)
+    label = cell_label(book, terms, Policy.NO_SALES, failures=0, paths=200_000)
+    assert not label.flat_path_failure and label.flat is None
+    assert not label.deterministic_boundary
+    assert label.statement == NO_FLAT_PATH_FAILURE
+    assert label_cell(None, 20, 20).deterministic_boundary
+    with pytest.raises(SizingError):
+        label_cell(None, 3, 2)
+
+
+def test_sizing_flat_failure_uses_the_policy() -> None:
+    """Severe with standby 5: no sales fails on day 10 (term 1, 9.00 unmet); the waterfall
+    survives the flat path."""
+    lattice = funding_lattice()
+    book = prepare_book(reference_config(), synthetic_parameters())
+    terms = named_point(lattice, "severe", 5.0).scenario(lattice)
+    held = flat_failure(book, terms, Policy.NO_SALES)
+    assert held is not None and (held.day, held.detail) == (10, "term_1")
+    assert held.unmet == pytest.approx(9.0, abs=1e-12)
+    assert flat_failure(book, terms, Policy.WATERFALL) is None
