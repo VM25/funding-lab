@@ -23,7 +23,10 @@ Hooks, in the order of the day:
   reconciliation.
 
 At the decision position the engine asks each component for its terms in force, and
-executes accepted actions through the action handlers the components register. Payments of
+executes accepted actions through the action handlers the components register. Handlers
+whose actions change the collateral or the amount secured at a pool or custodian record
+those changes in the context's ``pending`` changes as they accept, so that later
+validations at the same decision see them. Payments of
 cash obligations are posted by the engine from their settlement legs; securities obligations
 are delivered through the securities handlers the components register.
 
@@ -36,11 +39,13 @@ liquidity failure.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable, Mapping, Sequence
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from marginbound.config.timegrid import TimeGrid
+from marginbound.institution.inventory import Location
 from marginbound.institution.ledger import Entry
 from marginbound.institution.positions import EventPosition, Moment
 from marginbound.institution.reconciliation import ReconciliationItem
@@ -81,6 +86,105 @@ class Journal:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingChange:
+    """A change to the collateral held at, or the amount secured by, a pool or custodian,
+    from an action its handler has accepted at the current decision.
+
+    Attributes:
+        kind: Kind of the action.
+        location: The pool or custodian.
+        line: Security line whose quantity changes; None for cash collateral.
+        quantity: Signed change of the quantity held, line units, or of the cash held,
+            USD millions; zero when only the amount secured changes.
+        secured: Signed change of the amount secured, USD millions.
+        contract: Contract within the location whose amount secured changes, for example
+            the repo tranche or the incremental borrowing a repayment pays; None when the
+            change is not tied to one contract.
+
+    Raises:
+        InvalidInputError: If a field is invalid.
+    """
+
+    kind: str
+    location: Location
+    line: str | None
+    quantity: float
+    secured: float = 0.0
+    contract: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (isinstance(self.kind, str) and self.kind.strip()):
+            raise InvalidInputError("a pending change names its action kind")
+        if not isinstance(self.location, Location):
+            raise InvalidInputError(f"location must be a Location, got {self.location!r}")
+        if self.line is not None and not (isinstance(self.line, str) and self.line.strip()):
+            raise InvalidInputError("a pending change names its line or None for cash")
+        if self.contract is not None and not (
+            isinstance(self.contract, str) and self.contract.strip()
+        ):
+            raise InvalidInputError("a pending change names its contract or None")
+        for name in ("quantity", "secured"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise InvalidInputError(f"{name} must be a number, got {value!r}")
+            if not math.isfinite(value):
+                raise InvalidInputError(f"{name} must be finite, got {value!r}")
+
+
+class PendingChanges:
+    """Changes recorded by the handlers at one decision, in the order accepted.
+
+    A handler that accepts an action changing the collateral or the amount secured at a
+    location records the change when its validation accepts; every later validation of
+    that location's coverage at the same decision includes the changes recorded before
+    it, so that the set of actions is validated jointly against the contract terms. A
+    change recorded for an action the engine then rejects for lack of free cash or
+    quantity stays recorded: the joint validation is then conservative.
+    """
+
+    __slots__ = ("_changes",)
+
+    def __init__(self) -> None:
+        self._changes: list[PendingChange] = []
+
+    def record(self, change: PendingChange) -> None:
+        """Record a change.
+
+        Raises:
+            InvalidInputError: If ``change`` is not a PendingChange.
+        """
+        if not isinstance(change, PendingChange):
+            raise InvalidInputError(f"expected a PendingChange, got {change!r}")
+        self._changes.append(change)
+
+    def at(self, location: Location) -> tuple[PendingChange, ...]:
+        """Changes recorded at a location, in order."""
+        return tuple(change for change in self._changes if change.location == location)
+
+    def quantities(self, location: Location) -> dict[str, float]:
+        """Net quantity change by line at a location, line units."""
+        totals: dict[str, list[float]] = {}
+        for change in self.at(location):
+            if change.line is not None:
+                totals.setdefault(change.line, []).append(change.quantity)
+        return {line: math.fsum(values) for line, values in totals.items()}
+
+    def cash(self, location: Location) -> float:
+        """Net change of the cash held at a location, USD millions."""
+        return math.fsum(c.quantity for c in self.at(location) if c.line is None)
+
+    def secured(self, location: Location) -> float:
+        """Net change of the amount secured at a location, USD millions."""
+        return math.fsum(change.secured for change in self.at(location))
+
+    def __len__(self) -> int:
+        return len(self._changes)
+
+    def __iter__(self) -> Iterator[PendingChange]:
+        return iter(tuple(self._changes))
+
+
+@dataclass(frozen=True, slots=True)
 class StepContext:
     """Everything a hook or handler may use at one position of one day.
 
@@ -96,6 +200,9 @@ class StepContext:
         grid: Day index to calendar date.
         sink: Event log of the path.
         post_failure: True once a liquidity failure is recorded on the path.
+        journal: Notices given and decisions required on the path.
+        pending: Changes recorded by the handlers at this position's decision; empty
+            at every other position.
     """
 
     state: InstitutionState
@@ -110,6 +217,7 @@ class StepContext:
     sink: RecordSink
     post_failure: bool
     journal: Journal = field(repr=False)
+    pending: PendingChanges = field(default_factory=PendingChanges, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         after_close = self.position >= EventPosition.CLOSE

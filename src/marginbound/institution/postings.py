@@ -1,4 +1,7 @@
-"""Constructors of standard entries that need no contract terms.
+"""Constructors of standard entries.
+
+Revaluation, coupons and opening balances need no contract terms; the accrual and netting
+constructors take the contract reference that keys their accounts.
 
 Each constructor is a pure function returning the entries to post, in posting order. All
 amounts are USD millions. A zero change yields no entry. Invalid arguments raise EntryError,
@@ -274,6 +277,113 @@ def book_coupon_receivable(
             amount=value,
             contract=contract,
             memo="coupon receivable on sale across a coupon date",
+        ),
+    )
+
+
+def accrue_funding_cost(
+    day: int,
+    position: EventPosition,
+    contract: str,
+    amount: float,
+    *,
+    memo: str = "funding interest or fee accrued",
+) -> tuple[Entry, ...]:
+    """Interest or fee owed by the fund on a funding contract, accrued as payable.
+
+    The payable ``accrued_interest_and_fees_payable[contract]`` rises against funding
+    cost; NAV falls by the amount. A zero amount yields no entry.
+
+    Raises:
+        EntryError: If the amount is negative or not finite, or a reference is invalid.
+    """
+    amount = _finite(amount, "amount")
+    check_entry_reference(day, position, contract, memo)
+    if amount < 0.0:
+        raise EntryError(f"an accrual is non-negative, got {amount}")
+    if amount == 0.0:
+        return ()
+    return (
+        Entry(
+            day=day,
+            position=position,
+            category=EntryCategory.ACCRUAL,
+            debit=pnl_account(AttributionCategory.FUNDING_COST),
+            credit=Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, contract),
+            amount=amount,
+            contract=contract,
+            memo=memo,
+        ),
+    )
+
+
+def accrue_collateral_interest(
+    day: int,
+    position: EventPosition,
+    contract: str,
+    amount: float,
+    *,
+    memo: str = "collateral interest accrued",
+) -> tuple[Entry, ...]:
+    """Interest on cash collateral, signed: positive when owed to the fund, on collateral
+    the fund has delivered; negative when owed by the fund, on collateral it holds.
+
+    Owed to the fund: ``collateral_interest_receivable[contract]`` rises. Owed by the fund:
+    ``collateral_interest_payable[contract]`` rises. Both against collateral interest. A
+    zero amount yields no entry.
+
+    Raises:
+        EntryError: If the amount is not finite or a reference is invalid.
+    """
+    amount = _finite(amount, "amount")
+    check_entry_reference(day, position, contract, memo)
+    if amount > 0.0:
+        account = Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, contract)
+    else:
+        account = Account(AccountType.COLLATERAL_INTEREST_PAYABLE, contract)
+    return _change(
+        day,
+        position,
+        account,
+        abs(amount),
+        AttributionCategory.COLLATERAL_INTEREST,
+        EntryCategory.ACCRUAL,
+        contract,
+        memo,
+    )
+
+
+def net_collateral_interest(
+    day: int,
+    position: EventPosition,
+    collateral_contract: str,
+    funding_contract: str,
+    amount: float,
+) -> tuple[Entry, ...]:
+    """Interest earned on cash collateral netted against interest the fund owes the same
+    secured party: the funding payable and the collateral-interest receivable fall
+    together, without cash; NAV is unchanged. A zero amount yields no entry.
+
+    Raises:
+        EntryError: If the amount is negative or not finite, or a reference is invalid.
+    """
+    amount = _finite(amount, "amount")
+    check_entry_reference(day, position, funding_contract, "")
+    check_entry_reference(day, position, collateral_contract, "")
+    if amount < 0.0:
+        raise EntryError(f"a netted amount is non-negative, got {amount}")
+    if amount == 0.0:
+        return ()
+    return (
+        Entry(
+            day=day,
+            position=position,
+            category=EntryCategory.NON_CASH_SETTLEMENT,
+            debit=Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, funding_contract),
+            credit=Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, collateral_contract),
+            amount=amount,
+            contract=funding_contract,
+            memo="collateral interest netted against interest due",
         ),
     )
 

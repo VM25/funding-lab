@@ -3,8 +3,9 @@
 A policy is a pure function of the observation built by the engine at the decision position
 of each business day. The observation holds the state as it stands then: the prior close's
 market state and marks, ledger balances, inventory by location, the obligations notified
-today and every outstanding obligation known, the notices given so far, and the terms in
-force contributed by components. It holds nothing from today's close or later.
+today and every outstanding obligation known, the notices given so far, the terms in force
+contributed by components and the NAV reconciled at the previous close. It holds nothing
+from today's close or later.
 
 An action is proposed by the policy and executed by the component that registers a handler
 for its kind. Each proposed action is validated by that handler against contract terms; the
@@ -224,6 +225,8 @@ class Observation:
             settlement order.
         notices: Notices given so far on the path, in the order given.
         terms: Terms in force contributed by each component, by component name.
+        prior_close_nav: NAV reconciled at the previous close, USD millions; None when
+            that close has not been reconciled.
     """
 
     day: int
@@ -238,6 +241,7 @@ class Observation:
     obligations_outstanding: tuple[Obligation, ...]
     notices: tuple[Notice, ...]
     terms: Mapping[str, Mapping[str, TermValue]]
+    prior_close_nav: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("line_marks", "netting_set_values", "balances", "inventory", "sold_flags"):
@@ -275,6 +279,7 @@ class Observation:
             "obligations_outstanding": [o.as_record() for o in self.obligations_outstanding],
             "notices": [to_plain(notice) for notice in self.notices],
             "terms": to_plain(self.terms),
+            "prior_close_nav": self.prior_close_nav,
         }
 
 
@@ -315,6 +320,7 @@ def build_observation(
         obligations_outstanding=book.known_outstanding(),
         notices=tuple(notices),
         terms=terms,
+        prior_close_nav=state.nav_history().get(day - 1),
     )
 
 
