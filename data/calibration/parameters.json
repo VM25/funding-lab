@@ -1,0 +1,481 @@
+{
+  "as_of": {
+    "as_of": "2025-12-31",
+    "node_values": [
+      0.036532661524887364,
+      0.03558160201709788,
+      0.035082,
+      0.034717,
+      0.035167000000000004,
+      0.037092,
+      0.039374,
+      0.042568
+    ],
+    "overnight": {
+      "fixing_dates": [
+        "2025-12-16",
+        "2025-12-17",
+        "2025-12-18",
+        "2025-12-19",
+        "2025-12-22",
+        "2025-12-23",
+        "2025-12-24",
+        "2025-12-26",
+        "2025-12-29",
+        "2025-12-30"
+      ],
+      "fixings": [
+        0.0369,
+        0.0369,
+        0.0366,
+        0.0366,
+        0.0368,
+        0.0366,
+        0.0366,
+        0.0376,
+        0.037700000000000004,
+        0.0371
+      ],
+      "r_cc": 0.03735989348807045,
+      "r_on": 0.03685,
+      "rule": "Median of the 10 SOFR fixings on the US bond-market business days ending at the as-of date, excluding the last business day of any year; the as-of fixing is the declared sensitivity value.",
+      "sensitivity_fixing": 0.038700000000000005,
+      "sensitivity_r_cc": 0.03923539113550894
+    },
+    "short_spread": 0.0008272319631830866,
+    "swap_discount_factors": [
+      0.9679430752448224,
+      0.9375979936875897,
+      0.9066479971054705,
+      0.8741371442663642,
+      0.841171261022136
+    ],
+    "swap_dv01_per_bp": 0.027164984827958295
+  },
+  "description": "Calibrated parameters: rate factors and node residuals from Federal Reserve Treasury curve data, overnight rate from SOFR, equity block estimated from the Kenneth R. French Data Library market return.",
+  "distribution": {
+    "coverage_rule": {
+      "gaussian_holm_rejections": 1,
+      "limitation": false,
+      "outcome": "student_t_not_rejected",
+      "selected": "student_t",
+      "student_t_holm_rejections": 0
+    },
+    "estimated_on": [
+      "f1",
+      "f2",
+      "f3",
+      "equity_log_return"
+    ],
+    "likelihood_ratio_rule": {
+      "critical_value": 2.7055434540954173,
+      "gaussian_rejected": true,
+      "p_value": 0.0,
+      "selected": "student_t",
+      "statistic": 2743.7661067776726
+    },
+    "log_likelihood_gain": 1371.8830533888363,
+    "nu": 3.172584561489526,
+    "nu_at_bound": false,
+    "nu_bounds": [
+      2.5,
+      200.0
+    ],
+    "rule_in_force": "likelihood_ratio",
+    "selected": "student_t"
+  },
+  "equity": {
+    "annual_volatility": {
+      "calm": 0.12427334858526452,
+      "equity_stressed": 0.35154315946009335,
+      "full": 0.2022944321538077,
+      "rate_stressed": 0.23248166986192856
+    },
+    "basis": "estimate",
+    "citation": "Equity parameters estimated from the daily market return (Mkt-RF plus RF). Source: Kenneth R. French Data Library, Fama/French 3 Factors [Daily], https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html; Fama, E. F. and French, K. R. (1993), Common risk factors in the returns on stocks and bonds, Journal of Financial Economics 33(1), 3-56. File F-F_Research_Data_Factors_daily_CSV.zip downloaded 2026-11-28, SHA-256 96c23b88e651cbfff3740a53f8225e59ee39893371e96385a1d8125ec2cd9c89. Only derived statistics are published; the source data are not redistributed.",
+    "correlation_with_factors": {
+      "calm": [
+        0.5272680369137565,
+        0.14516431498414664,
+        0.019992658317563194
+      ],
+      "equity_stressed": [
+        0.45442059641010585,
+        0.11096343000049108,
+        -0.3845435987105987
+      ],
+      "full": [
+        0.10560064613251909,
+        -0.007898844625561738,
+        -0.03793708175880209
+      ],
+      "rate_stressed": [
+        -0.1371405599934163,
+        -0.06362222890859918,
+        -0.02214143224679773
+      ]
+    },
+    "download_date": "2026-11-28",
+    "label": "estimate from data",
+    "sensitivity": null,
+    "source_id": "french_daily_factors",
+    "source_sha256": "96c23b88e651cbfff3740a53f8225e59ee39893371e96385a1d8125ec2cd9c89",
+    "volatility_multipliers": null
+  },
+  "explained_variance": [
+    0.8378708343032173,
+    0.09064011821291319,
+    0.045357509044318865
+  ],
+  "innovation_components": [
+    "f1",
+    "f2",
+    "f3",
+    "equity_log_return"
+  ],
+  "input_checksums": {
+    "output.model_sample": {
+      "path": "local/model_sample.parquet",
+      "sha256": "2d307f27f6c56fd389bc114861fb08db0d871d33318f680e733f02d2ce291b5d"
+    },
+    "output.sofr": {
+      "path": "processed/sofr.parquet",
+      "sha256": "417dc012cb7ce5c985c7e0a042cabe8de4db6af8eee1d204d1e32962b9d43ea7"
+    },
+    "output.treasury_bills": {
+      "path": "processed/treasury_bills.parquet",
+      "sha256": "b3aa58b6d5cf6509d2fd12feeac90be805803ddd06ab1dedb73bd19063addbe5"
+    },
+    "output.treasury_zero": {
+      "path": "processed/treasury_zero.parquet",
+      "sha256": "bdb4356a9e329135a534d8aa5dcd3fd9d637f3c17788f290c40b3b7d82271c89"
+    },
+    "source.fed_gsw": {
+      "path": "raw/fed_gsw/feds200628.csv",
+      "sha256": "26ae7fccdf348a190b9859e512c6c40190418d3fe84966a7ad1a9d0519404129"
+    },
+    "source.fed_h15_bills": {
+      "path": "raw/fed_h15_bills/h15_treasury_constant_maturity.csv",
+      "sha256": "0ba7baa330c5a6935130f8b856d3bcbf4cd889fba88cd3b768a5beb71123e9eb"
+    },
+    "source.french_daily_factors": {
+      "path": "raw/french_daily_factors/F-F_Research_Data_Factors_daily_CSV.zip",
+      "sha256": "96c23b88e651cbfff3740a53f8225e59ee39893371e96385a1d8125ec2cd9c89"
+    },
+    "source.nyfed_sofr": {
+      "path": "raw/nyfed_sofr/sofr.csv",
+      "sha256": "bbc95419639e486a3d26f7ad615afb887ec82c2223556520d6d04ed378b81cda"
+    }
+  },
+  "loadings": [
+    [
+      0.00012340988569761282,
+      -0.00020382710634190117,
+      -0.00020590350300018787
+    ],
+    [
+      0.00020850990052471188,
+      -0.00020626197561212622,
+      -8.826422515919559e-05
+    ],
+    [
+      0.00037354553558455015,
+      -0.00017067650416981235,
+      5.941763262466552e-05
+    ],
+    [
+      0.0005378105296463303,
+      -0.00011797658137635823,
+      0.0001112436706275047
+    ],
+    [
+      0.0005786830244224578,
+      -4.7351159567707085e-05,
+      9.870775449384666e-05
+    ],
+    [
+      0.0005842079712312769,
+      6.908889739757868e-05,
+      1.2500349433371765e-05
+    ],
+    [
+      0.0005668910707671647,
+      0.00014098596781411443,
+      -6.391922351326535e-05
+    ],
+    [
+      0.0005315035872664785,
+      0.00019281484007552786,
+      -0.00012492255266260694
+    ]
+  ],
+  "node_maturities_years": [
+    0.25,
+    0.5,
+    1.0,
+    2.0,
+    3.0,
+    5.0,
+    7.0,
+    10.0
+  ],
+  "provenance": "calibration",
+  "regimes": {
+    "calm": {
+      "equity_volatility_multiplier": null,
+      "node_residual_variance": [
+        9.436022657268007e-09,
+        9.409401993870583e-09,
+        0.0,
+        3.356082468808199e-09,
+        1.3136476468355829e-08,
+        3.342585764767925e-09,
+        0.0,
+        0.0
+      ],
+      "sigma": [
+        [
+          0.5549729474395352,
+          0.07428807186943574,
+          0.007418041576646507,
+          0.00307499973187786
+        ],
+        [
+          0.07428807186943574,
+          0.38191825218847225,
+          0.07691938524352121,
+          0.0007023002231932092
+        ],
+        [
+          0.007418041576646507,
+          0.07691938524352121,
+          0.3710674949402809,
+          9.533990838597418e-05
+        ],
+        [
+          0.00307499973187786,
+          0.0007023002231932092,
+          9.533990838597418e-05,
+          6.128517924045503e-05
+        ]
+      ],
+      "smallest_eigenvalue": 4.401862959522517e-05,
+      "window": {
+        "end": "2020-02-21",
+        "n_obs": 250,
+        "note": "Contiguous 250-observation window of smallest sample variance of margin_outflow; loadings held at their full-sample values.",
+        "rule": "smallest_variance",
+        "selecting_series": "margin_outflow",
+        "start": "2019-02-22"
+      }
+    },
+    "equity_stressed": {
+      "equity_volatility_multiplier": null,
+      "node_residual_variance": [
+        0.0,
+        2.46109684819112e-08,
+        4.543529253508957e-09,
+        0.0,
+        5.598082432155443e-09,
+        0.0,
+        0.0,
+        2.422147863521235e-08
+      ],
+      "sigma": [
+        [
+          0.539482428691768,
+          0.2119159232882195,
+          -0.4260798030555633,
+          0.007391371661777835
+        ],
+        [
+          0.2119159232882195,
+          1.1407954550465622,
+          0.19724493693457548,
+          0.002624594081313813
+        ],
+        [
+          -0.4260798030555633,
+          0.19724493693457548,
+          1.0822763828165927,
+          -0.008859170463307614
+        ],
+        [
+          0.007391371661777835,
+          0.002624594081313813,
+          -0.008859170463307614,
+          0.0004904071149332723
+        ]
+      ],
+      "smallest_eigenvalue": 0.0003752211685897839,
+      "window": {
+        "end": "2021-02-02",
+        "n_obs": 250,
+        "note": "Contiguous 250-observation window of largest sample variance of equity_log_return; loadings held at their full-sample values.",
+        "rule": "largest_variance",
+        "selecting_series": "equity_log_return",
+        "start": "2020-02-04"
+      }
+    },
+    "full": {
+      "equity_volatility_multiplier": null,
+      "node_residual_variance": [
+        9.644096951754815e-09,
+        1.6431310471257034e-08,
+        1.1404974815906498e-08,
+        2.5526835472707116e-09,
+        5.409204331029811e-09,
+        4.107445872423287e-09,
+        1.2006397407230855e-09,
+        4.3750238302152555e-09
+      ],
+      "sigma": [
+        [
+          0.9999999999999994,
+          9.694338729516767e-16,
+          3.276939336400081e-16,
+          0.0013457061424679262
+        ],
+        [
+          9.694338729516767e-16,
+          1.0000000000000009,
+          9.549527030652616e-16,
+          -0.00010065775277245114
+        ],
+        [
+          3.276939336400081e-16,
+          9.549527030652616e-16,
+          1.0000000000000018,
+          -0.0004834455642067018
+        ],
+        [
+          0.0013457061424679262,
+          -0.00010065775277245114,
+          -0.0004834455642067018,
+          0.00016239300508107742
+        ]
+      ],
+      "smallest_eigenvalue": 0.00016033789895109063,
+      "window": {
+        "end": "2025-12-31",
+        "n_obs": 1933,
+        "note": "Full sample.",
+        "rule": "full_sample",
+        "selecting_series": null,
+        "start": "2018-04-04"
+      }
+    },
+    "rate_stressed": {
+      "equity_volatility_multiplier": null,
+      "node_residual_variance": [
+        5.830840802944773e-08,
+        4.149610709376274e-08,
+        7.132478655546915e-08,
+        1.603909318942724e-08,
+        0.0,
+        0.0,
+        9.015769909509954e-09,
+        8.267837146948566e-09
+      ],
+      "sigma": [
+        [
+          2.735596764136972,
+          -0.9703303896876797,
+          0.13469196907712658,
+          -0.003321852963528334
+        ],
+        [
+          -0.9703303896876797,
+          2.905032447929548,
+          0.3809178070187538,
+          -0.0015880816212294172
+        ],
+        [
+          0.13469196907712658,
+          0.3809178070187538,
+          2.980878416229933,
+          -0.0005598430453719166
+        ],
+        [
+          -0.003321852963528334,
+          -0.0015880816212294172,
+          -0.0005598430453719166,
+          0.00021447510643567754
+        ]
+      ],
+      "smallest_eigenvalue": 0.00020745068461009404,
+      "window": {
+        "end": "2023-05-05",
+        "n_obs": 250,
+        "note": "Contiguous 250-observation window of largest sample variance of repo_collateral; loadings held at their full-sample values.",
+        "rule": "largest_variance",
+        "selecting_series": "repo_collateral",
+        "start": "2022-05-05"
+      }
+    }
+  },
+  "sample": {
+    "calendar": "rates_and_equity",
+    "first_change_date": "2018-04-04",
+    "last_change_date": "2025-12-31",
+    "max_gap_days": 4,
+    "n_changes": 1933,
+    "window_end": "2025-12-31",
+    "window_start": "2018-04-03"
+  },
+  "schema_version": 2,
+  "sources": {
+    "fed_gsw": {
+      "citation": "Gurkaynak, R. S., Sack, B. and Wright, J. H. (2007), The U.S. Treasury yield curve: 1961 to the present, Journal of Monetary Economics 54(8), 2291-2304. Data: Board of Governors of the Federal Reserve System, feds200628.",
+      "derived_publishable": true,
+      "notice": "Not an official Federal Reserve statistical release; staff research data subject to delay, revision or methodological change without notice.",
+      "provider": "Board of Governors of the Federal Reserve System",
+      "raw_file": "raw/fed_gsw/feds200628.csv",
+      "raw_redistributable": true,
+      "retrieval_date": "2026-11-28",
+      "sha256": "26ae7fccdf348a190b9859e512c6c40190418d3fe84966a7ad1a9d0519404129",
+      "terms_basis": "Federal Reserve Board data are in the public domain, so the data and results derived from them may be redistributed with a source citation."
+    },
+    "fed_h15_bills": {
+      "citation": "Board of Governors of the Federal Reserve System, H.15 Selected Interest Rates, Data Download Program. Treasury constant-maturity yields: U.S. Department of the Treasury.",
+      "derived_publishable": true,
+      "notice": "Source: U.S. Department of the Treasury, via the Federal Reserve H.15 release.",
+      "provider": "Board of Governors of the Federal Reserve System",
+      "raw_file": "raw/fed_h15_bills/h15_treasury_constant_maturity.csv",
+      "raw_redistributable": true,
+      "retrieval_date": "2026-11-28",
+      "sha256": "0ba7baa330c5a6935130f8b856d3bcbf4cd889fba88cd3b768a5beb71123e9eb",
+      "terms_basis": "Federal Reserve Board H.15 data are in the public domain, so the data and results derived from them may be redistributed with a source citation."
+    },
+    "french_daily_factors": {
+      "citation": "Kenneth R. French Data Library, Fama/French 3 Factors [Daily], https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html; Fama, E. F. and French, K. R. (1993), Common risk factors in the returns on stocks and bonds, Journal of Financial Economics 33(1), 3-56.",
+      "derived_publishable": true,
+      "notice": "Copyright Eugene F. Fama and Kenneth R. French. Raw values are not redistributed; obtain the file from the provider.",
+      "provider": "Kenneth R. French Data Library",
+      "raw_file": "raw/french_daily_factors/F-F_Research_Data_Factors_daily_CSV.zip",
+      "raw_redistributable": false,
+      "retrieval_date": "2026-11-28",
+      "sha256": "96c23b88e651cbfff3740a53f8225e59ee39893371e96385a1d8125ec2cd9c89",
+      "terms_basis": "The file is freely available under a copyright line with no terms that restrict analysis or the publication of results, so the raw values are not redistributed and statistics derived from them are published with citation."
+    },
+    "nyfed_sofr": {
+      "citation": "© 2026 Federal Reserve Bank of New York. Content from the New York Fed subject to the Terms of Use at newyorkfed.org.",
+      "derived_publishable": true,
+      "notice": "The Secured Overnight Financing Rate (SOFR) data is subject to the Terms of Use posted at newyorkfed.org. The New York Fed is not responsible for publication of the SOFR data by MarginBound, does not sanction or endorse any particular republication, and has no liability for your use. The Secured Overnight Financing Rate (SOFR) Data and Broad General Collateral Rate (BGCR) Data are calculated using data provided under a license granted to the New York Fed by DTCC Solutions LLC (“Solutions”), an affiliate of The Depository Trust & Clearing Corporation. Solutions, its affiliates, and third parties from which they obtained data have no liability for the content of this material. MarginBound is not affiliated with the New York Fed. The New York Fed does not sanction, endorse, or recommend any products or services offered by MarginBound. Modified content: the published rate is converted from percent to decimal and only the effective date and rate are retained; the modification is not attributable to the New York Fed.",
+      "provider": "Federal Reserve Bank of New York",
+      "raw_file": "raw/nyfed_sofr/sofr.csv",
+      "raw_redistributable": true,
+      "retrieval_date": "2026-11-28",
+      "sha256": "bbc95419639e486a3d26f7ad615afb887ec82c2223556520d6d04ed378b81cda",
+      "terms_basis": "The New York Fed Terms of Use permit use, copying and distribution of the rate data provided the required notices accompany the data and anything derived from them."
+    }
+  },
+  "swap_spread": {
+    "description": "Synthetic SOFR-minus-Treasury zero spread: constant for maturities of one year and more; up to 0.25 years equal to the continuously compounded overnight rate less the 0.25-year Treasury zero rate; linear in between. Not an observed swap curve.",
+    "label": "synthetic assumption",
+    "long_from_years": 1.0,
+    "long_spread": -0.0025,
+    "short_to_years": 0.25,
+    "synthetic": true
+  }
+}
