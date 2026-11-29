@@ -1,14 +1,21 @@
 """Configuration schema for the fund, its contracts and the funding regimes.
 
 All monetary amounts are USD millions. Rates, spreads, haircuts and percentages are
-decimals (0.05 means 5%). Clock times are New York local times. Day indices count
-business days on the simulation grid: day 0 is the as-of date and day 1 is the first
-simulated business day.
+decimals (0.05 means 5%). Clock times are New York local times and label positions in the
+daily event order. Day indices count business days on the simulation grid: day 0 is the
+as-of date and day 1 is the first simulated business day. A lag of n days means n business
+days after the reference day.
+
+Terms that admit a single convention in the model are typed as literals so that every
+contract term is explicit in the configuration file and an unsupported value is rejected
+on load.
 """
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
+import itertools
 import json
 from enum import StrEnum
 from pathlib import Path
@@ -16,16 +23,28 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION: Literal[1] = 1
+SCHEMA_VERSION: Literal[2] = 2
 
 UsdMillions = Annotated[float, Field(ge=0.0, allow_inf_nan=False)]
 PositiveUsdMillions = Annotated[float, Field(gt=0.0, allow_inf_nan=False)]
 UnitRate = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 Haircut = Annotated[float, Field(ge=0.0, lt=1.0, allow_inf_nan=False)]
 Spread = Annotated[float, Field(ge=-0.05, le=0.20, allow_inf_nan=False)]
+Multiplier = Annotated[float, Field(ge=1.0, le=10.0, allow_inf_nan=False)]
+Percentage = Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
 Identifier = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")]
 BusinessDays = Annotated[int, Field(ge=0, le=260)]
+PositiveBusinessDays = Annotated[int, Field(ge=1, le=260)]
 DayIndex = Annotated[int, Field(ge=0)]
+Years = Annotated[float, Field(ge=0.0, le=100.0, allow_inf_nan=False)]
+
+SWAP_PAR_RATE_SANITY_BOUND = 0.10
+"""Largest par rate (decimal, annual) used to bound a swap's fixed-leg modified duration.
+
+Ten percent lies well above any observed USD SOFR par swap rate; at this bound a 10-year
+annual par swap has a fixed-leg duration of at least 6.14 years."""
+
+BASIS_POINT = 1e-4
 
 
 class ConfigError(ValueError):
@@ -34,6 +53,10 @@ class ConfigError(ValueError):
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+
+# ---------------------------------------------------------------------------
+# Enumerations
 
 
 class ForwardPosition(StrEnum):
@@ -51,11 +74,34 @@ class SwapPosition(StrEnum):
 
 
 class DurationBucket(StrEnum):
-    """Swap duration bucket fixed at the as-of date for the independent-amount schedule."""
+    """Fixed-leg modified-duration bucket of a swap, measured on the as-of curve.
+
+    Below 2 years; from 2 to 5 years inclusive; above 5 years.
+    """
 
     BELOW_2Y = "below_2y"
     FROM_2Y_TO_5Y = "from_2y_to_5y"
     ABOVE_5Y = "above_5y"
+
+    def contains(self, duration_years: float) -> bool:
+        """True when a modified duration in years falls in the bucket."""
+        match self:
+            case DurationBucket.BELOW_2Y:
+                return duration_years < 2.0
+            case DurationBucket.FROM_2Y_TO_5Y:
+                return 2.0 <= duration_years <= 5.0
+            case DurationBucket.ABOVE_5Y:
+                return duration_years > 5.0
+
+    def overlaps(self, lower_years: float, upper_years: float) -> bool:
+        """True when the closed interval [lower, upper] meets the bucket."""
+        match self:
+            case DurationBucket.BELOW_2Y:
+                return lower_years < 2.0
+            case DurationBucket.FROM_2Y_TO_5Y:
+                return lower_years <= 5.0 and upper_years >= 2.0
+            case DurationBucket.ABOVE_5Y:
+                return upper_years > 5.0
 
 
 class Location(StrEnum):
@@ -99,6 +145,67 @@ class BusinessDayConvention(StrEnum):
     MODIFIED_FOLLOWING = "modified_following"
 
 
+class RoundingDirection(StrEnum):
+    """Direction in which a transfer amount is rounded to the rounding increment."""
+
+    UP = "up"
+    DOWN = "down"
+
+
+class ReceivedCashUse(StrEnum):
+    """Use of variation-margin cash received by the fund."""
+
+    USABLE = "usable"
+    """Free cash of the receiver, with a collateral-return liability."""
+    RESTRICTED = "restricted"
+    """Held as restricted cash; cannot fund other obligations."""
+
+
+class Custody(StrEnum):
+    """Holder of independent-amount collateral."""
+
+    SEGREGATED_CUSTODIAN = "segregated_custodian"
+    """Third-party custodian; not reusable by the dealer."""
+    HELD_BY_DEALER = "held_by_dealer"
+    """Held by the dealer; its value joins the unsecured claim on dealer default."""
+
+
+class GraceObligation(StrEnum):
+    """Obligations owed to a dealer that a grace period can cover."""
+
+    VARIATION_MARGIN = "variation_margin"
+    INDEPENDENT_AMOUNT = "independent_amount"
+    CLOSE_OUT = "close_out"
+
+
+class InterestTiming(StrEnum):
+    """When interest on a funding line is paid in cash."""
+
+    DAILY_WITH_ROLL = "daily_with_roll"
+    AT_MATURITY = "at_maturity"
+
+
+class UnwindApplication(StrEnum):
+    """Destination of a pledged-security sale's proceeds, applied in the listed order."""
+
+    SECURED_DUE_TODAY = "secured_due_today"
+    OVERNIGHT_PREPAYMENT = "overnight_prepayment"
+    FREE_CASH = "free_cash"
+
+
+class StandbyCondition(StrEnum):
+    """Conditions of availability of the standby facility."""
+
+    NO_LIQUIDITY_FAILURE = "no_liquidity_failure"
+    NAV_FLOOR = "nav_floor"
+    """NAV at the latest close at least the minimum fraction of opening NAV."""
+    NOTHING_OVERDUE_TO_LENDER = "nothing_overdue_to_lender"
+    NO_OBLIGATION_PAST_DEADLINE = "no_obligation_past_deadline"
+    """Cross-default: no obligation under any agreement unpaid past its deadline,
+    including during a grace period."""
+    ELIGIBLE_COLLATERAL_DELIVERED = "eligible_collateral_delivered"
+
+
 class ScheduledDate(_Model):
     """A contractual date together with its stated business-day index on the grid."""
 
@@ -106,22 +213,43 @@ class ScheduledDate(_Model):
     day: DayIndex
 
 
+def _is_business_day(day: dt.date, holidays: frozenset[dt.date]) -> bool:
+    return day.weekday() < 5 and day not in holidays
+
+
+def _add_months(day: dt.date, months: int) -> dt.date:
+    month_index = day.month - 1 + months
+    year, month = day.year + month_index // 12, month_index % 12 + 1
+    return dt.date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+
+
 # ---------------------------------------------------------------------------
 # Time
 
 
 class TimeSettings(_Model):
-    """Simulation calendar.
+    """Simulation calendar and time conventions.
 
     The holiday list is authoritative for the dates it covers; outside that range only
     weekends are treated as non-business days.
     """
 
     as_of: dt.date
+    """Opening state, curves and inception terms are fixed at this close."""
     start: dt.date
     horizon_days: Annotated[int, Field(ge=1, le=260)]
     closeout_extension_days: BusinessDays
+    """Business days of market factors beyond the horizon for exposure-only runs."""
     holidays: tuple[dt.date, ...]
+    date_adjustment: BusinessDayConvention
+    """Adjustment of a contractual date that falls on a non-business day."""
+    accrual_periods_adjusted: bool
+    """False when accrual periods run between unadjusted dates."""
+    money_market_day_count: DayCount
+    treasury_accrual_day_count: DayCount
+    default_intensity_day_count: DayCount
+    volatility_time: Literal["business_day"]
+    """Volatility accrues per business day; a gap across non-business days is one draw."""
 
     @field_validator("holidays")
     @classmethod
@@ -134,18 +262,14 @@ class TimeSettings(_Model):
 
     @model_validator(mode="after")
     def _start_follows_as_of(self) -> Self:
-        holidays = set(self.holidays)
-
-        def is_business_day(day: dt.date) -> bool:
-            return day.weekday() < 5 and day not in holidays
-
-        if not is_business_day(self.as_of):
+        holidays = frozenset(self.holidays)
+        if not _is_business_day(self.as_of, holidays):
             raise ValueError("as_of must be a business day")
-        if self.start <= self.as_of or not is_business_day(self.start):
+        if self.start <= self.as_of or not _is_business_day(self.start, holidays):
             raise ValueError("start must be a business day after as_of")
         probe = self.as_of + dt.timedelta(days=1)
         while probe < self.start:
-            if is_business_day(probe):
+            if _is_business_day(probe, holidays):
                 raise ValueError("start must be the first business day after as_of")
             probe += dt.timedelta(days=1)
         return self
@@ -154,6 +278,17 @@ class TimeSettings(_Model):
     def grid_days(self) -> int:
         """Number of business days on the grid, including the close-out extension."""
         return self.horizon_days + self.closeout_extension_days
+
+    @property
+    def last_grid_date(self) -> dt.date:
+        """Calendar date of the last grid day, including the close-out extension."""
+        holidays = frozenset(self.holidays)
+        day, count = self.as_of, 0
+        while count < self.grid_days:
+            day += dt.timedelta(days=1)
+            if _is_business_day(day, holidays):
+                count += 1
+        return day
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +313,13 @@ class TreasuryLine(_Model):
     coupon_month_days: tuple[str, ...] = Field(min_length=1, max_length=12)
     coupon_payments: tuple[ScheduledDate, ...]
     """Coupon payment dates falling on the simulation horizon, with stated day indices."""
+    coupon_rate_increment: Annotated[float, Field(gt=0.0, le=0.01, allow_inf_nan=False)]
+    """Coupon rate is the as-of par yield rounded down to this increment (decimal)."""
+    face_rule: Literal["dirty_value_at_as_of"]
+    """Face amount is solved so the dirty market value at the as-of close is the opening value."""
     opening_market_value: UsdMillions
+    first_order_modified_duration: Years
+    """Modified duration in years at the as-of date; a first-order reporting figure."""
 
     @field_validator("coupon_month_days")
     @classmethod
@@ -210,44 +351,114 @@ class EquityHolding(_Model):
     opening_market_value: UsdMillions
 
 
+class CashIndependentAmount(_Model):
+    """Cash posted as independent amount for one dealer at the as-of close."""
+
+    dealer_id: Identifier
+    amount: UsdMillions
+
+
 # ---------------------------------------------------------------------------
 # Trades
 
 
 class EquityForward(_Model):
-    """Cash-settled equity index forward struck at the as-of forward level."""
+    """Cash-settled forward on the total-return index, struck for zero value at the as-of date.
+
+    Strike K = S0 / P_S(t0, T_F); value -N (S_t / S0 - P_S(t, T_F) / P_S(t0, T_F)) for a short.
+    """
 
     instrument: Literal["equity_forward"] = "equity_forward"
     trade_id: Identifier
     netting_set: Identifier
     position: ForwardPosition
     notional: PositiveUsdMillions
+    """Inception notional."""
+    underlying: Literal["total_return_index"]
+    strike_rule: Literal["zero_value_at_as_of"]
+    settlement: Literal["cash"]
     settlement_date: dt.date
 
 
 class OvernightIndexSwap(_Model):
-    """USD SOFR overnight-index swap struck at the as-of par rate."""
+    """USD SOFR overnight-index swap with the fixed rate set to the as-of par rate.
+
+    The schedule is unadjusted on the effective date's day of month; period ends are
+    adjusted by period_end_convention and payments fall payment_lag_days business days
+    after the adjusted period end.
+    """
 
     instrument: Literal["overnight_index_swap"] = "overnight_index_swap"
     trade_id: Identifier
     netting_set: Identifier
     position: SwapPosition
     notional: PositiveUsdMillions
+    """Inception notional."""
     effective: ScheduledDate
     maturity: dt.date
-    """Unadjusted maturity; the payment date follows the roll convention and lag."""
-    roll_convention: BusinessDayConvention
+    """Unadjusted final period end."""
+    period_end_convention: BusinessDayConvention
+    payment_convention: BusinessDayConvention
     payment_lag_days: BusinessDays
     fixed_frequency_months: Annotated[int, Field(ge=1, le=12)]
     float_frequency_months: Annotated[int, Field(ge=1, le=12)]
     day_count: DayCount
+    """Day count of both legs."""
+    float_index: Literal["sofr_compounded"]
+    fixed_rate_rule: Literal["as_of_par"]
     duration_bucket: DurationBucket
+    """Fixed-leg modified-duration bucket on the as-of curve, fixed for the horizon."""
+    first_order_sensitivity_per_bp: Annotated[float, Field(gt=0.0, lt=1e-2, allow_inf_nan=False)]
+    """Value change per unit notional per basis point of par rate; a first-order figure."""
 
     @model_validator(mode="after")
-    def _maturity_after_effective(self) -> Self:
+    def _consistent_terms(self) -> Self:
         if self.maturity <= self.effective.date:
             raise ValueError("maturity must be after the effective date")
+        lower, upper = self.duration_bounds_years
+        if not self.duration_bucket.overlaps(lower, upper):
+            raise ValueError(
+                f"duration bucket {self.duration_bucket.value} is inconsistent with a tenor of "
+                f"{self.tenor_years:.2f} years (fixed-leg modified duration between "
+                f"{lower:.2f} and {upper:.2f} years at par rates up to "
+                f"{SWAP_PAR_RATE_SANITY_BOUND:.0%})"
+            )
+        implied = self.first_order_sensitivity_per_bp / BASIS_POINT
+        if not lower <= implied <= upper:
+            raise ValueError(
+                f"sensitivity implies a modified duration of {implied:.2f} years, outside "
+                f"[{lower:.2f}, {upper:.2f}] for a tenor of {self.tenor_years:.2f} years"
+            )
+        if not self.duration_bucket.contains(implied):
+            raise ValueError(
+                f"sensitivity implies a modified duration of {implied:.2f} years, outside the "
+                f"{self.duration_bucket.value} bucket"
+            )
         return self
+
+    @property
+    def tenor_years(self) -> float:
+        """Years from the effective date to the unadjusted maturity (ACT/365.25)."""
+        return (self.maturity - self.effective.date).days / 365.25
+
+    @property
+    def duration_bounds_years(self) -> tuple[float, float]:
+        """Range of the fixed-leg modified duration of a par swap of this tenor.
+
+        For a par fixed leg the modified duration equals the annuity factor. It is largest
+        (the tenor) at a zero rate and smallest at the sanity bound on par rates.
+        """
+        periods_per_year = 12 / self.fixed_frequency_months
+        periods = self.tenor_years * periods_per_year
+        rate = SWAP_PAR_RATE_SANITY_BOUND / periods_per_year
+        annuity = (1.0 - (1.0 + rate) ** (-periods)) / rate / periods_per_year
+        return annuity, self.tenor_years
+
+    @property
+    def first_period_end(self) -> dt.date:
+        """Unadjusted end of the first accrual period on either leg."""
+        months = min(self.fixed_frequency_months, self.float_frequency_months)
+        return _add_months(self.effective.date, months)
 
 
 Trade = Annotated[EquityForward | OvernightIndexSwap, Field(discriminator="instrument")]
@@ -258,24 +469,53 @@ Trade = Annotated[EquityForward | OvernightIndexSwap, Field(discriminator="instr
 
 
 class VariationMarginTerms(_Model):
-    """Daily cash variation margin, both directions."""
+    """Daily cash variation margin, both directions.
+
+    The required balance on the call day is V_k(t); the unrounded transfer is V_k(t) - C_k
+    with C_k = R_k - Q_k. When the minimum-transfer test passes, the transfer is split into
+    a return of any balance of the opposite sign, rounded by return_rounding, and a new
+    delivery, rounded by delivery_rounding, so that at most one of R_k and Q_k is non-zero.
+    """
 
     valuation_time: dt.time
+    call_lag_days: PositiveBusinessDays
     call_time: dt.time
     settlement_time: dt.time
+    """Cash deadline on the call day."""
     threshold: UsdMillions
     minimum_transfer_amount: UsdMillions
+    minimum_transfer_basis: Literal["unrounded_total_transfer"]
     rounding: PositiveUsdMillions
+    return_rounding: RoundingDirection
+    delivery_rounding: RoundingDirection
+    balance_rule: Literal["single_signed_balance"]
+    """At most one of margin received and margin posted is non-zero after any transfer."""
     eligible_collateral: Literal["usd_cash"]
+    interest_index: Literal["overnight_sofr"]
     interest_spread: Spread
     """Spread over overnight SOFR paid on cash collateral."""
     interest_day_count: DayCount
+    interest_accrual_start: Literal["as_of"]
+    interest_payment_month_offset: Annotated[int, Field(ge=0, le=12)]
+    """Months after the accrual month in which collateral interest is paid."""
     interest_payment_business_day: Annotated[int, Field(ge=1, le=23)]
-    """Business day of the following month on which collateral interest is paid."""
+    """Business day of the payment month on which collateral interest is paid."""
+    interest_payment_time: dt.time
     interest_payment: ScheduledDate
     """Interest payment date falling on the horizon, with its stated day index."""
-    received_usable: bool
+    received_cash_use: ReceivedCashUse
+    received_cash_use_sensitivity: ReceivedCashUse
+
+
+class MarginSettlement(_Model):
+    """Rules that apply across dealers at the cash deadline."""
+
+    payment_order: Literal["larger_amount_first"]
+    tie_break: Literal["dealer_id"]
     same_cutoff_netting: bool
+    """True when cash received from one dealer at the deadline funds a payment due to
+    another dealer at the same deadline."""
+    same_cutoff_netting_sensitivity: bool
 
 
 class SwapIndependentAmountRates(_Model):
@@ -297,59 +537,158 @@ class SwapIndependentAmountRates(_Model):
 
 
 class ValuationBucket(_Model):
-    """Valuation percentage for Treasuries with residual maturity below a bound."""
+    """Valuation percentage for Treasuries by residual maturity in whole years."""
 
-    max_residual_years: Annotated[int, Field(ge=1, le=50)]
-    """Exclusive upper bound on residual maturity, in whole years from the test date."""
-    percentage: Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
+    lower_years: Annotated[int, Field(ge=0, le=50)]
+    """Inclusive lower bound."""
+    upper_years: Annotated[int, Field(ge=1, le=50)]
+    upper_inclusive: bool
+    percentage: Percentage
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.upper_years <= self.lower_years:
+            raise ValueError("upper_years must exceed lower_years")
+        return self
 
 
 class IndependentAmountTerms(_Model):
-    """One-way contractual independent amount posted by the fund."""
+    """One-way contractual independent amount posted by the fund.
 
+    Not regulatory initial margin. The requirement is the schedule on inception notional
+    with swap duration buckets fixed at the as-of date, times the multiplier.
+    """
+
+    posted_by: Literal["fund"]
     equity_forward_rate: UnitRate
     swap_rates: SwapIndependentAmountRates
-    cash_valuation: Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
+    notional_basis: Literal["inception"]
+    duration_measurement: Literal["as_of_sofr_curve"]
+    schedule_fixed_for_horizon: Literal[True]
+    cash_valuation: Percentage
     treasury_valuation: tuple[ValuationBucket, ...] = Field(min_length=1)
-    """Buckets by increasing bound; a residual maturity at or beyond the last is ineligible."""
-    segregated: bool
-    """True when held by a third-party custodian and not reusable by the dealer."""
+    """Contiguous buckets from zero; a residual maturity outside them is ineligible."""
+    valuation_measurement: Literal["as_of"]
+    """Residual maturity is measured at the as-of date and fixed for the horizon."""
+    custody: Custody
+    custody_sensitivity: Custody
     test_time: dt.time
+    test_marks: Literal["prior_close"]
     call_threshold: UsdMillions
-    delivery_deadline: dt.time
+    """A deficit at or above this amount is called."""
+    deficit_delivery: Literal["same_day"]
+    """A called deficit is delivered on the test day: securities in the securities window or
+    cash at the cash deadline."""
+    securities_delivery_time: dt.time
+    cash_delivery_time: dt.time
+    release_request_time: dt.time
     release_lag_days: BusinessDays
-    multiplier: Annotated[float, Field(ge=1.0, le=10.0, allow_inf_nan=False)]
+    """Released excess is free this many business days after the request."""
+    multiplier: Multiplier
     multiplier_notice_days: BusinessDays
 
     @field_validator("treasury_valuation")
     @classmethod
-    def _increasing_buckets(cls, value: tuple[ValuationBucket, ...]) -> tuple[ValuationBucket, ...]:
-        bounds = [bucket.max_residual_years for bucket in value]
-        if bounds != sorted(set(bounds)):
-            raise ValueError("treasury_valuation bounds must be strictly increasing")
+    def _contiguous_buckets(cls, value: tuple[ValuationBucket, ...]) -> tuple[ValuationBucket, ...]:
+        if value[0].lower_years != 0:
+            raise ValueError("treasury_valuation must start at zero years")
+        for earlier, later in itertools.pairwise(value):
+            if earlier.upper_years != later.lower_years or earlier.upper_inclusive:
+                raise ValueError("treasury_valuation buckets must be contiguous and disjoint")
         return value
 
 
 class TerminationTerms(_Model):
-    """Termination events attributable to the fund."""
+    """Fund failure, grace and termination events attributable to the fund."""
 
-    grace_period_days: BusinessDays
+    grace_period_days: Annotated[int, Field(ge=0, le=5)]
+    """Grace period in force; zero means a missed deadline is a liquidity failure."""
+    grace_sensitivity_days: Annotated[int, Field(ge=1, le=5)]
+    """Grace period of the declared sensitivity."""
+    grace_obligations: tuple[GraceObligation, ...] = Field(min_length=1)
+    """Obligations a grace period covers. Secured-funding obligations have no grace."""
+    grace_cure_resources: Literal["settled_before_deadline"]
+    grace_suspends_dealer_payments: bool
+    """While overdue, the dealer suspends its own margin payments."""
+    grace_blocks_standby: bool
+    """While overdue, the standby facility cannot be drawn."""
+    uncured_failure_date: Literal["original_deadline"]
+    secured_funding_grace: Literal[False]
+    """Secured-funding obligations have no grace period."""
     nav_decline_enabled: bool
     nav_decline_fraction: Annotated[float, Field(gt=0.0, lt=1.0, allow_inf_nan=False)]
-    """Termination when NAV at a close is at or below this fraction of opening NAV."""
+    """Both dealers terminate when NAV at the prior close is at or below this fraction of
+    opening NAV."""
+    nav_decline_test_marks: Literal["prior_close"]
+    nav_decline_termination_time: dt.time
+    """Termination takes effect at the open of the day after the tested close."""
+    nav_decline_margin_after_termination: Literal[False]
+    """No margin moves after the termination time."""
+    nav_decline_valuation_lag_days: BusinessDays
+    """Close-out value is fixed at the close this many business days after termination."""
+    nav_decline_settlement_amount: Literal["value_plus_unpaid_less_collateral"]
+    """N_k = V_k + U_k - R_k + Q_k at the valuation close."""
+    nav_decline_credit_loss: Literal[False]
     nav_decline_settlement_lag_days: BusinessDays
+    """Either party pays its amount this many business days after termination."""
+    nav_decline_settlement_time: dt.time
+    nav_decline_fund_nonpayment: Literal["liquidity_failure_ia_applicable"]
+    """Non-payment by the fund is a liquidity failure; the dealer may apply the independent
+    amount."""
+    nav_decline_ia_release: Literal["after_payment"]
+    nav_decline_ia_free_lag_days: BusinessDays
+    """The independent amount is free this many business days after termination."""
+
+    @field_validator("grace_obligations")
+    @classmethod
+    def _unique_obligations(cls, value: tuple[GraceObligation, ...]) -> tuple[GraceObligation, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("grace_obligations must be unique")
+        return value
 
 
 class CloseOutTerms(_Model):
-    """Dealer default and close-out."""
+    """Dealer default and close-out.
 
+    t_c = max(tau - last_settled_valuation_lag_days, last_settled_floor_day); no collateral
+    exists before the first settlement. t_x = max(t_c + M, tau - valuation_floor_lag_days).
+    Settlement amount N_k = V_k(t_x) + U_k - R_k + Q_k.
+    """
+
+    determination_time: dt.time
+    margin_after_determination: Literal[False]
+    """No variation margin, independent amount or collateral interest moves with the
+    defaulted dealer from the determination time."""
+    unsettled_calls_void: Literal[True]
     last_settled_valuation_lag_days: BusinessDays
-    """Business days between the valuation reflected in the last settled margin and default."""
+    last_settled_floor_day: DayIndex
+    collateral_before_first_settlement: Literal["zero"]
     margin_period_days: Annotated[int, Field(ge=1, le=60)]
+    margin_period_sensitivity_days: tuple[Annotated[int, Field(ge=1, le=60)], ...]
+    valuation_floor_lag_days: BusinessDays
+    unpaid_amounts: Literal["collateral_interest_to_determination"]
+    trade_cash_flow_in_window: Literal["rejected"]
+    """A trade cash flow inside the horizon or close-out extension is invalid input."""
+    settlement_amount: Literal["value_plus_unpaid_less_collateral"]
+    """N_k = V_k(t_x) + U_k - R_k + Q_k."""
+    fund_payment: Literal["cash_in_full"]
     settlement_lag_days: BusinessDays
+    """An amount owed by the fund is paid in full this many business days after t_x."""
     settlement_time: dt.time
+    claim_on_dealer: Literal["unsecured"]
     recovery_rate: UnitRate
+    recovery_rate_sensitivities: tuple[UnitRate, ...]
+    recovery_cash_in_horizon: Literal[False]
+    """Recovery is held as a receivable; no recovery cash arrives inside the horizon."""
     ia_return_lag_days: BusinessDays
+    """Segregated independent amount is released no earlier than tau plus this lag."""
+    ia_return_after_valuation_lag_days: BusinessDays
+    """... and no earlier than t_x plus this lag."""
+    ia_free_lag_days: BusinessDays
+    ia_retained_if_fund_unpaid: Literal[True]
+    ia_offsets_estate_claim: Literal[False]
+    ia_held_by_dealer_treatment: Literal["joins_unsecured_claim_at_determination"]
+    replace_terminated_hedges: Literal[False]
 
 
 class DerivativesAgreement(_Model):
@@ -371,6 +710,7 @@ class RepoTranche(_Model):
 
     tranche_id: Identifier
     principal: UsdMillions
+    opening_accrued_interest: UsdMillions
     commitment: Commitment
     maturity: ScheduledDate | None
     spread: Spread
@@ -386,25 +726,65 @@ class RepoTranche(_Model):
 
 
 class RepoTerms(_Model):
-    """Repo with one lender against one Treasury collateral pool."""
+    """Repo with one lender against one Treasury collateral pool for all tranches."""
 
     lender_id: Identifier
     tranches: tuple[RepoTranche, ...] = Field(min_length=1)
+    eligible_collateral: Literal["treasuries"]
+    single_pool: Literal[True]
     haircut: Haircut
     """Haircut applied to every eligible line."""
+    haircut_change_notice_time: dt.time
+    haircut_change_lag_days: PositiveBusinessDays
+    """A notified haircut applies from the coverage test this many business days later."""
+    interest_index: Literal["overnight_sofr"]
     interest_day_count: DayCount
+    interest_accrual_start: Literal["as_of"]
+    overnight_interest_payment: InterestTiming
+    term_interest_payment: InterestTiming
+    rollover_decision: Literal["lender_each_morning"]
     rollover_notice_time: dt.time
+    rollover_notice_days: BusinessDays
+    """Advance notice of the overnight rollover fraction; zero means same-day notice."""
     term_renewal_notice_days: BusinessDays
-    renewal_term_days: Annotated[int, Field(ge=1, le=260)]
+    term_renewal_notice_sensitivity_days: tuple[BusinessDays, ...]
+    term_renewal_binding: Literal[True]
+    renewal_term_days: PositiveBusinessDays
+    renewal_spread: Spread
+    term_prepayment_allowed: Literal[False]
     coverage_test_time: dt.time
+    coverage_marks: Literal["prior_close"]
+    coverage_pro_forma_unwinds: Literal[True]
+    coverage_requirement: Literal["principal_plus_accrued_interest"]
     call_threshold: UsdMillions
+    """A coverage deficit at or above this amount is called."""
+    deficit_delivery: Literal["same_day"]
     securities_deadline: dt.time
     cash_deadline: dt.time
+    cash_margin_valuation: Percentage
+    cash_margin_interest_spread: Spread
+    """Spread over overnight SOFR earned by cash margin held by the lender."""
+    cash_margin_releasable_on_request: Literal[True]
+    cash_margin_returned_on_repayment: Literal[True]
     excess_request_time: dt.time
+    release_on_repayment: bool
+    """The fund may request release of the excess that a repayment creates."""
     release_lag_days: BusinessDays
     maturity_deadline: dt.time
+    rolled_amount_settles: Literal["interest_only"]
     dvp_unwind_allowed: bool
+    unwind_settlement_lag_days: PositiveBusinessDays
+    unwind_application_order: tuple[UnwindApplication, ...] = Field(min_length=1)
+    unwind_acceptance_marks: Literal["prior_close"]
+    """A sale is accepted only if pool coverage after removal and application holds at that
+    day's haircut on these marks."""
+    unwind_settlement_atomic: Literal[True]
+    unwind_buyer_settlement_fails: Literal[False]
+    substitution_allowed: bool
+    substitution_request_time: dt.time
+    substitution_release_lag_days: BusinessDays
     coupon_pass_through: bool
+    lender_default: Literal[False]
 
     @field_validator("tranches")
     @classmethod
@@ -414,6 +794,15 @@ class RepoTerms(_Model):
             raise ValueError("tranche identifiers must be unique")
         return value
 
+    @field_validator("unwind_application_order")
+    @classmethod
+    def _order_ends_in_free_cash(
+        cls, value: tuple[UnwindApplication, ...]
+    ) -> tuple[UnwindApplication, ...]:
+        if len(value) != len(set(value)) or value[-1] is not UnwindApplication.FREE_CASH:
+            raise ValueError("unwind_application_order must be unique and end in free_cash")
+        return value
+
     @property
     def principal(self) -> float:
         """Total repo principal outstanding."""
@@ -421,40 +810,97 @@ class RepoTerms(_Model):
 
 
 class UncommittedBorrowing(_Model):
-    """Incremental overnight borrowing from the repo lender at the repo haircut."""
+    """Incremental overnight borrowing from the repo lender into the repo pool.
 
-    lender_exposure_limit: UsdMillions
-    """Cap on total lender exposure: repo principal plus incremental borrowing."""
+    New borrowing on a day is at most the availability fraction times (cap - repo principal
+    outstanding, all tranches and incremental). The cap is the opening repo principal plus
+    cap_headroom; the standby facility is outside it.
+    """
+
+    cap_headroom: UsdMillions
     opening_drawn: UsdMillions
+    spread: Spread
+    """Spread over overnight SOFR."""
+    tenor_days: Literal[1]
+    roll: Literal["availability_fraction"]
+    """Each borrowing matures the next business day and is rolled at that day's fraction."""
+    collateral: Literal["repo_pool_at_repo_haircut"]
+    availability_notice_time: dt.time
     request_time: dt.time
     settlement_time: dt.time
 
 
 class StandbyFacility(_Model):
-    """Committed secured standby facility. Bounded, priced and conditional."""
+    """Committed secured standby facility from the repo lender. Bounded, priced, conditional."""
 
+    commitment_end: dt.date
+    extension_allowed: Literal[False]
+    cancellable: Literal["on_failed_condition_only"]
     limit: UsdMillions
+    limit_sensitivities: tuple[UsdMillions, ...]
+    outside_uncommitted_cap: Literal[True]
     opening_drawn: UsdMillions
+    separate_pool: Literal[True]
     treasury_haircut: Haircut
     equity_haircut: Haircut
-    equity_max_share: UnitRate
-    """Maximum share of the haircut-adjusted collateral value contributed by equities."""
+    haircuts_fixed: Literal[True]
+    """Haircuts are contractual for the commitment period; funding regimes do not change them."""
+    equity_max_share_of_drawn: UnitRate
+    """Equity collateral after haircut counts up to this fraction of the drawn amount."""
+    conditions: tuple[StandbyCondition, ...] = Field(min_length=1)
     min_nav_fraction: UnitRate
-    """Availability requires NAV at the latest close of at least this fraction of opening NAV."""
-    request_time: dt.time
-    settlement_time: dt.time
-    repayment_lag_days: BusinessDays
-    """Business days to repay in full after an availability condition fails."""
+    """NAV floor of the nav_floor condition, as a fraction of opening NAV."""
+    test_time: dt.time
+    test_marks: Literal["prior_close"]
+    test_at_draw_request: Literal[True]
+    failed_condition_effect: Literal["no_draw_or_renewal_from_failure_day"]
+    failed_condition_repayment_lag_days: BusinessDays
     repayment_time: dt.time
+    request_time: dt.time
+    request_points_per_day: Literal[1]
+    late_obligations_fundable_same_day: Literal[False]
+    """An obligation that becomes known after the request time cannot be funded from the
+    facility that day."""
+    settlement_time: dt.time
+    tenor_days: Literal[1]
+    roll_time: dt.time
+    interest_payment: InterestTiming
+    permitted_use: Literal["any_obligation"]
     commitment_fee_rate: UnitRate
     """Annual fee on the undrawn limit."""
+    fee_day_count: DayCount
+    fee_accrual_start: Literal["as_of"]
+    fee_period: Literal["to_prior_month_end"]
+    fee_payment_business_day: Annotated[int, Field(ge=1, le=23)]
+    """Business day of each month on which the fee for the prior month is paid."""
+    fee_payment_time: dt.time
+    fee_payment: ScheduledDate
+    """First fee payment date on the horizon, with its stated day index."""
     drawn_spread: Spread
     """Spread over overnight SOFR on drawn amounts."""
-    day_count: DayCount
-    fee_payment_business_day: Annotated[int, Field(ge=1, le=23)]
-    """Business day of the month on which the commitment fee is paid."""
-    fee_payment: ScheduledDate
-    """Fee payment date falling on the horizon, with its stated day index."""
+    drawn_day_count: DayCount
+    coverage_test_time: dt.time
+    coverage_marks: Literal["prior_close"]
+    coverage_requirement: Literal["drawn_plus_accrued_interest"]
+    """Standby pool value after the facility haircuts must cover the drawn amount plus
+    accrued interest."""
+    call_threshold: UsdMillions
+    """A standby pool coverage deficit at or above this amount is called."""
+    deficit_delivery: Literal["same_day"]
+    """A called deficit is met in securities at the securities window or in cash at the cash
+    deadline on the day of the call."""
+    excess_request_time: dt.time
+    release_lag_days: BusinessDays
+    """Released standby collateral is free this many business days after the request."""
+
+    @field_validator("conditions")
+    @classmethod
+    def _unique_conditions(
+        cls, value: tuple[StandbyCondition, ...]
+    ) -> tuple[StandbyCondition, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("standby conditions must be unique")
+        return value
 
 
 class SaleCost(_Model):
@@ -485,21 +931,40 @@ class SaleCostSchedule(_Model):
 
 
 class SaleTerms(_Model):
-    """Sale decision, execution and settlement."""
+    """Sale decision, reservation, execution, settlement and booking."""
 
     decision_time: dt.time
+    reservation: Literal["pending_sale_on_acceptance"]
+    """Accepted quantity cannot be pledged, delivered or released."""
+    joint_validation: Literal[True]
     execution_time: dt.time
-    settlement_lag_days: BusinessDays
+    execution_mark: Literal["closing_mark"]
+    settlement_lag_days: PositiveBusinessDays
     cash_arrival_time: dt.time
     costs: SaleCostSchedule
+    booking: Literal["gross_receivable_and_cost_payable"]
+    receivable_is_free_cash: Literal[False]
 
 
 class FailureTerms(_Model):
-    """Liquidity failure and insolvency definitions."""
+    """Liquidity failure, post-failure treatment and insolvency."""
 
-    stop_on_liquidity_failure: bool
+    partial_payment: Literal[False]
+    """An obligation is paid in full or is the liquidity failure."""
+    failure_priority: Literal["settlement_order"]
+    """Obligations at a deadline are judged in settlement order; the first unpaid is the
+    failure and later ones are recorded as unpaid."""
+    stop_on_liquidity_failure: Literal[True]
+    post_failure_marking: Literal["mark_to_horizon_without_cash"]
+    pool_post_failure_with_surviving: Literal[False]
+    post_failure_close_out: Literal["marked_not_settled"]
+    horizon_end_balances: Literal["carried_at_value"]
+    """Outstanding repo, receivables, close-out claims and unreturned independent amounts
+    are carried at their values at the horizon end; none is assumed settled."""
+    survival_censoring: Literal["horizon_end"]
     insolvency_nav_threshold: Annotated[float, Field(allow_inf_nan=False)]
     """Insolvency when NAV at a close is at or below this amount."""
+    insolvency_stops_path: Literal[False]
 
 
 class InventoryEntry(_Model):
@@ -531,14 +996,17 @@ class InventoryEntry(_Model):
 class FundConfig(_Model):
     """Complete opening state and contract terms of the fund."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     name: Identifier
     time: TimeSettings
     opening_cash: UsdMillions
+    """Free cash at the as-of close."""
+    cash_independent_amounts: tuple[CashIndependentAmount, ...]
     treasuries: tuple[TreasuryLine, ...] = Field(min_length=1)
     equity: EquityHolding
     trades: tuple[Trade, ...]
     agreements: tuple[DerivativesAgreement, ...] = Field(min_length=1)
+    margin_settlement: MarginSettlement
     repo: RepoTerms
     uncommitted: UncommittedBorrowing
     standby: StandbyFacility
@@ -563,6 +1031,16 @@ class FundConfig(_Model):
         for line in self.treasuries:
             if line.maturity <= self.time.as_of:
                 raise ValueError(f"line {line.line_id} matures on or before as_of")
+        for tranche in self.repo.tranches:
+            if tranche.maturity is not None and (
+                tranche.maturity.date <= self.time.as_of or tranche.maturity.day < 1
+            ):
+                raise ValueError(f"repo tranche {tranche.tranche_id} matures on or before as_of")
+        cash_dealers = [posting.dealer_id for posting in self.cash_independent_amounts]
+        if len(cash_dealers) != len(set(cash_dealers)):
+            raise ValueError("at most one cash independent amount per dealer")
+        if any(dealer not in dealer_ids for dealer in cash_dealers):
+            raise ValueError("cash independent amount references unknown dealer")
         seen: set[tuple[str, Location, str | None]] = set()
         for entry in self.inventory:
             if entry.line_id not in line_ids:
@@ -574,7 +1052,54 @@ class FundConfig(_Model):
                     f"duplicate inventory entry for {entry.line_id} at {entry.location.value}"
                 )
             seen.add(entry.key)
+        if self.standby.commitment_end <= self.time.as_of:
+            raise ValueError("the standby commitment must end after as_of")
+        fee = self.standby.fee_payment
+        if fee.date <= self.time.as_of or fee.day < 1:
+            raise ValueError("the first standby fee payment must fall after as_of")
         return self
+
+    @model_validator(mode="after")
+    def _trade_dates(self) -> Self:
+        from marginbound.config.timegrid import add_business_days, adjust
+
+        holidays = frozenset(self.time.holidays)
+        last = self.time.last_grid_date
+        for trade in self.trades:
+            match trade:
+                case EquityForward():
+                    if trade.settlement_date <= self.time.as_of:
+                        raise ValueError(f"trade {trade.trade_id} settles on or before as_of")
+                    first_flow = trade.settlement_date
+                case OvernightIndexSwap():
+                    if trade.effective.date <= self.time.as_of:
+                        raise ValueError(f"trade {trade.trade_id} is effective on or before as_of")
+                    end = adjust(trade.first_period_end, trade.period_end_convention, holidays)
+                    payment = adjust(end, trade.payment_convention, holidays)
+                    first_flow = add_business_days(payment, trade.payment_lag_days, holidays)
+            if first_flow <= last:
+                raise ValueError(
+                    f"trade {trade.trade_id} has a cash flow on {first_flow.isoformat()}, inside "
+                    f"the horizon and close-out extension ending {last.isoformat()}"
+                )
+        return self
+
+    @property
+    def uncommitted_cap(self) -> float:
+        """Lender cap on repo principal plus incremental borrowing (USD millions).
+
+        The opening repo principal plus the headroom; the standby facility is outside it.
+        """
+        return self.repo.principal + self.uncommitted.cap_headroom
+
+    @property
+    def repo_secured_amount(self) -> float:
+        """Principal and accrued interest secured by the repo pool at the as-of close.
+
+        All repo tranches and incremental borrowing (USD millions).
+        """
+        accrued = sum(tranche.opening_accrued_interest for tranche in self.repo.tranches)
+        return self.repo.principal + accrued + self.uncommitted.opening_drawn
 
     def agreement(self, dealer_id: str) -> DerivativesAgreement:
         """Agreement with a dealer."""
@@ -582,6 +1107,14 @@ class FundConfig(_Model):
             if agreement.dealer_id == dealer_id:
                 return agreement
         raise KeyError(dealer_id)
+
+    def cash_independent_amount(self, dealer_id: str) -> float:
+        """Cash posted as independent amount for a dealer (USD millions)."""
+        return sum(
+            posting.amount
+            for posting in self.cash_independent_amounts
+            if posting.dealer_id == dealer_id
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -591,26 +1124,30 @@ class FundConfig(_Model):
 class FundingRegime(_Model):
     """Lender and market behaviour from the regime onset day.
 
-    Before the onset day every regime behaves as normal. Haircut and multiplier changes are
-    notified on the onset day and take effect under the notice terms of the contracts.
+    Before the onset day every regime behaves as normal. The overnight rollover fraction is
+    overnight_rollover_onset on the onset day and overnight_rollover_after on later days.
+    Term renewal and uncommitted availability apply from the onset day. The repo haircut
+    applies from haircut_effective_lag_days after the onset day. The independent-amount
+    multiplier is notified ia_multiplier_notice_offset_days after the onset day and takes
+    effect under the agreement's notice period.
     """
 
     name: Identifier
     overnight_rollover_onset: UnitRate
-    """Fraction of the overnight tranche rolled on the onset day."""
     overnight_rollover_after: UnitRate
-    """Fraction rolled on each business day after the onset day."""
     term_renewal: bool
     uncommitted_availability: UnitRate
     repo_haircut: Haircut
+    haircut_effective_lag_days: BusinessDays
     liquidation_cost: CostLevel
-    ia_multiplier: Annotated[float, Field(ge=1.0, le=10.0, allow_inf_nan=False)]
+    ia_multiplier: Multiplier
+    ia_multiplier_notice_offset_days: BusinessDays
 
 
 class RegimeSet(_Model):
     """Named funding regimes sharing one onset day."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     onset_day: Annotated[int, Field(ge=1)]
     regimes: tuple[FundingRegime, ...] = Field(min_length=1)
 
@@ -643,6 +1180,16 @@ def _read_json(path: Path) -> object:
         return json.loads(text)
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def fund_config_json(config: FundConfig) -> str:
+    """Canonical JSON text of a fund configuration, as written to preset files."""
+    return json.dumps(config.model_dump(mode="json"), indent=2) + "\n"
+
+
+def regime_set_json(regimes: RegimeSet) -> str:
+    """Canonical JSON text of a funding-regime set, as written to preset files."""
+    return json.dumps(regimes.model_dump(mode="json"), indent=2) + "\n"
 
 
 def load_fund_config(path: Path) -> FundConfig:

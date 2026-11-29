@@ -7,7 +7,8 @@ from typing import Any
 from marginbound.config.schema import FundConfig, load_fund_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
-FUND_PRESETS = ("reference", "l2", "l4", "l6")
+GRID_DIR = CONFIG_DIR / "grid"
+FUND_PRESET_PATHS = (CONFIG_DIR / "reference.json", *sorted(GRID_DIR.glob("*.json")))
 
 SCALED_KEYS = frozenset(
     {
@@ -16,7 +17,9 @@ SCALED_KEYS = frozenset(
         "market_value",
         "notional",
         "principal",
-        "lender_exposure_limit",
+        "opening_accrued_interest",
+        "cap_headroom",
+        "amount",
         "opening_drawn",
         "limit",
         "threshold",

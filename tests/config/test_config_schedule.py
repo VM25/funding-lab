@@ -1,5 +1,5 @@
 import pytest
-from config_testing import CONFIG_DIR, reference_config
+from config_testing import GRID_DIR, reference_config
 
 from marginbound.config.schedule import independent_amount_requirements
 from marginbound.config.schema import FundConfig, load_fund_config
@@ -27,10 +27,10 @@ def test_multiplier_scales_requirement(reference: FundConfig) -> None:
 
 
 @pytest.mark.parametrize(
-    ("preset", "dealer_a", "dealer_b"),
-    [("l2", 4.50, 3.00), ("l4", 6.50, 5.00), ("l6", 8.50, 7.00)],
+    ("label", "dealer_a", "dealer_b"),
+    [("lev24-cash10", 4.57, 3.07), ("lev44-cash10", 6.51, 5.01), ("lev64-cash10", 8.45, 6.95)],
 )
-def test_leveraged_requirements(preset: str, dealer_a: float, dealer_b: float) -> None:
-    config = load_fund_config(CONFIG_DIR / f"{preset}.json")
+def test_grid_requirements(label: str, dealer_a: float, dealer_b: float) -> None:
+    config = load_fund_config(GRID_DIR / f"{label}.json")
     result = [item.requirement for item in independent_amount_requirements(config)]
     assert result == pytest.approx([dealer_a, dealer_b], abs=1e-12)

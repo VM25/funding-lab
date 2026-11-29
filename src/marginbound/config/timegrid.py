@@ -31,6 +31,16 @@ def next_business_day(day: dt.date, holidays: Iterable[dt.date]) -> dt.date:
     return probe
 
 
+def add_business_days(day: dt.date, n: int, holidays: Iterable[dt.date]) -> dt.date:
+    """The n-th business day after the date; the date itself when n is zero."""
+    if n < 0:
+        raise CalendarError("n must be non-negative")
+    holiday_set = frozenset(holidays)
+    for _ in range(n):
+        day = next_business_day(day, holiday_set)
+    return day
+
+
 def adjust(day: dt.date, convention: BusinessDayConvention, holidays: Iterable[dt.date]) -> dt.date:
     """Adjust a contractual date to a business day under a convention."""
     holiday_set = frozenset(holidays)

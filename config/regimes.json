@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "onset_day": 5,
   "regimes": [
     {
@@ -9,8 +9,10 @@
       "term_renewal": true,
       "uncommitted_availability": 1.0,
       "repo_haircut": 0.05,
+      "haircut_effective_lag_days": 1,
       "liquidation_cost": "normal",
-      "ia_multiplier": 1.0
+      "ia_multiplier": 1.0,
+      "ia_multiplier_notice_offset_days": 0
     },
     {
       "name": "tightened",
@@ -19,18 +21,22 @@
       "term_renewal": true,
       "uncommitted_availability": 0.0,
       "repo_haircut": 0.07,
+      "haircut_effective_lag_days": 1,
       "liquidation_cost": "stressed",
-      "ia_multiplier": 1.0
+      "ia_multiplier": 1.0,
+      "ia_multiplier_notice_offset_days": 0
     },
     {
       "name": "severe",
-      "overnight_rollover_onset": 0.0,
-      "overnight_rollover_after": 0.0,
+      "overnight_rollover_onset": 0.25,
+      "overnight_rollover_after": 1.0,
       "term_renewal": false,
       "uncommitted_availability": 0.0,
       "repo_haircut": 0.1,
+      "haircut_effective_lag_days": 1,
       "liquidation_cost": "severe",
-      "ia_multiplier": 1.5
+      "ia_multiplier": 1.5,
+      "ia_multiplier_notice_offset_days": 0
     }
   ]
 }

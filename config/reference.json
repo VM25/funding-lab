@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "reference",
   "time": {
     "as_of": "2025-12-31",
@@ -10,9 +10,16 @@
       "2026-01-01",
       "2026-01-19",
       "2026-02-16"
-    ]
+    ],
+    "date_adjustment": "modified_following",
+    "accrual_periods_adjusted": false,
+    "money_market_day_count": "ACT/360",
+    "treasury_accrual_day_count": "ACT/ACT",
+    "default_intensity_day_count": "ACT/365",
+    "volatility_time": "business_day"
   },
   "opening_cash": 10.0,
+  "cash_independent_amounts": [],
   "treasuries": [
     {
       "line_id": "T2",
@@ -23,7 +30,10 @@
         "12-31"
       ],
       "coupon_payments": [],
-      "opening_market_value": 30.0
+      "coupon_rate_increment": 0.00125,
+      "face_rule": "dirty_value_at_as_of",
+      "opening_market_value": 30.0,
+      "first_order_modified_duration": 1.9
     },
     {
       "line_id": "T5",
@@ -39,7 +49,10 @@
           "day": 10
         }
       ],
-      "opening_market_value": 40.0
+      "coupon_rate_increment": 0.00125,
+      "face_rule": "dirty_value_at_as_of",
+      "opening_market_value": 40.0,
+      "first_order_modified_duration": 4.5
     },
     {
       "line_id": "T10",
@@ -50,7 +63,10 @@
         "11-15"
       ],
       "coupon_payments": [],
-      "opening_market_value": 20.0
+      "coupon_rate_increment": 0.00125,
+      "face_rule": "dirty_value_at_as_of",
+      "opening_market_value": 20.0,
+      "first_order_modified_duration": 8.2
     }
   ],
   "equity": {
@@ -66,6 +82,9 @@
       "netting_set": "dealer_a",
       "position": "short",
       "notional": 20.0,
+      "underlying": "total_return_index",
+      "strike_rule": "zero_value_at_as_of",
+      "settlement": "cash",
       "settlement_date": "2026-04-02"
     },
     {
@@ -79,12 +98,16 @@
         "day": 2
       },
       "maturity": "2031-01-05",
-      "roll_convention": "modified_following",
+      "period_end_convention": "modified_following",
+      "payment_convention": "modified_following",
       "payment_lag_days": 2,
       "fixed_frequency_months": 12,
       "float_frequency_months": 12,
       "day_count": "ACT/360",
-      "duration_bucket": "from_2y_to_5y"
+      "float_index": "sofr_compounded",
+      "fixed_rate_rule": "as_of_par",
+      "duration_bucket": "from_2y_to_5y",
+      "first_order_sensitivity_per_bp": 0.00046
     },
     {
       "instrument": "equity_forward",
@@ -92,6 +115,9 @@
       "netting_set": "dealer_b",
       "position": "short",
       "notional": 10.0,
+      "underlying": "total_return_index",
+      "strike_rule": "zero_value_at_as_of",
+      "settlement": "cash",
       "settlement_date": "2026-04-02"
     },
     {
@@ -105,152 +131,307 @@
         "day": 2
       },
       "maturity": "2031-01-05",
-      "roll_convention": "modified_following",
+      "period_end_convention": "modified_following",
+      "payment_convention": "modified_following",
       "payment_lag_days": 2,
       "fixed_frequency_months": 12,
       "float_frequency_months": 12,
       "day_count": "ACT/360",
-      "duration_bucket": "from_2y_to_5y"
+      "float_index": "sofr_compounded",
+      "fixed_rate_rule": "as_of_par",
+      "duration_bucket": "from_2y_to_5y",
+      "first_order_sensitivity_per_bp": 0.00046
     }
   ],
   "agreements": [
     {
       "dealer_id": "dealer_a",
       "variation_margin": {
-        "valuation_time": "16:00",
-        "call_time": "10:00",
-        "settlement_time": "18:45",
+        "valuation_time": "16:00:00",
+        "call_lag_days": 1,
+        "call_time": "10:00:00",
+        "settlement_time": "18:45:00",
         "threshold": 0.0,
         "minimum_transfer_amount": 0.25,
+        "minimum_transfer_basis": "unrounded_total_transfer",
         "rounding": 0.01,
+        "return_rounding": "down",
+        "delivery_rounding": "up",
+        "balance_rule": "single_signed_balance",
         "eligible_collateral": "usd_cash",
+        "interest_index": "overnight_sofr",
         "interest_spread": 0.0,
         "interest_day_count": "ACT/360",
+        "interest_accrual_start": "as_of",
+        "interest_payment_month_offset": 1,
         "interest_payment_business_day": 3,
+        "interest_payment_time": "18:45:00",
         "interest_payment": {
           "date": "2026-02-04",
           "day": 23
         },
-        "received_usable": true,
-        "same_cutoff_netting": false
+        "received_cash_use": "usable",
+        "received_cash_use_sensitivity": "restricted"
       },
       "independent_amount": {
+        "posted_by": "fund",
         "equity_forward_rate": 0.15,
         "swap_rates": {
           "below_2y": 0.01,
           "from_2y_to_5y": 0.02,
           "above_5y": 0.04
         },
+        "notional_basis": "inception",
+        "duration_measurement": "as_of_sofr_curve",
+        "schedule_fixed_for_horizon": true,
         "cash_valuation": 1.0,
         "treasury_valuation": [
           {
-            "max_residual_years": 1,
+            "lower_years": 0,
+            "upper_years": 1,
+            "upper_inclusive": false,
             "percentage": 0.995
           },
           {
-            "max_residual_years": 5,
+            "lower_years": 1,
+            "upper_years": 5,
+            "upper_inclusive": false,
             "percentage": 0.98
           },
           {
-            "max_residual_years": 10,
+            "lower_years": 5,
+            "upper_years": 10,
+            "upper_inclusive": true,
             "percentage": 0.96
           }
         ],
-        "segregated": true,
-        "test_time": "10:00",
+        "valuation_measurement": "as_of",
+        "custody": "segregated_custodian",
+        "custody_sensitivity": "held_by_dealer",
+        "test_time": "10:00:00",
+        "test_marks": "prior_close",
         "call_threshold": 0.1,
-        "delivery_deadline": "15:15",
+        "deficit_delivery": "same_day",
+        "securities_delivery_time": "15:15:00",
+        "cash_delivery_time": "18:45:00",
+        "release_request_time": "10:30:00",
         "release_lag_days": 1,
         "multiplier": 1.0,
         "multiplier_notice_days": 1
       },
       "termination": {
         "grace_period_days": 0,
+        "grace_sensitivity_days": 1,
+        "grace_obligations": [
+          "variation_margin",
+          "independent_amount",
+          "close_out"
+        ],
+        "grace_cure_resources": "settled_before_deadline",
+        "grace_suspends_dealer_payments": true,
+        "grace_blocks_standby": true,
+        "uncured_failure_date": "original_deadline",
+        "secured_funding_grace": false,
         "nav_decline_enabled": false,
         "nav_decline_fraction": 0.75,
-        "nav_decline_settlement_lag_days": 2
+        "nav_decline_test_marks": "prior_close",
+        "nav_decline_termination_time": "08:30:00",
+        "nav_decline_margin_after_termination": false,
+        "nav_decline_valuation_lag_days": 0,
+        "nav_decline_settlement_amount": "value_plus_unpaid_less_collateral",
+        "nav_decline_credit_loss": false,
+        "nav_decline_settlement_lag_days": 2,
+        "nav_decline_settlement_time": "18:45:00",
+        "nav_decline_fund_nonpayment": "liquidity_failure_ia_applicable",
+        "nav_decline_ia_release": "after_payment",
+        "nav_decline_ia_free_lag_days": 3
       },
       "close_out": {
+        "determination_time": "08:30:00",
+        "margin_after_determination": false,
+        "unsettled_calls_void": true,
         "last_settled_valuation_lag_days": 2,
+        "last_settled_floor_day": 0,
+        "collateral_before_first_settlement": "zero",
         "margin_period_days": 10,
+        "margin_period_sensitivity_days": [
+          5,
+          1
+        ],
+        "valuation_floor_lag_days": 1,
+        "unpaid_amounts": "collateral_interest_to_determination",
+        "trade_cash_flow_in_window": "rejected",
+        "settlement_amount": "value_plus_unpaid_less_collateral",
+        "fund_payment": "cash_in_full",
         "settlement_lag_days": 1,
-        "settlement_time": "18:45",
+        "settlement_time": "18:45:00",
+        "claim_on_dealer": "unsecured",
         "recovery_rate": 0.4,
-        "ia_return_lag_days": 5
+        "recovery_rate_sensitivities": [
+          0.15,
+          0.55
+        ],
+        "recovery_cash_in_horizon": false,
+        "ia_return_lag_days": 5,
+        "ia_return_after_valuation_lag_days": 1,
+        "ia_free_lag_days": 1,
+        "ia_retained_if_fund_unpaid": true,
+        "ia_offsets_estate_claim": false,
+        "ia_held_by_dealer_treatment": "joins_unsecured_claim_at_determination",
+        "replace_terminated_hedges": false
       }
     },
     {
       "dealer_id": "dealer_b",
       "variation_margin": {
-        "valuation_time": "16:00",
-        "call_time": "10:00",
-        "settlement_time": "18:45",
+        "valuation_time": "16:00:00",
+        "call_lag_days": 1,
+        "call_time": "10:00:00",
+        "settlement_time": "18:45:00",
         "threshold": 0.0,
         "minimum_transfer_amount": 0.25,
+        "minimum_transfer_basis": "unrounded_total_transfer",
         "rounding": 0.01,
+        "return_rounding": "down",
+        "delivery_rounding": "up",
+        "balance_rule": "single_signed_balance",
         "eligible_collateral": "usd_cash",
+        "interest_index": "overnight_sofr",
         "interest_spread": 0.0,
         "interest_day_count": "ACT/360",
+        "interest_accrual_start": "as_of",
+        "interest_payment_month_offset": 1,
         "interest_payment_business_day": 3,
+        "interest_payment_time": "18:45:00",
         "interest_payment": {
           "date": "2026-02-04",
           "day": 23
         },
-        "received_usable": true,
-        "same_cutoff_netting": false
+        "received_cash_use": "usable",
+        "received_cash_use_sensitivity": "restricted"
       },
       "independent_amount": {
+        "posted_by": "fund",
         "equity_forward_rate": 0.15,
         "swap_rates": {
           "below_2y": 0.01,
           "from_2y_to_5y": 0.02,
           "above_5y": 0.04
         },
+        "notional_basis": "inception",
+        "duration_measurement": "as_of_sofr_curve",
+        "schedule_fixed_for_horizon": true,
         "cash_valuation": 1.0,
         "treasury_valuation": [
           {
-            "max_residual_years": 1,
+            "lower_years": 0,
+            "upper_years": 1,
+            "upper_inclusive": false,
             "percentage": 0.995
           },
           {
-            "max_residual_years": 5,
+            "lower_years": 1,
+            "upper_years": 5,
+            "upper_inclusive": false,
             "percentage": 0.98
           },
           {
-            "max_residual_years": 10,
+            "lower_years": 5,
+            "upper_years": 10,
+            "upper_inclusive": true,
             "percentage": 0.96
           }
         ],
-        "segregated": true,
-        "test_time": "10:00",
+        "valuation_measurement": "as_of",
+        "custody": "segregated_custodian",
+        "custody_sensitivity": "held_by_dealer",
+        "test_time": "10:00:00",
+        "test_marks": "prior_close",
         "call_threshold": 0.1,
-        "delivery_deadline": "15:15",
+        "deficit_delivery": "same_day",
+        "securities_delivery_time": "15:15:00",
+        "cash_delivery_time": "18:45:00",
+        "release_request_time": "10:30:00",
         "release_lag_days": 1,
         "multiplier": 1.0,
         "multiplier_notice_days": 1
       },
       "termination": {
         "grace_period_days": 0,
+        "grace_sensitivity_days": 1,
+        "grace_obligations": [
+          "variation_margin",
+          "independent_amount",
+          "close_out"
+        ],
+        "grace_cure_resources": "settled_before_deadline",
+        "grace_suspends_dealer_payments": true,
+        "grace_blocks_standby": true,
+        "uncured_failure_date": "original_deadline",
+        "secured_funding_grace": false,
         "nav_decline_enabled": false,
         "nav_decline_fraction": 0.75,
-        "nav_decline_settlement_lag_days": 2
+        "nav_decline_test_marks": "prior_close",
+        "nav_decline_termination_time": "08:30:00",
+        "nav_decline_margin_after_termination": false,
+        "nav_decline_valuation_lag_days": 0,
+        "nav_decline_settlement_amount": "value_plus_unpaid_less_collateral",
+        "nav_decline_credit_loss": false,
+        "nav_decline_settlement_lag_days": 2,
+        "nav_decline_settlement_time": "18:45:00",
+        "nav_decline_fund_nonpayment": "liquidity_failure_ia_applicable",
+        "nav_decline_ia_release": "after_payment",
+        "nav_decline_ia_free_lag_days": 3
       },
       "close_out": {
+        "determination_time": "08:30:00",
+        "margin_after_determination": false,
+        "unsettled_calls_void": true,
         "last_settled_valuation_lag_days": 2,
+        "last_settled_floor_day": 0,
+        "collateral_before_first_settlement": "zero",
         "margin_period_days": 10,
+        "margin_period_sensitivity_days": [
+          5,
+          1
+        ],
+        "valuation_floor_lag_days": 1,
+        "unpaid_amounts": "collateral_interest_to_determination",
+        "trade_cash_flow_in_window": "rejected",
+        "settlement_amount": "value_plus_unpaid_less_collateral",
+        "fund_payment": "cash_in_full",
         "settlement_lag_days": 1,
-        "settlement_time": "18:45",
+        "settlement_time": "18:45:00",
+        "claim_on_dealer": "unsecured",
         "recovery_rate": 0.4,
-        "ia_return_lag_days": 5
+        "recovery_rate_sensitivities": [
+          0.15,
+          0.55
+        ],
+        "recovery_cash_in_horizon": false,
+        "ia_return_lag_days": 5,
+        "ia_return_after_valuation_lag_days": 1,
+        "ia_free_lag_days": 1,
+        "ia_retained_if_fund_unpaid": true,
+        "ia_offsets_estate_claim": false,
+        "ia_held_by_dealer_treatment": "joins_unsecured_claim_at_determination",
+        "replace_terminated_hedges": false
       }
     }
   ],
+  "margin_settlement": {
+    "payment_order": "larger_amount_first",
+    "tie_break": "dealer_id",
+    "same_cutoff_netting": false,
+    "same_cutoff_netting_sensitivity": true
+  },
   "repo": {
     "lender_id": "repo_lender",
     "tranches": [
       {
         "tranche_id": "overnight",
         "principal": 16.0,
+        "opening_accrued_interest": 0.0,
         "commitment": "uncommitted",
         "maturity": null,
         "spread": 0.001
@@ -258,6 +439,7 @@
       {
         "tranche_id": "term_1",
         "principal": 12.0,
+        "opening_accrued_interest": 0.0,
         "commitment": "committed",
         "maturity": {
           "date": "2026-01-15",
@@ -268,6 +450,7 @@
       {
         "tranche_id": "term_2",
         "principal": 12.0,
+        "opening_accrued_interest": 0.0,
         "commitment": "committed",
         "maturity": {
           "date": "2026-01-30",
@@ -276,52 +459,137 @@
         "spread": 0.0015
       }
     ],
+    "eligible_collateral": "treasuries",
+    "single_pool": true,
     "haircut": 0.05,
+    "haircut_change_notice_time": "10:00:00",
+    "haircut_change_lag_days": 1,
+    "interest_index": "overnight_sofr",
     "interest_day_count": "ACT/360",
-    "rollover_notice_time": "10:00",
+    "interest_accrual_start": "as_of",
+    "overnight_interest_payment": "daily_with_roll",
+    "term_interest_payment": "at_maturity",
+    "rollover_decision": "lender_each_morning",
+    "rollover_notice_time": "10:00:00",
+    "rollover_notice_days": 0,
     "term_renewal_notice_days": 2,
+    "term_renewal_notice_sensitivity_days": [
+      0,
+      1
+    ],
+    "term_renewal_binding": true,
     "renewal_term_days": 10,
-    "coverage_test_time": "10:00",
+    "renewal_spread": 0.0015,
+    "term_prepayment_allowed": false,
+    "coverage_test_time": "10:00:00",
+    "coverage_marks": "prior_close",
+    "coverage_pro_forma_unwinds": true,
+    "coverage_requirement": "principal_plus_accrued_interest",
     "call_threshold": 0.1,
-    "securities_deadline": "15:15",
-    "cash_deadline": "18:45",
-    "excess_request_time": "10:30",
+    "deficit_delivery": "same_day",
+    "securities_deadline": "15:15:00",
+    "cash_deadline": "18:45:00",
+    "cash_margin_valuation": 1.0,
+    "cash_margin_interest_spread": 0.0,
+    "cash_margin_releasable_on_request": true,
+    "cash_margin_returned_on_repayment": true,
+    "excess_request_time": "10:30:00",
+    "release_on_repayment": true,
     "release_lag_days": 1,
-    "maturity_deadline": "15:15",
+    "maturity_deadline": "15:15:00",
+    "rolled_amount_settles": "interest_only",
     "dvp_unwind_allowed": true,
-    "coupon_pass_through": true
+    "unwind_settlement_lag_days": 1,
+    "unwind_application_order": [
+      "secured_due_today",
+      "overnight_prepayment",
+      "free_cash"
+    ],
+    "unwind_acceptance_marks": "prior_close",
+    "unwind_settlement_atomic": true,
+    "unwind_buyer_settlement_fails": false,
+    "substitution_allowed": true,
+    "substitution_request_time": "10:30:00",
+    "substitution_release_lag_days": 1,
+    "coupon_pass_through": true,
+    "lender_default": false
   },
   "uncommitted": {
-    "lender_exposure_limit": 60.0,
+    "cap_headroom": 20.0,
     "opening_drawn": 0.0,
-    "request_time": "11:00",
-    "settlement_time": "15:15"
+    "spread": 0.001,
+    "tenor_days": 1,
+    "roll": "availability_fraction",
+    "collateral": "repo_pool_at_repo_haircut",
+    "availability_notice_time": "10:00:00",
+    "request_time": "10:30:00",
+    "settlement_time": "11:00:00"
   },
   "standby": {
+    "commitment_end": "2026-06-30",
+    "extension_allowed": false,
+    "cancellable": "on_failed_condition_only",
     "limit": 5.0,
+    "limit_sensitivities": [
+      0.0
+    ],
+    "outside_uncommitted_cap": true,
     "opening_drawn": 0.0,
+    "separate_pool": true,
     "treasury_haircut": 0.07,
     "equity_haircut": 0.25,
-    "equity_max_share": 0.5,
+    "haircuts_fixed": true,
+    "equity_max_share_of_drawn": 0.5,
+    "conditions": [
+      "no_liquidity_failure",
+      "nav_floor",
+      "nothing_overdue_to_lender",
+      "no_obligation_past_deadline",
+      "eligible_collateral_delivered"
+    ],
     "min_nav_fraction": 0.7,
-    "request_time": "11:00",
-    "settlement_time": "15:15",
-    "repayment_lag_days": 1,
-    "repayment_time": "15:15",
+    "test_time": "10:00:00",
+    "test_marks": "prior_close",
+    "test_at_draw_request": true,
+    "failed_condition_effect": "no_draw_or_renewal_from_failure_day",
+    "failed_condition_repayment_lag_days": 1,
+    "repayment_time": "15:15:00",
+    "request_time": "10:30:00",
+    "request_points_per_day": 1,
+    "late_obligations_fundable_same_day": false,
+    "settlement_time": "11:00:00",
+    "tenor_days": 1,
+    "roll_time": "11:00:00",
+    "interest_payment": "daily_with_roll",
+    "permitted_use": "any_obligation",
     "commitment_fee_rate": 0.003,
-    "drawn_spread": 0.01,
-    "day_count": "ACT/360",
+    "fee_day_count": "ACT/360",
+    "fee_accrual_start": "as_of",
+    "fee_period": "to_prior_month_end",
     "fee_payment_business_day": 1,
+    "fee_payment_time": "18:45:00",
     "fee_payment": {
       "date": "2026-02-02",
       "day": 21
-    }
+    },
+    "drawn_spread": 0.01,
+    "drawn_day_count": "ACT/360",
+    "coverage_test_time": "10:00:00",
+    "coverage_marks": "prior_close",
+    "coverage_requirement": "drawn_plus_accrued_interest",
+    "call_threshold": 0.1,
+    "deficit_delivery": "same_day",
+    "excess_request_time": "10:30:00",
+    "release_lag_days": 1
   },
   "sales": {
-    "decision_time": "10:30",
-    "execution_time": "16:00",
+    "decision_time": "10:30:00",
+    "reservation": "pending_sale_on_acceptance",
+    "joint_validation": true,
+    "execution_time": "16:00:00",
+    "execution_mark": "closing_mark",
     "settlement_lag_days": 1,
-    "cash_arrival_time": "11:00",
+    "cash_arrival_time": "11:00:00",
     "costs": {
       "normal": {
         "treasury_rate": 0.00015,
@@ -338,48 +606,63 @@
         "equity_rate": 0.01,
         "equity_daily_limit_fraction": 0.5
       }
-    }
+    },
+    "booking": "gross_receivable_and_cost_payable",
+    "receivable_is_free_cash": false
   },
   "failure": {
+    "partial_payment": false,
+    "failure_priority": "settlement_order",
     "stop_on_liquidity_failure": true,
-    "insolvency_nav_threshold": 0.0
+    "post_failure_marking": "mark_to_horizon_without_cash",
+    "pool_post_failure_with_surviving": false,
+    "post_failure_close_out": "marked_not_settled",
+    "horizon_end_balances": "carried_at_value",
+    "survival_censoring": "horizon_end",
+    "insolvency_nav_threshold": 0.0,
+    "insolvency_stops_path": false
   },
   "inventory": [
     {
       "line_id": "T2",
       "location": "free",
+      "dealer_id": null,
       "market_value": 24.0
     },
     {
       "line_id": "T2",
       "location": "custodian",
-      "market_value": 3.75,
-      "dealer_id": "dealer_a"
+      "dealer_id": "dealer_a",
+      "market_value": 3.75
     },
     {
       "line_id": "T2",
       "location": "custodian",
-      "market_value": 2.25,
-      "dealer_id": "dealer_b"
+      "dealer_id": "dealer_b",
+      "market_value": 2.25
     },
     {
       "line_id": "T5",
       "location": "free",
+      "dealer_id": null,
       "market_value": 15.0
     },
     {
       "line_id": "T5",
       "location": "repo_pool",
+      "dealer_id": null,
       "market_value": 25.0
     },
     {
       "line_id": "T10",
       "location": "repo_pool",
+      "dealer_id": null,
       "market_value": 20.0
     },
     {
       "line_id": "EQ",
       "location": "free",
+      "dealer_id": null,
       "market_value": 40.0
     }
   ]

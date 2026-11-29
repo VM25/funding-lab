@@ -5,7 +5,8 @@ alters its inputs and never rounds a deficit away: a coverage test passes only w
 provided amount is at least the requirement in exact floating-point comparison. Equality
 tests (inventory conservation) use a relative reconciliation tolerance of 1e-9.
 
-Amounts are USD millions at the as-of close.
+Amounts are USD millions at the as-of close. Interest-rate sensitivities are USD millions
+per basis point.
 """
 
 from __future__ import annotations
@@ -19,12 +20,14 @@ from pydantic import BaseModel, ConfigDict
 
 from marginbound.config.schedule import independent_amount_requirements
 from marginbound.config.schema import (
+    BASIS_POINT,
     EquityForward,
     FundConfig,
     IndependentAmountTerms,
     Location,
     OvernightIndexSwap,
     ScheduledDate,
+    SwapPosition,
     TreasuryLine,
 )
 from marginbound.config.timegrid import (
@@ -76,7 +79,7 @@ class CheckResult(_Model):
     @property
     def deficit(self) -> float:
         """Shortfall, zero when the surplus is non-negative."""
-        return max(-self.surplus, 0.0)
+        return 0.0 if self.surplus >= 0.0 else -self.surplus
 
 
 class DateCheck(_Model):
@@ -96,6 +99,9 @@ class BalanceSheet(_Model):
     """Opening balance sheet at market value. Derivatives are zero-valued at inception."""
 
     cash: float
+    """Free cash."""
+    cash_independent_amount: float
+    """Cash posted as independent amount at the custodians."""
     treasuries: float
     equity: float
     derivatives: float
@@ -121,6 +127,35 @@ class InventoryRow(_Model):
     """(dealer_id, market value) for every dealer."""
 
 
+class IndependentAmountPosition(_Model):
+    """Independent amount required and posted for one dealer."""
+
+    dealer_id: str
+    requirement: float
+    posted_securities: float
+    """Market value of securities at the custodian."""
+    posted_cash: float
+    valued: float
+    """Posted collateral at the valuation percentages."""
+
+
+class HedgeSummary(_Model):
+    """First-order interest-rate hedge of the Treasury holdings by the swaps.
+
+    Treasury sensitivity is the loss per basis point rise in yields, market value times
+    modified duration times 1e-4. Swap sensitivity is the gain per basis point rise in par
+    rates: notional times the per-unit sensitivity, positive for pay-fixed and negative for
+    receive-fixed. The hedge ratio is swap over Treasury sensitivity.
+    """
+
+    treasury_sensitivity_per_bp: float
+    swap_sensitivity_per_bp: float
+    swap_notional: float
+    """Net pay-fixed swap notional."""
+    hedge_ratio: float | None
+    """None when the Treasury sensitivity is zero."""
+
+
 class OpeningReport(_Model):
     """Opening feasibility of a configuration."""
 
@@ -128,7 +163,14 @@ class OpeningReport(_Model):
     as_of: dt.date
     balance_sheet: BalanceSheet
     unencumbered_treasuries: float
+    unencumbered_by_line: tuple[tuple[str, float], ...]
+    """(line_id, free market value) for every Treasury line."""
     inventory: tuple[InventoryRow, ...]
+    independent_amounts: tuple[IndependentAmountPosition, ...]
+    repo_pool: float
+    """Market value of eligible collateral in the repo pool."""
+    uncommitted_cap: float
+    hedge: HedgeSummary
     checks: tuple[CheckResult, ...]
     date_checks: tuple[DateCheck, ...]
     feasible: bool
@@ -180,11 +222,19 @@ def _add_years(day: dt.date, years: int) -> dt.date:
 
 
 def treasury_valuation_percentage(
-    line: TreasuryLine, terms: IndependentAmountTerms, test_date: dt.date
+    line: TreasuryLine, terms: IndependentAmountTerms, as_of: dt.date
 ) -> float:
-    """Independent-amount valuation percentage by residual maturity; 0 when ineligible."""
+    """Independent-amount valuation percentage by residual maturity at the as-of date.
+
+    Residual maturity is compared with whole-year anniversaries of the as-of date, so a
+    note maturing after the fifth anniversary is in the bucket starting at five years.
+    Returns 0 when the residual maturity is outside every bucket (ineligible).
+    """
     for bucket in terms.treasury_valuation:
-        if line.maturity < _add_years(test_date, bucket.max_residual_years):
+        lower = _add_years(as_of, bucket.lower_years)
+        upper = _add_years(as_of, bucket.upper_years)
+        below_upper = line.maturity <= upper if bucket.upper_inclusive else line.maturity < upper
+        if lower <= line.maturity and below_upper:
             return bucket.percentage
     return 0.0
 
@@ -204,7 +254,8 @@ def balance_sheet(config: FundConfig) -> BalanceSheet:
     treasuries = sum(line.opening_market_value for line in config.treasuries)
     equity = config.equity.opening_market_value
     derivatives = 0.0
-    total_assets = config.opening_cash + treasuries + equity + derivatives
+    cash_ia = sum(posting.amount for posting in config.cash_independent_amounts)
+    total_assets = config.opening_cash + cash_ia + treasuries + equity + derivatives
     repo = config.repo.principal
     uncommitted = config.uncommitted.opening_drawn
     standby = config.standby.opening_drawn
@@ -212,6 +263,7 @@ def balance_sheet(config: FundConfig) -> BalanceSheet:
     nav = total_assets - total_liabilities
     return BalanceSheet(
         cash=config.opening_cash,
+        cash_independent_amount=cash_ia,
         treasuries=treasuries,
         equity=equity,
         derivatives=derivatives,
@@ -300,39 +352,77 @@ def _repo_checks(config: FundConfig) -> list[CheckResult]:
     pool = _market_value(config, Location.REPO_POOL)
     eligible_value = sum(value for line_id, value in pool.items() if line_id in treasury_ids)
     haircut = config.repo.haircut
-    principal = config.repo.principal
+    secured = config.repo_secured_amount
     return [
-        _check("repo.coverage", Comparison.AT_LEAST, principal, eligible_value * (1.0 - haircut)),
+        _check("repo.coverage", Comparison.AT_LEAST, secured, eligible_value * (1.0 - haircut)),
         _check(
             "repo.releasable_excess",
             Comparison.AT_LEAST,
-            principal / (1.0 - haircut),
+            secured / (1.0 - haircut),
             eligible_value,
             "surplus is the excess releasable at market value",
         ),
     ]
 
 
-def _independent_amount_checks(config: FundConfig) -> list[CheckResult]:
+def independent_amount_positions(config: FundConfig) -> tuple[IndependentAmountPosition, ...]:
+    """Requirement, posted collateral and its value at the valuation percentages, per dealer."""
     treasuries = {line.line_id: line for line in config.treasuries}
     results = []
     for requirement in independent_amount_requirements(config):
         terms = config.agreement(requirement.dealer_id).independent_amount
         posted = _market_value(config, Location.CUSTODIAN, requirement.dealer_id)
-        provided = sum(
+        cash = config.cash_independent_amount(requirement.dealer_id)
+        valued = cash * terms.cash_valuation + sum(
             value * treasury_valuation_percentage(treasuries[line_id], terms, config.time.as_of)
             for line_id, value in posted.items()
             if line_id in treasuries
         )
         results.append(
-            _check(
-                f"independent_amount.{requirement.dealer_id}",
-                Comparison.AT_LEAST,
-                requirement.requirement,
-                provided,
+            IndependentAmountPosition(
+                dealer_id=requirement.dealer_id,
+                requirement=requirement.requirement,
+                posted_securities=sum(posted.values()),
+                posted_cash=cash,
+                valued=valued,
             )
         )
-    return results
+    return tuple(results)
+
+
+def _independent_amount_checks(
+    positions: Iterable[IndependentAmountPosition],
+) -> list[CheckResult]:
+    return [
+        _check(
+            f"independent_amount.{position.dealer_id}",
+            Comparison.AT_LEAST,
+            position.requirement,
+            position.valued,
+        )
+        for position in positions
+    ]
+
+
+def first_order_hedge(config: FundConfig) -> HedgeSummary:
+    """First-order hedge ratio of the Treasury holdings by the swaps (information only)."""
+    treasury = sum(
+        line.opening_market_value * line.first_order_modified_duration * BASIS_POINT
+        for line in config.treasuries
+    )
+    swap = 0.0
+    notional = 0.0
+    for trade in config.trades:
+        if isinstance(trade, OvernightIndexSwap):
+            sign = 1.0 if trade.position is SwapPosition.PAY_FIXED else -1.0
+            swap += sign * trade.notional * trade.first_order_sensitivity_per_bp
+            notional += sign * trade.notional
+    return HedgeSummary(
+        treasury_sensitivity_per_bp=treasury,
+        swap_sensitivity_per_bp=swap,
+        swap_notional=notional,
+        hedge_ratio=swap / treasury if treasury > 0.0 else None,
+    )
 
 
 def _standby_checks(config: FundConfig, nav: float) -> list[CheckResult]:
@@ -343,8 +433,7 @@ def _standby_checks(config: FundConfig, nav: float) -> list[CheckResult]:
         1.0 - terms.treasury_haircut
     )
     equity_value = pool.get(config.equity.line_id, 0.0) * (1.0 - terms.equity_haircut)
-    share = terms.equity_max_share
-    equity_cap = math.inf if share >= 1.0 else share * treasury_value / (1.0 - share)
+    equity_cap = terms.equity_max_share_of_drawn * terms.opening_drawn
     counted = treasury_value + min(equity_value, equity_cap)
     return [
         _check("standby.drawn_within_limit", Comparison.AT_LEAST, terms.opening_drawn, terms.limit),
@@ -461,9 +550,9 @@ def date_checks(config: FundConfig, grid: TimeGrid) -> tuple[DateCheck, ...]:
                 results.append(_plain(f"{trade.trade_id} settlement", trade.settlement_date, grid))
             case OvernightIndexSwap():
                 results.append(_scheduled(f"{trade.trade_id} effective", trade.effective, grid))
-                adjusted = adjust(trade.maturity, trade.roll_convention, grid.holidays)
+                adjusted = adjust(trade.maturity, trade.period_end_convention, grid.holidays)
                 note = (
-                    f"unadjusted {trade.maturity.isoformat()}, {trade.roll_convention.value}"
+                    f"unadjusted {trade.maturity.isoformat()}, {trade.period_end_convention.value}"
                     if adjusted != trade.maturity
                     else ""
                 )
@@ -482,6 +571,7 @@ def date_checks(config: FundConfig, grid: TimeGrid) -> tuple[DateCheck, ...]:
         fee.date.year, fee.date.month, config.standby.fee_payment_business_day, grid.holidays
     )
     results.append(_scheduled("standby commitment fee", fee, grid, expected_fee))
+    results.append(_plain("standby commitment end", config.standby.commitment_end, grid))
     return tuple(results)
 
 
@@ -503,14 +593,15 @@ def opening_report(config: FundConfig) -> OpeningReport:
     checks.extend(_conservation_checks(rows))
     checks.append(_eligibility_check(config))
     checks.extend(_repo_checks(config))
-    checks.extend(_independent_amount_checks(config))
+    positions = independent_amount_positions(config)
+    checks.extend(_independent_amount_checks(positions))
     checks.append(
         _check(
             "lender.exposure",
-            Comparison.AT_LEAST,
+            Comparison.AT_MOST,
+            config.uncommitted_cap,
             config.repo.principal + config.uncommitted.opening_drawn,
-            config.uncommitted.lender_exposure_limit,
-            "repo principal plus incremental borrowing against the lender limit",
+            "repo principal plus incremental borrowing against the lender cap",
         )
     )
     checks.extend(_standby_checks(config, sheet.nav))
@@ -524,13 +615,19 @@ def opening_report(config: FundConfig) -> OpeningReport:
         )
     )
     treasury_ids = {line.line_id for line in config.treasuries}
-    unencumbered = sum(row.free for row in rows if row.line_id in treasury_ids)
+    by_line = tuple((row.line_id, row.free) for row in rows if row.line_id in treasury_ids)
+    pool = _market_value(config, Location.REPO_POOL)
     return OpeningReport(
         config_name=config.name,
         as_of=config.time.as_of,
         balance_sheet=sheet,
-        unencumbered_treasuries=unencumbered,
+        unencumbered_treasuries=sum(value for _, value in by_line),
+        unencumbered_by_line=by_line,
         inventory=rows,
+        independent_amounts=positions,
+        repo_pool=sum(value for line_id, value in pool.items() if line_id in treasury_ids),
+        uncommitted_cap=config.uncommitted_cap,
+        hedge=first_order_hedge(config),
         checks=tuple(checks),
         date_checks=dates,
         feasible=all(check.status is Status.PASS for check in checks),

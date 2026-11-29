@@ -5,7 +5,7 @@ from config_testing import CONFIG_DIR, reference_config, scaled, with_inventory
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from marginbound.config.opening import Status, opening_report
+from marginbound.config.opening import Status, opening_report, treasury_valuation_percentage
 from marginbound.config.schema import FundConfig, load_fund_config
 
 
@@ -27,6 +27,8 @@ def _reference_inventory() -> list[dict[str, Any]]:
 
 
 def _short_independent_amount(reference: FundConfig) -> FundConfig:
+    """5.00 of T2 pledged: 3.10 x 0.98 = 3.038 against 3.60 and 1.90 x 0.98 = 1.862
+    against 2.10, deficits 0.562 and 0.238."""
     inventory = _reference_inventory()
     inventory[0]["market_value"] = 25.0
     inventory[1]["market_value"] = 3.10
@@ -55,8 +57,69 @@ def test_reference_is_feasible_with_exact_figures(reference: FundConfig) -> None
     assert (dealer_b.provided, dealer_b.requirement) == pytest.approx((2.205, 2.10), abs=1e-12)
 
     lender = report.check("lender.exposure")
-    assert (lender.requirement, lender.provided) == pytest.approx((40.0, 60.0), abs=1e-12)
+    assert (lender.requirement, lender.provided) == pytest.approx((60.0, 40.0), abs=1e-12)
+    assert report.uncommitted_cap == pytest.approx(60.0, abs=1e-12)
     assert all(check.status is Status.PASS for check in report.date_checks)
+
+    assert report.repo_pool == pytest.approx(45.0, abs=1e-12)
+    assert dict(report.unencumbered_by_line) == pytest.approx(
+        {"T2": 24.0, "T5": 15.0, "T10": 0.0}, abs=1e-12
+    )
+    hedge = report.hedge
+    assert hedge.treasury_sensitivity_per_bp == pytest.approx(0.0401, abs=1e-12)
+    assert hedge.swap_sensitivity_per_bp == pytest.approx(0.0276, abs=1e-12)
+    assert hedge.hedge_ratio == pytest.approx(0.0276 / 0.0401, abs=1e-12)
+
+
+def test_reference_valuation_percentages(reference: FundConfig) -> None:
+    """Residual maturity at 2025-12-31: T2 2.00 years, T5 5.04 years, T10 9.87 years."""
+    terms = reference.agreement("dealer_a").independent_amount
+    as_of = reference.time.as_of
+    percentages = {
+        line.line_id: treasury_valuation_percentage(line, terms, as_of)
+        for line in reference.treasuries
+    }
+    assert percentages == {"T2": 0.98, "T5": 0.96, "T10": 0.96}
+
+
+def test_five_year_note_posted_as_independent_amount(reference: FundConfig) -> None:
+    """5.00 of T5 at Dealer A is valued at 96%, 4.80, against a requirement of 3.60."""
+    inventory = _reference_inventory()
+    inventory[0]["market_value"] = 27.75
+    del inventory[1]
+    inventory[2]["market_value"] = 10.0
+    inventory.insert(
+        3, {"line_id": "T5", "location": "custodian", "dealer_id": "dealer_a", "market_value": 5.0}
+    )
+    report = opening_report(with_inventory(reference, inventory))
+    dealer_a = report.check("independent_amount.dealer_a")
+    assert dealer_a.provided == pytest.approx(4.80, abs=1e-12)
+    assert dealer_a.status is Status.PASS
+    assert report.feasible
+
+
+def test_cash_independent_amount_counts_at_full_value(reference: FundConfig) -> None:
+    """Dealer B holds 2.25 of T2 plus 0.50 cash: 2.205 + 0.50 = 2.705; free cash 9.50."""
+    data = reference.model_dump(mode="json")
+    data["opening_cash"] = 9.5
+    data["cash_independent_amounts"] = [{"dealer_id": "dealer_b", "amount": 0.5}]
+    report = opening_report(FundConfig.model_validate(data))
+    assert report.check("independent_amount.dealer_b").provided == pytest.approx(2.705, abs=1e-12)
+    assert report.balance_sheet.nav == pytest.approx(100.0, abs=1e-12)
+    assert report.balance_sheet.cash_independent_amount == pytest.approx(0.5, abs=1e-12)
+    assert report.feasible
+
+
+def test_lender_exposure_above_own_cap_is_infeasible(reference: FundConfig) -> None:
+    """Incremental borrowing of 21 against headroom 20: exposure 61 against a cap of 60."""
+    data = reference.model_dump(mode="json")
+    data["uncommitted"]["opening_drawn"] = 21.0
+    data["opening_cash"] = 31.0
+    report = opening_report(FundConfig.model_validate(data))
+    lender = report.check("lender.exposure")
+    assert (lender.requirement, lender.provided) == pytest.approx((60.0, 61.0), abs=1e-12)
+    assert lender.status is Status.FAIL
+    assert report.check("repo.coverage").status is Status.FAIL
 
 
 def test_short_independent_amount_is_infeasible(reference: FundConfig) -> None:
@@ -154,28 +217,9 @@ def test_unlisted_coupon_is_rejected(reference: FundConfig) -> None:
 
 
 def test_unadjusted_weekend_swap_maturity_is_rejected(reference: FundConfig) -> None:
-    variant = _with_change(reference, ("trades", 1, "roll_convention"), "unadjusted")
+    variant = _with_change(reference, ("trades", 1, "period_end_convention"), "unadjusted")
     failed = [c for c in opening_report(variant).date_checks if c.status is Status.FAIL]
     assert [check.item for check in failed] == ["A-OIS maturity"]
-
-
-@pytest.mark.parametrize(
-    ("preset", "leverage", "unencumbered", "exposure"),
-    [("l2", 2.4, 32.03, 140.0), ("l4", 4.4, 17.41, 340.0), ("l6", 6.4, 2.83, 540.0)],
-)
-def test_leveraged_presets(
-    preset: str, leverage: float, unencumbered: float, exposure: float
-) -> None:
-    report = opening_report(load_fund_config(CONFIG_DIR / f"{preset}.json"))
-    assert report.balance_sheet.nav == pytest.approx(100.0, abs=1e-9)
-    assert report.balance_sheet.leverage == pytest.approx(leverage, abs=1e-9)
-    assert report.unencumbered_treasuries == pytest.approx(unencumbered, abs=1e-9)
-    lender = report.check("lender.exposure")
-    assert lender.requirement == pytest.approx(exposure, abs=1e-9)
-    assert lender.provided == pytest.approx(60.0, abs=1e-12)
-    failing = {check.name for check in report.checks if check.status is Status.FAIL}
-    assert failing == {"lender.exposure"}
-    assert not report.feasible
 
 
 def _statuses(config: FundConfig) -> tuple[tuple[str, Status], ...]:

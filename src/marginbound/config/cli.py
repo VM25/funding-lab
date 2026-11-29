@@ -1,15 +1,26 @@
 """Command-line tools for fund configurations.
 
-Exit codes of validate: 0 feasible, 1 infeasible, 2 invalid input.
+Exit codes of validate: 0 feasible, 1 infeasible, 2 invalid input. Exit codes of the grid
+commands: 0 every point constructible, 1 at least one point not constructible, 2 invalid
+input.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from marginbound.config.grid import (
+    GridError,
+    GridPoint,
+    GridRow,
+    build_grid,
+    grid_rows,
+    write_grid,
+)
 from marginbound.config.opening import OpeningReport, Status, opening_report
 from marginbound.config.schema import ConfigError, load_fund_config
 from marginbound.config.timegrid import CalendarError
@@ -18,7 +29,12 @@ EXIT_FEASIBLE = 0
 EXIT_INFEASIBLE = 1
 EXIT_INVALID = 2
 
+DEFAULT_REFERENCE = Path("config/reference.json")
+DEFAULT_GRID_DIR = Path("config/grid")
+
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+grid_app = typer.Typer(no_args_is_help=True, add_completion=False, help="Configuration grid.")
+app.add_typer(grid_app, name="grid")
 
 
 @app.callback()
@@ -84,3 +100,92 @@ def validate(
     else:
         typer.echo(format_report(report))
     raise typer.Exit(EXIT_FEASIBLE if report.feasible else EXIT_INFEASIBLE)
+
+
+def _grid_points(reference: Path) -> tuple[GridPoint, ...]:
+    try:
+        return build_grid(load_fund_config(reference))
+    except (ConfigError, CalendarError, GridError) as exc:
+        typer.echo(f"invalid input: {exc}", err=True)
+        raise typer.Exit(EXIT_INVALID) from exc
+
+
+def _grid_exit(points: tuple[GridPoint, ...]) -> typer.Exit:
+    return typer.Exit(
+        EXIT_FEASIBLE if all(point.constructible for point in points) else EXIT_INFEASIBLE
+    )
+
+
+def format_grid(rows: tuple[GridRow, ...]) -> str:
+    """Plain-text table of grid rows (USD millions)."""
+    lines: list[str] = []
+    for row in rows:
+        status = "constructible" if row.constructible else "not constructible"
+        lines.append(f"{row.label}  leverage {row.leverage:.1f}x  cash {row.cash:.2f}  {status}")
+        if row.reason:
+            lines.append(f"  reason: {row.reason}")
+        if not row.independent_amounts:
+            lines.append("")
+            continue
+        by_line = "  ".join(
+            f"{line_id} {value:,.6f}" for line_id, value in row.unencumbered_by_line
+        )
+        hedge = "n/a" if row.hedge_ratio is None else f"{row.hedge_ratio:.6f}"
+        lines += [
+            f"  feasible                 {'yes' if row.feasible else 'no'}",
+            f"  unencumbered Treasuries  {row.unencumbered_treasuries:,.6f}  ({by_line})",
+        ]
+        lines += [
+            f"  independent amount {position.dealer_id:<10} required {position.requirement:,.6f}"
+            f"  posted {position.posted_securities + position.posted_cash:,.6f}"
+            f"  valued {position.valued:,.6f}"
+            for position in row.independent_amounts
+        ]
+        lines += [
+            f"  repo principal           {row.repo_principal:,.6f}",
+            f"  repo pool                {row.repo_pool:,.6f}",
+            f"  lender cap               {row.uncommitted_cap:,.6f}",
+            f"  swap notional            {row.swap_notional:,.6f}",
+            f"  hedge ratio              {hedge}",
+            "",
+        ]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+@grid_app.command("build")
+def grid_build(
+    reference: Annotated[
+        Path, typer.Option(help="Reference fund configuration JSON file.")
+    ] = DEFAULT_REFERENCE,
+    out: Annotated[Path, typer.Option(help="Directory for the grid configurations.")] = (
+        DEFAULT_GRID_DIR
+    ),
+) -> None:
+    """Build every grid point from the reference and write the constructible ones."""
+    points = _grid_points(reference)
+    written = {path.stem for path in write_grid(points, out)}
+    for point in points:
+        if point.label in written:
+            typer.echo(f"{point.label}  written {out / (point.label + '.json')}")
+        else:
+            typer.echo(f"{point.label}  not constructible: {point.reason}")
+    raise _grid_exit(points)
+
+
+@grid_app.command("report")
+def grid_report(
+    reference: Annotated[
+        Path, typer.Option(help="Reference fund configuration JSON file.")
+    ] = DEFAULT_REFERENCE,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the rows as JSON instead of a table.")
+    ] = False,
+) -> None:
+    """Report one row per grid point built from the reference."""
+    points = _grid_points(reference)
+    rows = grid_rows(points)
+    if json_output:
+        typer.echo(json.dumps([row.model_dump(mode="json") for row in rows], indent=2))
+    else:
+        typer.echo(format_grid(rows), nl=False)
+    raise _grid_exit(points)
