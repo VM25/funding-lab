@@ -228,7 +228,19 @@
         "notional_basis": "inception",
         "duration_measurement": "as_of_sofr_curve",
         "schedule_fixed_for_horizon": true,
-        "cash_valuation": 1.0,
+        "cash_collateral": {
+          "scope": "dealer_requirement",
+          "valuation": 1.0,
+          "interest_index": "overnight_sofr",
+          "interest_spread": 0.0,
+          "interest_day_count": "ACT/360",
+          "interest_paid_with": "collateral_interest",
+          "release_excess_on_request": true,
+          "release_request_time": "10:30:00",
+          "release_in_full_on_full_repayment": false,
+          "release_payment_lag_days": 1,
+          "release_payment_time": "11:00:00"
+        },
         "treasury_valuation": [
           {
             "lower_years": 0,
@@ -255,9 +267,16 @@
         "test_time": "10:00:00",
         "test_marks": "prior_close",
         "call_threshold": 0.1,
-        "deficit_delivery": "same_day",
-        "securities_delivery_time": "15:15:00",
-        "cash_delivery_time": "18:45:00",
+        "deficit_rule": {
+          "obligation": "single_obligation_due_by_cash_deadline",
+          "election_time": "10:30:00",
+          "securities_election": "any_part_in_eligible_securities",
+          "securities_deadline": "15:15:00",
+          "undelivered_election": "failure_at_securities_deadline",
+          "remainder": "cash_at_cash_deadline",
+          "without_election": "whole_deficit_in_cash",
+          "cash_deadline": "18:45:00"
+        },
         "release_request_time": "10:30:00",
         "release_lag_days": 1,
         "multiplier": 1.0,
@@ -322,6 +341,13 @@
         "ia_retained_if_fund_unpaid": true,
         "ia_offsets_estate_claim": false,
         "ia_held_by_dealer_treatment": "joins_unsecured_claim_at_determination",
+        "ia_held_by_dealer_branch_amount": "settlement_amount_plus_independent_amount",
+        "ia_held_by_dealer_fund_owes": "fund_pays_shortfall_ia_applied",
+        "ia_held_by_dealer_claim_split": [
+          "independent_amount",
+          "posted_collateral",
+          "replacement_cost"
+        ],
         "replace_terminated_hedges": false
       }
     },
@@ -365,7 +391,19 @@
         "notional_basis": "inception",
         "duration_measurement": "as_of_sofr_curve",
         "schedule_fixed_for_horizon": true,
-        "cash_valuation": 1.0,
+        "cash_collateral": {
+          "scope": "dealer_requirement",
+          "valuation": 1.0,
+          "interest_index": "overnight_sofr",
+          "interest_spread": 0.0,
+          "interest_day_count": "ACT/360",
+          "interest_paid_with": "collateral_interest",
+          "release_excess_on_request": true,
+          "release_request_time": "10:30:00",
+          "release_in_full_on_full_repayment": false,
+          "release_payment_lag_days": 1,
+          "release_payment_time": "11:00:00"
+        },
         "treasury_valuation": [
           {
             "lower_years": 0,
@@ -392,9 +430,16 @@
         "test_time": "10:00:00",
         "test_marks": "prior_close",
         "call_threshold": 0.1,
-        "deficit_delivery": "same_day",
-        "securities_delivery_time": "15:15:00",
-        "cash_delivery_time": "18:45:00",
+        "deficit_rule": {
+          "obligation": "single_obligation_due_by_cash_deadline",
+          "election_time": "10:30:00",
+          "securities_election": "any_part_in_eligible_securities",
+          "securities_deadline": "15:15:00",
+          "undelivered_election": "failure_at_securities_deadline",
+          "remainder": "cash_at_cash_deadline",
+          "without_election": "whole_deficit_in_cash",
+          "cash_deadline": "18:45:00"
+        },
         "release_request_time": "10:30:00",
         "release_lag_days": 1,
         "multiplier": 1.0,
@@ -459,6 +504,13 @@
         "ia_retained_if_fund_unpaid": true,
         "ia_offsets_estate_claim": false,
         "ia_held_by_dealer_treatment": "joins_unsecured_claim_at_determination",
+        "ia_held_by_dealer_branch_amount": "settlement_amount_plus_independent_amount",
+        "ia_held_by_dealer_fund_owes": "fund_pays_shortfall_ia_applied",
+        "ia_held_by_dealer_claim_split": [
+          "independent_amount",
+          "posted_collateral",
+          "replacement_cost"
+        ],
         "replace_terminated_hedges": false
       }
     }
@@ -530,13 +582,31 @@
     "coverage_pro_forma_unwinds": true,
     "coverage_requirement": "principal_plus_accrued_interest",
     "call_threshold": 0.1,
-    "deficit_delivery": "same_day",
+    "deficit_rule": {
+      "obligation": "single_obligation_due_by_cash_deadline",
+      "election_time": "10:30:00",
+      "securities_election": "any_part_in_eligible_securities",
+      "securities_deadline": "15:15:00",
+      "undelivered_election": "failure_at_securities_deadline",
+      "remainder": "cash_at_cash_deadline",
+      "without_election": "whole_deficit_in_cash",
+      "cash_deadline": "18:45:00"
+    },
     "securities_deadline": "15:15:00",
     "cash_deadline": "18:45:00",
-    "cash_margin_valuation": 1.0,
-    "cash_margin_interest_spread": 0.0,
-    "cash_margin_releasable_on_request": true,
-    "cash_margin_returned_on_repayment": true,
+    "cash_margin": {
+      "scope": "pool_as_a_whole",
+      "valuation": 1.0,
+      "interest_index": "overnight_sofr",
+      "interest_spread": 0.0,
+      "interest_day_count": "ACT/360",
+      "interest_paid_with": "overnight_repo_interest",
+      "release_excess_on_request": true,
+      "release_request_time": "10:30:00",
+      "release_in_full_on_full_repayment": true,
+      "release_payment_lag_days": 1,
+      "release_payment_time": "11:00:00"
+    },
     "excess_request_time": "10:30:00",
     "release_on_repayment": true,
     "release_lag_days": 1,
@@ -544,12 +614,25 @@
     "rolled_amount_settles": "interest_only",
     "dvp_unwind_allowed": true,
     "unwind_settlement_lag_days": 1,
+    "unwind_pending_location": "repo_pool_flagged_sold",
+    "unwind_flagged_releasable": false,
+    "unwind_proceeds": "net_of_sale_cost",
     "unwind_application_order": [
-      "secured_due_today",
+      "lender_due_today",
       "overnight_prepayment",
       "free_cash"
     ],
+    "unwind_lender_due_scope": [
+      "repo",
+      "incremental",
+      "standby"
+    ],
+    "unwind_uncovered_due": "remains_due_for_uncovered_part",
+    "unwind_acceptance_test": "coverage_after_removal_and_net_proceeds",
     "unwind_acceptance_marks": "prior_close",
+    "unwind_acceptance_haircut": "settlement_day_haircut",
+    "unwind_term_maturity_lead_days": 1,
+    "unwind_later_shortfall": "next_coverage_test",
     "unwind_settlement_atomic": true,
     "unwind_buyer_settlement_fails": false,
     "substitution_allowed": true,
@@ -591,12 +674,24 @@
       "no_obligation_past_deadline",
       "eligible_collateral_delivered"
     ],
+    "commitment_conditions": [
+      "no_liquidity_failure",
+      "nav_floor",
+      "nothing_overdue_to_lender",
+      "no_obligation_past_deadline"
+    ],
+    "draw_conditions": [
+      "eligible_collateral_delivered"
+    ],
     "min_nav_fraction": 0.7,
     "test_time": "10:00:00",
     "test_marks": "prior_close",
     "test_at_draw_request": true,
-    "failed_condition_effect": "no_draw_or_renewal_from_failure_day",
+    "failed_condition_effect": "commitment_ends_permanently",
+    "failed_condition_outstanding_draw": "extended_once_at_same_rate",
     "failed_condition_repayment_lag_days": 1,
+    "failed_condition_fee": "stops_accruing",
+    "failed_draw_condition_effect": "request_rejected_commitment_continues",
     "repayment_time": "15:15:00",
     "request_time": "10:30:00",
     "request_points_per_day": 1,
@@ -622,7 +717,29 @@
     "coverage_marks": "prior_close",
     "coverage_requirement": "drawn_plus_accrued_interest",
     "call_threshold": 0.1,
-    "deficit_delivery": "same_day",
+    "deficit_rule": {
+      "obligation": "single_obligation_due_by_cash_deadline",
+      "election_time": "10:30:00",
+      "securities_election": "any_part_in_eligible_securities",
+      "securities_deadline": "15:15:00",
+      "undelivered_election": "failure_at_securities_deadline",
+      "remainder": "cash_at_cash_deadline",
+      "without_election": "whole_deficit_in_cash",
+      "cash_deadline": "18:45:00"
+    },
+    "cash_margin": {
+      "scope": "pool_as_a_whole",
+      "valuation": 1.0,
+      "interest_index": "overnight_sofr",
+      "interest_spread": 0.0,
+      "interest_day_count": "ACT/360",
+      "interest_paid_with": "standby_interest",
+      "release_excess_on_request": true,
+      "release_request_time": "10:30:00",
+      "release_in_full_on_full_repayment": true,
+      "release_payment_lag_days": 1,
+      "release_payment_time": "11:00:00"
+    },
     "excess_request_time": "10:30:00",
     "release_lag_days": 1
   },
@@ -651,11 +768,15 @@
         "equity_daily_limit_fraction": 0.5
       }
     },
+    "coupon_treatment": "proceeds_exclude_coupons_paid_on_or_before_settlement",
+    "derecognition": "at_execution",
+    "undelivered_quantity": "zero_value_unavailable_until_delivery",
     "booking": "gross_receivable_and_cost_payable",
     "receivable_is_free_cash": false
   },
   "failure": {
     "partial_payment": false,
+    "partial_settlement_exception": "unwind_proceeds_applied_to_lender_due",
     "failure_priority": "settlement_order",
     "stop_on_liquidity_failure": true,
     "post_failure_marking": "mark_to_horizon_without_cash",

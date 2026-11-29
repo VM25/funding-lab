@@ -15,17 +15,18 @@ target leverage times NAV:
 - the independent amount of each dealer follows the schedule and is posted in the posting
   line: requirement x buffer / valuation percentage of the line, rounded up to the posting
   increment;
-- the repo pool holds secured amount / (1 - haircut) plus the reference releasable excess,
+- the repo pool holds repo principal / (1 - haircut) plus the reference releasable excess,
   rounded up to the pool increment, filled line by line in the fill order; the remainder is
-  unencumbered. The releasable excess is the exact reference figure, pool market value less
-  secured amount / (1 - haircut) (45 - 40 / 0.95 = 2.894737 in the reference), so that the
-  rule reproduces the reference pool of 45.00.
+  unencumbered. Repo principal covers every tranche and any incremental borrowing. The
+  releasable excess is the exact reference figure, pool market value less reference
+  principal / (1 - haircut) (45 - 40 / 0.95 = 2.894737 in the reference).
 
-At the reference leverage nothing is added: the independent-amount requirements and the
-secured amount are those of the reference, and the reference postings and repo pool are
-kept as they stand rather than re-derived by the two rules above. The posting rule would
-give a different figure where the reference posts more than the rule requires (Dealer B:
-2.10 x 1.02 / 0.98 = 2.1857, rounded up to 2.20, against 2.25 posted).
+At 1.4x (the reference leverage) nothing is added and the opening encumbrance of the
+reference is used unchanged: its independent-amount postings and repo pool are kept as they
+stand rather than re-derived by the two rules above. The posting rule would give a
+different figure where the reference posts more than the rule requires (Dealer B:
+2.10 x 1.02 / 0.98 = 2.1857, rounded up to 2.20, against 2.25 posted). The two rules apply
+from 2.4x up.
 
 Liquidity buffer axis. Free cash is set to the target with unencumbered holdings of the
 buffer line moved the other way, so NAV is unchanged.
@@ -184,14 +185,20 @@ def _swap_template(reference: FundConfig, dealer_id: str) -> OvernightIndexSwap 
     return None
 
 
+def _pool_principal(config: FundConfig) -> float:
+    """Repo principal secured by the pool: every tranche plus incremental borrowing."""
+    return config.repo.principal + config.uncommitted.opening_drawn
+
+
 def _reference_pool_excess(reference: FundConfig) -> float:
+    """Reference pool market value less reference principal / (1 - haircut)."""
     pool = sum(
         entry.market_value
         for entry in reference.inventory
         if entry.location is Location.REPO_POOL
         and entry.line_id in {line.line_id for line in reference.treasuries}
     )
-    return pool - reference.repo_secured_amount / (1.0 - reference.repo.haircut)
+    return pool - _pool_principal(reference) / (1.0 - reference.repo.haircut)
 
 
 def _reference_encumbrance(
@@ -232,7 +239,7 @@ def _rule_encumbrance(
         )
 
     pool_target = ceil_to(
-        trial.repo_secured_amount / (1.0 - trial.repo.haircut) + _reference_pool_excess(reference),
+        _pool_principal(trial) / (1.0 - trial.repo.haircut) + _reference_pool_excess(reference),
         rules.pool_increment,
     )
     pool: dict[str, float] = {}

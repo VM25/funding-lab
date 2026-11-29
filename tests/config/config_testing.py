@@ -8,7 +8,14 @@ from marginbound.config.schema import FundConfig, load_fund_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 GRID_DIR = CONFIG_DIR / "grid"
-FUND_PRESET_PATHS = (CONFIG_DIR / "reference.json", *sorted(GRID_DIR.glob("*.json")))
+CONTROL_PATH = CONFIG_DIR / "control.json"
+LATTICE_PATH = CONFIG_DIR / "lattice.json"
+REGIMES_PATH = CONFIG_DIR / "regimes.json"
+FUND_PRESET_PATHS = (
+    CONFIG_DIR / "reference.json",
+    CONTROL_PATH,
+    *sorted(GRID_DIR.glob("*.json")),
+)
 
 SCALED_KEYS = frozenset(
     {

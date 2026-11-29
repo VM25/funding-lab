@@ -176,6 +176,20 @@ def test_rules_reproduce_the_reference_pool_by_the_exact_excess(
         assert ceil_to(principal / 0.95 + 2.895, 0.01) == pool
 
 
+def test_pool_rule_is_on_principal_not_accrued_interest(reference: FundConfig) -> None:
+    """From 2.4x the pool is principal / 0.95 plus 45 - 40 / 0.95, whatever interest has
+    accrued; at 1.4x the reference encumbrance is kept unchanged."""
+    data = reference.model_dump(mode="json")
+    data["repo"]["tranches"][1]["opening_accrued_interest"] = 0.5
+    accrued = FundConfig.model_validate(data)
+    lev24 = build_point(accrued, 2.4, 10.0)
+    assert lev24.constructible and lev24.report is not None
+    assert lev24.report.repo_pool == pytest.approx(150.27, abs=1e-9)
+    lev14 = build_point(accrued, 1.4, 10.0)
+    assert lev14.config is not None
+    assert _inventory(lev14.config) == _inventory(accrued)
+
+
 def test_point_not_constructible_is_reported_not_fixed(grid: tuple[GridPoint, ...]) -> None:
     """6.4x with cash 20: unencumbered T2 at cash 10 is 196.6667 - 177.9867 - 8.80 - 7.25
     = 2.63, short of the 10 moved into cash."""

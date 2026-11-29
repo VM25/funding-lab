@@ -8,11 +8,17 @@ from config_testing import CONFIG_DIR, FUND_PRESET_PATHS, reference_config, with
 from pydantic import BaseModel, ValidationError
 
 from marginbound.config.schema import (
+    CashCollateralScope,
+    ClaimPart,
     ConfigError,
     CostLevel,
     FundConfig,
+    InterestPaidWith,
+    LenderObligation,
     OvernightIndexSwap,
     RegimeSet,
+    StandbyCondition,
+    UnwindApplication,
     fund_config_json,
     load_fund_config,
     load_regime_set,
@@ -25,8 +31,8 @@ def reference() -> FundConfig:
     return reference_config()
 
 
-def test_every_grid_preset_is_listed() -> None:
-    assert len(FUND_PRESET_PATHS) == 12
+def test_every_fund_preset_is_listed() -> None:
+    assert len(FUND_PRESET_PATHS) == 13
 
 
 @pytest.mark.parametrize("path", FUND_PRESET_PATHS, ids=lambda path: path.stem)
@@ -126,6 +132,47 @@ def test_models_are_frozen(reference: FundConfig) -> None:
         (("failure", "partial_payment"), True),
         (("repo", "term_prepayment_allowed"), True),
         (("standby", "haircuts_fixed"), False),
+        (("repo", "deficit_rule", "securities_deadline"), "19:00:00"),
+        (("repo", "deficit_rule", "cash_deadline"), "17:00:00"),
+        (("repo", "deficit_rule", "election_time"), "10:00:00"),
+        (("repo", "deficit_rule", "remainder"), "securities_at_cash_deadline"),
+        (("repo", "cash_margin", "scope"), "dealer_requirement"),
+        (("repo", "cash_margin", "interest_paid_with"), "standby_interest"),
+        (("repo", "cash_margin", "release_in_full_on_full_repayment"), False),
+        (("repo", "cash_margin", "release_excess_on_request"), False),
+        (("repo", "cash_margin", "release_payment_lag_days"), 0),
+        (("repo", "cash_margin", "valuation"), 0.0),
+        (("repo", "unwind_term_maturity_lead_days"), 2),
+        (("repo", "unwind_flagged_releasable"), True),
+        (("repo", "unwind_lender_due_scope"), ["repo", "repo"]),
+        (("repo", "unwind_application_order"), ["free_cash", "lender_due_today"]),
+        (("standby", "cash_margin", "interest_paid_with"), "overnight_repo_interest"),
+        (("standby", "deficit_rule", "securities_deadline"), "14:00:00"),
+        (
+            ("standby", "commitment_conditions"),
+            ["no_liquidity_failure", "nav_floor", "eligible_collateral_delivered"],
+        ),
+        (("standby", "draw_conditions"), ["nav_floor"]),
+        (("standby", "failed_condition_effect"), "no_draw_or_renewal_from_failure_day"),
+        (("agreements", 0, "independent_amount", "cash_collateral", "scope"), "pool_as_a_whole"),
+        (
+            ("agreements", 0, "independent_amount", "cash_collateral", "interest_paid_with"),
+            "overnight_repo_interest",
+        ),
+        (
+            ("agreements", 0, "independent_amount", "cash_collateral", "release_request_time"),
+            "11:00:00",
+        ),
+        (
+            ("agreements", 0, "close_out", "ia_held_by_dealer_claim_split"),
+            ["posted_collateral", "independent_amount", "replacement_cost"],
+        ),
+        (
+            ("agreements", 0, "close_out", "ia_held_by_dealer_claim_split"),
+            ["independent_amount", "replacement_cost"],
+        ),
+        (("sales", "coupon_treatment"), "proceeds_include_coupons"),
+        (("failure", "partial_settlement_exception"), "none"),
     ],
 )
 def test_field_bounds(reference: FundConfig, path: tuple[str | int, ...], value: Any) -> None:
@@ -265,7 +312,17 @@ REQUIRED_FIELD_PATHS = (
     "agreements.independent_amount.notional_basis",
     "agreements.independent_amount.duration_measurement",
     "agreements.independent_amount.schedule_fixed_for_horizon",
-    "agreements.independent_amount.cash_valuation",
+    "agreements.independent_amount.cash_collateral.scope",
+    "agreements.independent_amount.cash_collateral.valuation",
+    "agreements.independent_amount.cash_collateral.interest_index",
+    "agreements.independent_amount.cash_collateral.interest_spread",
+    "agreements.independent_amount.cash_collateral.interest_day_count",
+    "agreements.independent_amount.cash_collateral.interest_paid_with",
+    "agreements.independent_amount.cash_collateral.release_excess_on_request",
+    "agreements.independent_amount.cash_collateral.release_request_time",
+    "agreements.independent_amount.cash_collateral.release_in_full_on_full_repayment",
+    "agreements.independent_amount.cash_collateral.release_payment_lag_days",
+    "agreements.independent_amount.cash_collateral.release_payment_time",
     "agreements.independent_amount.treasury_valuation.lower_years",
     "agreements.independent_amount.treasury_valuation.upper_years",
     "agreements.independent_amount.treasury_valuation.upper_inclusive",
@@ -276,9 +333,14 @@ REQUIRED_FIELD_PATHS = (
     "agreements.independent_amount.test_time",
     "agreements.independent_amount.test_marks",
     "agreements.independent_amount.call_threshold",
-    "agreements.independent_amount.deficit_delivery",
-    "agreements.independent_amount.securities_delivery_time",
-    "agreements.independent_amount.cash_delivery_time",
+    "agreements.independent_amount.deficit_rule.obligation",
+    "agreements.independent_amount.deficit_rule.election_time",
+    "agreements.independent_amount.deficit_rule.securities_election",
+    "agreements.independent_amount.deficit_rule.securities_deadline",
+    "agreements.independent_amount.deficit_rule.undelivered_election",
+    "agreements.independent_amount.deficit_rule.remainder",
+    "agreements.independent_amount.deficit_rule.without_election",
+    "agreements.independent_amount.deficit_rule.cash_deadline",
     "agreements.independent_amount.release_request_time",
     "agreements.independent_amount.release_lag_days",
     "agreements.independent_amount.multiplier",
@@ -331,6 +393,9 @@ REQUIRED_FIELD_PATHS = (
     "agreements.close_out.ia_retained_if_fund_unpaid",
     "agreements.close_out.ia_offsets_estate_claim",
     "agreements.close_out.ia_held_by_dealer_treatment",
+    "agreements.close_out.ia_held_by_dealer_branch_amount",
+    "agreements.close_out.ia_held_by_dealer_fund_owes",
+    "agreements.close_out.ia_held_by_dealer_claim_split",
     "agreements.close_out.replace_terminated_hedges",
     # repo
     "repo.tranches.principal",
@@ -362,13 +427,27 @@ REQUIRED_FIELD_PATHS = (
     "repo.coverage_pro_forma_unwinds",
     "repo.coverage_requirement",
     "repo.call_threshold",
-    "repo.deficit_delivery",
+    "repo.deficit_rule.obligation",
+    "repo.deficit_rule.election_time",
+    "repo.deficit_rule.securities_election",
+    "repo.deficit_rule.securities_deadline",
+    "repo.deficit_rule.undelivered_election",
+    "repo.deficit_rule.remainder",
+    "repo.deficit_rule.without_election",
+    "repo.deficit_rule.cash_deadline",
     "repo.securities_deadline",
     "repo.cash_deadline",
-    "repo.cash_margin_valuation",
-    "repo.cash_margin_interest_spread",
-    "repo.cash_margin_releasable_on_request",
-    "repo.cash_margin_returned_on_repayment",
+    "repo.cash_margin.scope",
+    "repo.cash_margin.valuation",
+    "repo.cash_margin.interest_index",
+    "repo.cash_margin.interest_spread",
+    "repo.cash_margin.interest_day_count",
+    "repo.cash_margin.interest_paid_with",
+    "repo.cash_margin.release_excess_on_request",
+    "repo.cash_margin.release_request_time",
+    "repo.cash_margin.release_in_full_on_full_repayment",
+    "repo.cash_margin.release_payment_lag_days",
+    "repo.cash_margin.release_payment_time",
     "repo.excess_request_time",
     "repo.release_on_repayment",
     "repo.release_lag_days",
@@ -376,8 +455,17 @@ REQUIRED_FIELD_PATHS = (
     "repo.rolled_amount_settles",
     "repo.dvp_unwind_allowed",
     "repo.unwind_settlement_lag_days",
+    "repo.unwind_pending_location",
+    "repo.unwind_flagged_releasable",
+    "repo.unwind_proceeds",
     "repo.unwind_application_order",
+    "repo.unwind_lender_due_scope",
+    "repo.unwind_uncovered_due",
+    "repo.unwind_acceptance_test",
     "repo.unwind_acceptance_marks",
+    "repo.unwind_acceptance_haircut",
+    "repo.unwind_term_maturity_lead_days",
+    "repo.unwind_later_shortfall",
     "repo.unwind_settlement_atomic",
     "repo.unwind_buyer_settlement_fails",
     "repo.substitution_allowed",
@@ -408,12 +496,17 @@ REQUIRED_FIELD_PATHS = (
     "standby.haircuts_fixed",
     "standby.equity_max_share_of_drawn",
     "standby.conditions",
+    "standby.commitment_conditions",
+    "standby.draw_conditions",
     "standby.min_nav_fraction",
     "standby.test_time",
     "standby.test_marks",
     "standby.test_at_draw_request",
     "standby.failed_condition_effect",
+    "standby.failed_condition_outstanding_draw",
     "standby.failed_condition_repayment_lag_days",
+    "standby.failed_condition_fee",
+    "standby.failed_draw_condition_effect",
     "standby.repayment_time",
     "standby.request_time",
     "standby.request_points_per_day",
@@ -436,7 +529,25 @@ REQUIRED_FIELD_PATHS = (
     "standby.coverage_marks",
     "standby.coverage_requirement",
     "standby.call_threshold",
-    "standby.deficit_delivery",
+    "standby.deficit_rule.obligation",
+    "standby.deficit_rule.election_time",
+    "standby.deficit_rule.securities_election",
+    "standby.deficit_rule.securities_deadline",
+    "standby.deficit_rule.undelivered_election",
+    "standby.deficit_rule.remainder",
+    "standby.deficit_rule.without_election",
+    "standby.deficit_rule.cash_deadline",
+    "standby.cash_margin.scope",
+    "standby.cash_margin.valuation",
+    "standby.cash_margin.interest_index",
+    "standby.cash_margin.interest_spread",
+    "standby.cash_margin.interest_day_count",
+    "standby.cash_margin.interest_paid_with",
+    "standby.cash_margin.release_excess_on_request",
+    "standby.cash_margin.release_request_time",
+    "standby.cash_margin.release_in_full_on_full_repayment",
+    "standby.cash_margin.release_payment_lag_days",
+    "standby.cash_margin.release_payment_time",
     "standby.excess_request_time",
     "standby.release_lag_days",
     # sales
@@ -450,10 +561,14 @@ REQUIRED_FIELD_PATHS = (
     "sales.costs.normal.treasury_rate",
     "sales.costs.stressed.equity_rate",
     "sales.costs.severe.equity_daily_limit_fraction",
+    "sales.coupon_treatment",
+    "sales.derecognition",
+    "sales.undelivered_quantity",
     "sales.booking",
     "sales.receivable_is_free_cash",
     # failure
     "failure.partial_payment",
+    "failure.partial_settlement_exception",
     "failure.failure_priority",
     "failure.stop_on_liquidity_failure",
     "failure.post_failure_marking",
@@ -508,3 +623,53 @@ def test_contract_term_is_a_required_field(path: str) -> None:
 @pytest.mark.parametrize("path", REQUIRED_REGIME_PATHS)
 def test_regime_term_is_a_required_field(path: str) -> None:
     assert _required_field_exists(RegimeSet, path)
+
+
+def test_revised_contract_terms_in_the_reference(reference: FundConfig) -> None:
+    repo, standby = reference.repo, reference.standby
+    for rule in (
+        repo.deficit_rule,
+        standby.deficit_rule,
+        *(agreement.independent_amount.deficit_rule for agreement in reference.agreements),
+    ):
+        assert rule.election_time.isoformat() == "10:30:00"
+        assert rule.securities_deadline.isoformat() == "15:15:00"
+        assert rule.cash_deadline.isoformat() == "18:45:00"
+        assert rule.without_election == "whole_deficit_in_cash"
+    margins = {
+        "repo": repo.cash_margin,
+        "standby": standby.cash_margin,
+        "independent_amount": reference.agreements[0].independent_amount.cash_collateral,
+    }
+    assert {name: terms.interest_paid_with for name, terms in margins.items()} == {
+        "repo": InterestPaidWith.OVERNIGHT_REPO_INTEREST,
+        "standby": InterestPaidWith.STANDBY_INTEREST,
+        "independent_amount": InterestPaidWith.COLLATERAL_INTEREST,
+    }
+    for terms in margins.values():
+        assert terms.valuation == 1.0
+        assert terms.interest_spread == 0.0
+        assert (terms.release_payment_lag_days, terms.release_payment_time.isoformat()) == (
+            1,
+            "11:00:00",
+        )
+    assert repo.cash_margin.scope is CashCollateralScope.POOL_AS_A_WHOLE
+    assert repo.cash_margin.release_in_full_on_full_repayment
+    assert not margins["independent_amount"].release_in_full_on_full_repayment
+    assert repo.unwind_application_order == (
+        UnwindApplication.LENDER_DUE_TODAY,
+        UnwindApplication.OVERNIGHT_PREPAYMENT,
+        UnwindApplication.FREE_CASH,
+    )
+    assert set(repo.unwind_lender_due_scope) == set(LenderObligation)
+    assert repo.unwind_term_maturity_lead_days == 1
+    assert StandbyCondition.ELIGIBLE_COLLATERAL_DELIVERED not in standby.commitment_conditions
+    assert standby.draw_conditions == (StandbyCondition.ELIGIBLE_COLLATERAL_DELIVERED,)
+    assert len(standby.commitment_conditions) == 4
+    assert standby.failed_condition_repayment_lag_days == 1
+    close_out = reference.agreements[0].close_out
+    assert close_out.ia_held_by_dealer_claim_split == (
+        ClaimPart.INDEPENDENT_AMOUNT,
+        ClaimPart.POSTED_COLLATERAL,
+        ClaimPart.REPLACEMENT_COST,
+    )

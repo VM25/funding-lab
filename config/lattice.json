@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "onset_day": 5,
+  "levels": {
+    "overnight_rollover": [
+      1.0,
+      0.5,
+      0.25,
+      0.0
+    ],
+    "repo_haircut": [
+      0.05,
+      0.07,
+      0.1
+    ],
+    "uncommitted_availability": [
+      1.0,
+      0.0
+    ],
+    "term_renewal": [
+      true,
+      false
+    ],
+    "ia_multiplier": [
+      1.0,
+      1.5
+    ],
+    "standby_limit": [
+      0.0,
+      5.0
+    ]
+  },
+  "time_profile": {
+    "before_onset": "normal_point",
+    "overnight_rollover_applies": "onset_day_only",
+    "overnight_rollover_after": 1.0,
+    "uncommitted_availability_lag_days": 0,
+    "repo_haircut_lag_days": 1,
+    "term_renewal_scope": "renewal_notice_on_or_after_onset",
+    "ia_multiplier_notice_offset_days": 0,
+    "ia_multiplier_effective_lag_days": 1,
+    "standby_limit_from": "as_of"
+  },
+  "liquidation_by_haircut": [
+    {
+      "repo_haircut": 0.05,
+      "liquidation_cost": "normal"
+    },
+    {
+      "repo_haircut": 0.07,
+      "liquidation_cost": "stressed"
+    },
+    {
+      "repo_haircut": 0.1,
+      "liquidation_cost": "severe"
+    }
+  ],
+  "named_points": [
+    {
+      "name": "normal",
+      "overnight_rollover": 1.0,
+      "repo_haircut": 0.05,
+      "uncommitted_availability": 1.0,
+      "term_renewal": true,
+      "ia_multiplier": 1.0
+    },
+    {
+      "name": "tightened",
+      "overnight_rollover": 0.5,
+      "repo_haircut": 0.07,
+      "uncommitted_availability": 0.0,
+      "term_renewal": true,
+      "ia_multiplier": 1.0
+    },
+    {
+      "name": "severe",
+      "overnight_rollover": 0.25,
+      "repo_haircut": 0.1,
+      "uncommitted_availability": 0.0,
+      "term_renewal": false,
+      "ia_multiplier": 1.5
+    },
+    {
+      "name": "complete_withdrawal",
+      "overnight_rollover": 0.0,
+      "repo_haircut": 0.05,
+      "uncommitted_availability": 0.0,
+      "term_renewal": true,
+      "ia_multiplier": 1.0
+    }
+  ]
+}

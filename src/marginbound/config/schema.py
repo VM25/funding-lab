@@ -186,11 +186,57 @@ class InterestTiming(StrEnum):
 
 
 class UnwindApplication(StrEnum):
-    """Destination of a pledged-security sale's proceeds, applied in the listed order."""
+    """Destination of a pledged-security sale's net proceeds, applied in the listed order."""
 
-    SECURED_DUE_TODAY = "secured_due_today"
+    LENDER_DUE_TODAY = "lender_due_today"
+    """Amounts due to the lender on the settlement day under the obligations in scope."""
     OVERNIGHT_PREPAYMENT = "overnight_prepayment"
     FREE_CASH = "free_cash"
+
+
+class LenderObligation(StrEnum):
+    """Obligations owed to the secured-funding lender."""
+
+    REPO = "repo"
+    """Repo tranches: principal, interest and coverage deficits."""
+    INCREMENTAL = "incremental"
+    """Uncommitted incremental overnight borrowing."""
+    STANDBY = "standby"
+    """Standby facility draws, interest, fees and standby pool deficits."""
+
+
+class InterestPaidWith(StrEnum):
+    """Payment that carries the interest earned on cash collateral."""
+
+    OVERNIGHT_REPO_INTEREST = "overnight_repo_interest"
+    STANDBY_INTEREST = "standby_interest"
+    COLLATERAL_INTEREST = "collateral_interest"
+    """Variation-margin collateral interest under the derivatives agreement."""
+
+
+class CashCollateralScope(StrEnum):
+    """What cash collateral held by a secured party secures."""
+
+    POOL_AS_A_WHOLE = "pool_as_a_whole"
+    """Every obligation secured by the pool, not a particular tranche or draw."""
+    DEALER_REQUIREMENT = "dealer_requirement"
+    """The independent-amount requirement of one dealer."""
+
+
+class ClaimPart(StrEnum):
+    """Component of an unsecured claim on a defaulted dealer's estate."""
+
+    INDEPENDENT_AMOUNT = "independent_amount"
+    POSTED_COLLATERAL = "posted_collateral"
+    REPLACEMENT_COST = "replacement_cost"
+
+
+IA_HELD_BY_DEALER_CLAIM_SPLIT = (
+    ClaimPart.INDEPENDENT_AMOUNT,
+    ClaimPart.POSTED_COLLATERAL,
+    ClaimPart.REPLACEMENT_COST,
+)
+"""Order in which a positive claim is split when the dealer holds the independent amount."""
 
 
 class StandbyCondition(StrEnum):
@@ -465,6 +511,80 @@ Trade = Annotated[EquityForward | OvernightIndexSwap, Field(discriminator="instr
 
 
 # ---------------------------------------------------------------------------
+# Collateral rules shared by the repo pool, the standby pool and the independent amount
+
+
+class CoverageDeficitRule(_Model):
+    """Settlement of a called coverage deficit.
+
+    A deficit is one obligation due by the cash deadline of the test day. At the decision
+    step (election_time) the fund may elect to meet any part of it in eligible securities,
+    delivered in the securities window by securities_deadline; an elected part not delivered
+    in full there is a liquidity failure at that deadline. The remainder is a cash obligation
+    at cash_deadline. With no election the whole deficit is due in cash.
+    """
+
+    obligation: Literal["single_obligation_due_by_cash_deadline"]
+    election_time: dt.time
+    securities_election: Literal["any_part_in_eligible_securities"]
+    securities_deadline: dt.time
+    undelivered_election: Literal["failure_at_securities_deadline"]
+    remainder: Literal["cash_at_cash_deadline"]
+    without_election: Literal["whole_deficit_in_cash"]
+    cash_deadline: dt.time
+
+    @model_validator(mode="after")
+    def _ordered_times(self) -> Self:
+        if not self.election_time < self.securities_deadline < self.cash_deadline:
+            raise ValueError(
+                "deficit rule times must satisfy election < securities deadline < cash deadline"
+            )
+        return self
+
+
+class CashCollateralTerms(_Model):
+    """Cash delivered to a secured party as collateral.
+
+    Cash counts at the valuation percentage and earns overnight SOFR plus the spread, accrued
+    on the interest day count and paid with the payment named by interest_paid_with. Excess
+    cash is released only on a request at release_request_time and, when
+    release_in_full_on_full_repayment is true, in full once every obligation the cash secures
+    is repaid. Released cash is paid release_payment_lag_days after the release at
+    release_payment_time, the start of the securities window.
+    """
+
+    scope: CashCollateralScope
+    valuation: Percentage
+    interest_index: Literal["overnight_sofr"]
+    interest_spread: Spread
+    interest_day_count: DayCount
+    interest_paid_with: InterestPaidWith
+    release_excess_on_request: Literal[True]
+    release_request_time: dt.time
+    release_in_full_on_full_repayment: bool
+    release_payment_lag_days: PositiveBusinessDays
+    release_payment_time: dt.time
+
+
+def _require_cash_collateral(
+    terms: CashCollateralTerms,
+    party: str,
+    scope: CashCollateralScope,
+    paid_with: InterestPaidWith,
+    released_in_full: bool,
+) -> None:
+    if terms.scope is not scope:
+        raise ValueError(f"{party} cash collateral must secure {scope.value}")
+    if terms.interest_paid_with is not paid_with:
+        raise ValueError(f"{party} cash collateral interest must be paid with {paid_with.value}")
+    if terms.release_in_full_on_full_repayment is not released_in_full:
+        raise ValueError(
+            f"{party} cash collateral release_in_full_on_full_repayment must be "
+            f"{str(released_in_full).lower()}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Derivatives agreements
 
 
@@ -565,7 +685,9 @@ class IndependentAmountTerms(_Model):
     notional_basis: Literal["inception"]
     duration_measurement: Literal["as_of_sofr_curve"]
     schedule_fixed_for_horizon: Literal[True]
-    cash_valuation: Percentage
+    cash_collateral: CashCollateralTerms
+    """Cash posted as independent amount: counted at its valuation, earning the overnight
+    rate paid with collateral interest, released only as excess on request."""
     treasury_valuation: tuple[ValuationBucket, ...] = Field(min_length=1)
     """Contiguous buckets from zero; a residual maturity outside them is ineligible."""
     valuation_measurement: Literal["as_of"]
@@ -575,17 +697,33 @@ class IndependentAmountTerms(_Model):
     test_time: dt.time
     test_marks: Literal["prior_close"]
     call_threshold: UsdMillions
-    """A deficit at or above this amount is called."""
-    deficit_delivery: Literal["same_day"]
-    """A called deficit is delivered on the test day: securities in the securities window or
-    cash at the cash deadline."""
-    securities_delivery_time: dt.time
-    cash_delivery_time: dt.time
+    """A deficit at or above this amount is called and due the same day."""
+    deficit_rule: CoverageDeficitRule
     release_request_time: dt.time
     release_lag_days: BusinessDays
-    """Released excess is free this many business days after the request."""
+    """Released excess securities are free this many business days after the request."""
     multiplier: Multiplier
     multiplier_notice_days: BusinessDays
+
+    @model_validator(mode="after")
+    def _collateral_rules(self) -> Self:
+        _require_cash_collateral(
+            self.cash_collateral,
+            "independent amount",
+            CashCollateralScope.DEALER_REQUIREMENT,
+            InterestPaidWith.COLLATERAL_INTEREST,
+            released_in_full=False,
+        )
+        if self.cash_collateral.release_request_time != self.release_request_time:
+            raise ValueError("cash and securities releases share one request time")
+        if self.deficit_rule.election_time != self.release_request_time:
+            raise ValueError("the deficit election is made at the decision step")
+        return self
+
+    @property
+    def cash_valuation(self) -> float:
+        """Valuation percentage of cash posted as independent amount."""
+        return self.cash_collateral.valuation
 
     @field_validator("treasury_valuation")
     @classmethod
@@ -688,7 +826,26 @@ class CloseOutTerms(_Model):
     ia_retained_if_fund_unpaid: Literal[True]
     ia_offsets_estate_claim: Literal[False]
     ia_held_by_dealer_treatment: Literal["joins_unsecured_claim_at_determination"]
+    """Custody sensitivity: independent amount held by the dealer is derecognised at tau."""
+    ia_held_by_dealer_branch_amount: Literal["settlement_amount_plus_independent_amount"]
+    """The branch is on N'_k = N_k + I_k(tau), with I_k(tau) the independent amount at tau."""
+    ia_held_by_dealer_fund_owes: Literal["fund_pays_shortfall_ia_applied"]
+    """When N'_k <= 0 the fund pays -N'_k and the independent amount is treated as applied."""
+    ia_held_by_dealer_claim_split: tuple[ClaimPart, ...]
+    """When N'_k > 0 the claim is split in this order, each part capped by what remains:
+    min(I_k, N'_k), then min(Q_k, remainder), then the rest; each part carries loss
+    1 - recovery_rate and a recovery claim of recovery_rate."""
     replace_terminated_hedges: Literal[False]
+
+    @field_validator("ia_held_by_dealer_claim_split")
+    @classmethod
+    def _complete_claim_split(cls, value: tuple[ClaimPart, ...]) -> tuple[ClaimPart, ...]:
+        if value != IA_HELD_BY_DEALER_CLAIM_SPLIT:
+            raise ValueError(
+                "ia_held_by_dealer_claim_split must be "
+                + ", ".join(part.value for part in IA_HELD_BY_DEALER_CLAIM_SPLIT)
+            )
+        return value
 
 
 class DerivativesAgreement(_Model):
@@ -757,27 +914,44 @@ class RepoTerms(_Model):
     coverage_pro_forma_unwinds: Literal[True]
     coverage_requirement: Literal["principal_plus_accrued_interest"]
     call_threshold: UsdMillions
-    """A coverage deficit at or above this amount is called."""
-    deficit_delivery: Literal["same_day"]
+    """A coverage deficit at or above this amount is called and due the same day."""
+    deficit_rule: CoverageDeficitRule
     securities_deadline: dt.time
     cash_deadline: dt.time
-    cash_margin_valuation: Percentage
-    cash_margin_interest_spread: Spread
-    """Spread over overnight SOFR earned by cash margin held by the lender."""
-    cash_margin_releasable_on_request: Literal[True]
-    cash_margin_returned_on_repayment: Literal[True]
+    cash_margin: CashCollateralTerms
+    """Cash delivered against a deficit: held as margin securing the pool as a whole, earning
+    the overnight rate paid with overnight repo interest, released only as excess on request
+    or in full when all repo debt is repaid."""
     excess_request_time: dt.time
     release_on_repayment: bool
     """The fund may request release of the excess that a repayment creates."""
     release_lag_days: BusinessDays
+    """Released securities are free this many business days after the request."""
     maturity_deadline: dt.time
     rolled_amount_settles: Literal["interest_only"]
     dvp_unwind_allowed: bool
     unwind_settlement_lag_days: PositiveBusinessDays
+    unwind_pending_location: Literal["repo_pool_flagged_sold"]
+    """A pledged quantity sold stays in the pool, flagged as sold, until settlement."""
+    unwind_flagged_releasable: Literal[False]
+    """A quantity flagged as sold cannot be released or substituted."""
+    unwind_proceeds: Literal["net_of_sale_cost"]
     unwind_application_order: tuple[UnwindApplication, ...] = Field(min_length=1)
+    """Net proceeds are applied in this order at settlement, atomically with delivery."""
+    unwind_lender_due_scope: tuple[LenderObligation, ...] = Field(min_length=1)
+    """Obligations whose amounts due on the settlement day take the lender_due_today part."""
+    unwind_uncovered_due: Literal["remains_due_for_uncovered_part"]
+    """An amount due not covered by the proceeds remains due for its uncovered part; this is
+    the only partial settlement permitted."""
+    unwind_acceptance_test: Literal["coverage_after_removal_and_net_proceeds"]
     unwind_acceptance_marks: Literal["prior_close"]
-    """A sale is accepted only if pool coverage after removal and application holds at that
-    day's haircut on these marks."""
+    unwind_acceptance_haircut: Literal["settlement_day_haircut"]
+    """A sale is accepted at the decision step only if pool coverage holds after removing the
+    security and applying its net proceeds, on these marks at the settlement day's haircut."""
+    unwind_term_maturity_lead_days: PositiveBusinessDays
+    """An unwind against a maturing term tranche is decided this many business days before
+    the maturity, so that it settles on the maturity day."""
+    unwind_later_shortfall: Literal["next_coverage_test"]
     unwind_settlement_atomic: Literal[True]
     unwind_buyer_settlement_fails: Literal[False]
     substitution_allowed: bool
@@ -802,6 +976,39 @@ class RepoTerms(_Model):
         if len(value) != len(set(value)) or value[-1] is not UnwindApplication.FREE_CASH:
             raise ValueError("unwind_application_order must be unique and end in free_cash")
         return value
+
+    @field_validator("unwind_lender_due_scope")
+    @classmethod
+    def _unique_scope(cls, value: tuple[LenderObligation, ...]) -> tuple[LenderObligation, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("unwind_lender_due_scope must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def _collateral_rules(self) -> Self:
+        _require_cash_collateral(
+            self.cash_margin,
+            "repo",
+            CashCollateralScope.POOL_AS_A_WHOLE,
+            InterestPaidWith.OVERNIGHT_REPO_INTEREST,
+            released_in_full=True,
+        )
+        rule = self.deficit_rule
+        if (rule.securities_deadline, rule.cash_deadline) != (
+            self.securities_deadline,
+            self.cash_deadline,
+        ):
+            raise ValueError("the repo deficit rule must use the repo deadlines")
+        if rule.election_time != self.excess_request_time:
+            raise ValueError("the deficit election is made at the decision step")
+        if self.cash_margin.release_request_time != self.excess_request_time:
+            raise ValueError("cash margin release is requested at the decision step")
+        if self.unwind_term_maturity_lead_days != self.unwind_settlement_lag_days:
+            raise ValueError(
+                "an unwind against a maturing term tranche must be decided so that it settles "
+                "on the maturity day"
+            )
+        return self
 
     @property
     def principal(self) -> float:
@@ -848,13 +1055,24 @@ class StandbyFacility(_Model):
     equity_max_share_of_drawn: UnitRate
     """Equity collateral after haircut counts up to this fraction of the drawn amount."""
     conditions: tuple[StandbyCondition, ...] = Field(min_length=1)
+    commitment_conditions: tuple[StandbyCondition, ...] = Field(min_length=1)
+    """Conditions tested at test_time each business day and at each draw request; a failure
+    ends the commitment permanently."""
+    draw_conditions: tuple[StandbyCondition, ...] = Field(min_length=1)
+    """Conditions applied to each new draw only; a request that fails one is rejected and
+    the commitment continues."""
     min_nav_fraction: UnitRate
     """NAV floor of the nav_floor condition, as a fraction of opening NAV."""
     test_time: dt.time
     test_marks: Literal["prior_close"]
     test_at_draw_request: Literal[True]
-    failed_condition_effect: Literal["no_draw_or_renewal_from_failure_day"]
+    failed_condition_effect: Literal["commitment_ends_permanently"]
+    """No draw is made from the day a commitment condition fails."""
+    failed_condition_outstanding_draw: Literal["extended_once_at_same_rate"]
     failed_condition_repayment_lag_days: BusinessDays
+    """The extended draw is due this many business days after the failure day."""
+    failed_condition_fee: Literal["stops_accruing"]
+    failed_draw_condition_effect: Literal["request_rejected_commitment_continues"]
     repayment_time: dt.time
     request_time: dt.time
     request_points_per_day: Literal[1]
@@ -885,15 +1103,18 @@ class StandbyFacility(_Model):
     """Standby pool value after the facility haircuts must cover the drawn amount plus
     accrued interest."""
     call_threshold: UsdMillions
-    """A standby pool coverage deficit at or above this amount is called."""
-    deficit_delivery: Literal["same_day"]
-    """A called deficit is met in securities at the securities window or in cash at the cash
-    deadline on the day of the call."""
+    """A standby pool coverage deficit at or above this amount is called and due the same
+    day."""
+    deficit_rule: CoverageDeficitRule
+    cash_margin: CashCollateralTerms
+    """Cash delivered against a standby pool deficit: held as margin securing the standby
+    pool as a whole, earning the overnight rate paid with standby interest, released only as
+    excess on request or in full when all standby debt is repaid."""
     excess_request_time: dt.time
     release_lag_days: BusinessDays
-    """Released standby collateral is free this many business days after the request."""
+    """Released standby securities are free this many business days after the request."""
 
-    @field_validator("conditions")
+    @field_validator("conditions", "commitment_conditions", "draw_conditions")
     @classmethod
     def _unique_conditions(
         cls, value: tuple[StandbyCondition, ...]
@@ -901,6 +1122,34 @@ class StandbyFacility(_Model):
         if len(value) != len(set(value)):
             raise ValueError("standby conditions must be unique")
         return value
+
+    @model_validator(mode="after")
+    def _condition_partition(self) -> Self:
+        commitment, draw = set(self.commitment_conditions), set(self.draw_conditions)
+        if commitment & draw or commitment | draw != set(self.conditions):
+            raise ValueError(
+                "commitment_conditions and draw_conditions must partition the conditions"
+            )
+        if StandbyCondition.ELIGIBLE_COLLATERAL_DELIVERED not in draw:
+            raise ValueError("the collateral condition applies to each draw")
+        return self
+
+    @model_validator(mode="after")
+    def _collateral_rules(self) -> Self:
+        _require_cash_collateral(
+            self.cash_margin,
+            "standby",
+            CashCollateralScope.POOL_AS_A_WHOLE,
+            InterestPaidWith.STANDBY_INTEREST,
+            released_in_full=True,
+        )
+        if self.deficit_rule.election_time != self.request_time:
+            raise ValueError("the deficit election is made at the decision step")
+        if self.deficit_rule.securities_deadline != self.repayment_time:
+            raise ValueError("standby deficit securities are delivered in the securities window")
+        if self.cash_margin.release_request_time != self.excess_request_time:
+            raise ValueError("cash margin release is requested at the decision step")
+        return self
 
 
 class SaleCost(_Model):
@@ -942,7 +1191,15 @@ class SaleTerms(_Model):
     settlement_lag_days: PositiveBusinessDays
     cash_arrival_time: dt.time
     costs: SaleCostSchedule
+    coupon_treatment: Literal["proceeds_exclude_coupons_paid_on_or_before_settlement"]
+    """Sale proceeds exclude every coupon with a payment date on or before the settlement
+    date; that coupon is paid to the fund on its payment date."""
+    derecognition: Literal["at_execution"]
+    """The quantity sold is derecognised at execution."""
+    undelivered_quantity: Literal["zero_value_unavailable_until_delivery"]
+    """Until delivery the quantity sold stays in inventory at zero value and unavailable."""
     booking: Literal["gross_receivable_and_cost_payable"]
+    """A receivable at gross proceeds and a cost payable, settling together."""
     receivable_is_free_cash: Literal[False]
 
 
@@ -951,6 +1208,9 @@ class FailureTerms(_Model):
 
     partial_payment: Literal[False]
     """An obligation is paid in full or is the liquidity failure."""
+    partial_settlement_exception: Literal["unwind_proceeds_applied_to_lender_due"]
+    """The one permitted partial settlement: unwind proceeds applied to an amount due to the
+    lender, which remains due for its uncovered part."""
     failure_priority: Literal["settlement_order"]
     """Obligations at a deadline are judged in settlement order; the first unpaid is the
     failure and later ones are recorded as unpaid."""
@@ -1171,7 +1431,12 @@ class RegimeSet(_Model):
 # Loading
 
 
-def _read_json(path: Path) -> object:
+def read_json_file(path: Path) -> object:
+    """Parse a UTF-8 JSON file.
+
+    Raises:
+        ConfigError: If the file cannot be read or is not valid JSON.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -1194,7 +1459,7 @@ def regime_set_json(regimes: RegimeSet) -> str:
 
 def load_fund_config(path: Path) -> FundConfig:
     """Read and validate a fund configuration file."""
-    data = _read_json(path)
+    data = read_json_file(path)
     try:
         return FundConfig.model_validate(data)
     except ValueError as exc:
@@ -1203,7 +1468,7 @@ def load_fund_config(path: Path) -> FundConfig:
 
 def load_regime_set(path: Path) -> RegimeSet:
     """Read and validate a funding-regime file."""
-    data = _read_json(path)
+    data = read_json_file(path)
     try:
         return RegimeSet.model_validate(data)
     except ValueError as exc:

@@ -2,6 +2,8 @@
 
 Exit codes of validate: 0 feasible, 1 infeasible, 2 invalid input. Exit codes of the grid
 commands: 0 every point constructible, 1 at least one point not constructible, 2 invalid
+input. Exit codes of lattice: 0 every cross-check passes, 1 at least one fails, 2 invalid
+input. Exit codes of control: 0 written and feasible, 1 written but infeasible, 2 invalid
 input.
 """
 
@@ -13,6 +15,7 @@ from typing import Annotated
 
 import typer
 
+from marginbound.config.control import right_way_control
 from marginbound.config.grid import (
     GridError,
     GridPoint,
@@ -21,8 +24,19 @@ from marginbound.config.grid import (
     grid_rows,
     write_grid,
 )
+from marginbound.config.lattice import (
+    ConsistencyCheck,
+    all_passed,
+    funding_consistency,
+    load_funding_lattice,
+)
 from marginbound.config.opening import OpeningReport, Status, opening_report
-from marginbound.config.schema import ConfigError, load_fund_config
+from marginbound.config.schema import (
+    ConfigError,
+    fund_config_json,
+    load_fund_config,
+    load_regime_set,
+)
 from marginbound.config.timegrid import CalendarError
 
 EXIT_FEASIBLE = 0
@@ -31,6 +45,9 @@ EXIT_INVALID = 2
 
 DEFAULT_REFERENCE = Path("config/reference.json")
 DEFAULT_GRID_DIR = Path("config/grid")
+DEFAULT_LATTICE = Path("config/lattice.json")
+DEFAULT_REGIMES = Path("config/regimes.json")
+DEFAULT_CONTROL = Path("config/control.json")
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 grid_app = typer.Typer(no_args_is_help=True, add_completion=False, help="Configuration grid.")
@@ -189,3 +206,76 @@ def grid_report(
     else:
         typer.echo(format_grid(rows), nl=False)
     raise _grid_exit(points)
+
+
+def format_checks(checks: tuple[ConsistencyCheck, ...]) -> str:
+    """Plain-text table of consistency checks."""
+    header = f"{'check':<52} {'lattice':>12} {'other':>12}  status"
+    lines = [header, "-" * len(header)]
+    lines += [
+        f"{check.name:<52} {check.expected:>12} {check.actual:>12}  "
+        + ("pass" if check.passed else "FAIL")
+        for check in checks
+    ]
+    return "\n".join(lines) + "\n"
+
+
+@app.command()
+def lattice(
+    lattice_path: Annotated[
+        Path, typer.Option("--lattice", help="Funding-lattice JSON file.")
+    ] = DEFAULT_LATTICE,
+    regimes: Annotated[Path, typer.Option(help="Funding-regime JSON file.")] = DEFAULT_REGIMES,
+    reference: Annotated[
+        Path, typer.Option(help="Fund configuration JSON file.")
+    ] = DEFAULT_REFERENCE,
+    json_output: Annotated[
+        bool, typer.Option("--json", help="Print the checks as JSON instead of a table.")
+    ] = False,
+) -> None:
+    """Validate the lattice and regime files and cross-check them with a configuration."""
+    try:
+        funding = load_funding_lattice(lattice_path)
+        regime_set = load_regime_set(regimes)
+        config = load_fund_config(reference)
+    except ConfigError as exc:
+        typer.echo(f"invalid input: {exc}", err=True)
+        raise typer.Exit(EXIT_INVALID) from exc
+    checks = funding_consistency(funding, regime_set, config)
+    if json_output:
+        typer.echo(json.dumps([check.model_dump(mode="json") for check in checks], indent=2))
+    else:
+        typer.echo(
+            f"lattice {lattice_path}: {funding.levels.point_count} points, "
+            f"{len(funding.named_points)} named points, onset day {funding.onset_day}"
+        )
+        typer.echo(f"regimes {regimes}: {len(regime_set.regimes)} regimes")
+        typer.echo(format_checks(checks), nl=False)
+        typer.echo("consistent" if all_passed(checks) else "inconsistent")
+    raise typer.Exit(EXIT_FEASIBLE if all_passed(checks) else EXIT_INFEASIBLE)
+
+
+@app.command()
+def control(
+    reference: Annotated[
+        Path, typer.Option(help="Reference fund configuration JSON file.")
+    ] = DEFAULT_REFERENCE,
+    out: Annotated[Path, typer.Option(help="Control configuration file to write.")] = (
+        DEFAULT_CONTROL
+    ),
+) -> None:
+    """Write the right-way control configuration: forwards long, swaps receive-fixed."""
+    try:
+        config = right_way_control(load_fund_config(reference))
+        report = opening_report(config)
+    except (ConfigError, CalendarError) as exc:
+        typer.echo(f"invalid input: {exc}", err=True)
+        raise typer.Exit(EXIT_INVALID) from exc
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(fund_config_json(config), encoding="utf-8")
+    typer.echo(f"{config.name}  written {out}  {'feasible' if report.feasible else 'infeasible'}")
+    raise typer.Exit(EXIT_FEASIBLE if report.feasible else EXIT_INFEASIBLE)
+
+
+if __name__ == "__main__":
+    app()
