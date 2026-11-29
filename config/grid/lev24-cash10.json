@@ -235,6 +235,9 @@
           "interest_spread": 0.0,
           "interest_day_count": "ACT/360",
           "interest_paid_with": "collateral_interest",
+          "interest_settlement": "with_collateral_interest",
+          "unnetted_interest_payment_lag_days": null,
+          "unnetted_interest_payment_time": null,
           "release_excess_on_request": true,
           "release_request_time": "10:30:00",
           "release_in_full_on_full_repayment": false,
@@ -398,6 +401,9 @@
           "interest_spread": 0.0,
           "interest_day_count": "ACT/360",
           "interest_paid_with": "collateral_interest",
+          "interest_settlement": "with_collateral_interest",
+          "unnetted_interest_payment_lag_days": null,
+          "unnetted_interest_payment_time": null,
           "release_excess_on_request": true,
           "release_request_time": "10:30:00",
           "release_in_full_on_full_repayment": false,
@@ -579,6 +585,7 @@
     "term_prepayment_allowed": false,
     "coverage_test_time": "10:00:00",
     "coverage_marks": "prior_close",
+    "coverage_pro_forma_payments": "principal_and_interest_due_in_securities_window",
     "coverage_pro_forma_unwinds": true,
     "coverage_requirement": "principal_plus_accrued_interest",
     "call_threshold": 0.1,
@@ -601,6 +608,9 @@
       "interest_spread": 0.0,
       "interest_day_count": "ACT/360",
       "interest_paid_with": "overnight_repo_interest",
+      "interest_settlement": "netted_when_covered_else_next_securities_window",
+      "unnetted_interest_payment_lag_days": 1,
+      "unnetted_interest_payment_time": "11:00:00",
       "release_excess_on_request": true,
       "release_request_time": "10:30:00",
       "release_in_full_on_full_repayment": true,
@@ -611,6 +621,7 @@
     "release_on_repayment": true,
     "release_lag_days": 1,
     "maturity_deadline": "15:15:00",
+    "maturity_settlement": "cash_against_lender_repayment_record",
     "rolled_amount_settles": "interest_only",
     "dvp_unwind_allowed": true,
     "unwind_settlement_lag_days": 1,
@@ -627,9 +638,12 @@
       "incremental",
       "standby"
     ],
+    "unwind_lender_due_amounts": "principal_and_interest_due_in_securities_window",
+    "unwind_deficit_cash_part": "stays_due_at_cash_deadline",
     "unwind_uncovered_due": "remains_due_for_uncovered_part",
     "unwind_acceptance_test": "coverage_after_removal_and_net_proceeds",
     "unwind_acceptance_marks": "prior_close",
+    "unwind_acceptance_coupons": "ex_coupon_on_or_before_settlement",
     "unwind_acceptance_haircut": "settlement_day_haircut",
     "unwind_term_maturity_lead_days": 1,
     "unwind_later_shortfall": "next_coverage_test",
@@ -715,6 +729,7 @@
     "drawn_day_count": "ACT/360",
     "coverage_test_time": "10:00:00",
     "coverage_marks": "prior_close",
+    "coverage_pro_forma_payments": "principal_and_interest_due_in_securities_window",
     "coverage_requirement": "drawn_plus_accrued_interest",
     "call_threshold": 0.1,
     "deficit_rule": {
@@ -734,6 +749,9 @@
       "interest_spread": 0.0,
       "interest_day_count": "ACT/360",
       "interest_paid_with": "standby_interest",
+      "interest_settlement": "netted_when_covered_else_next_securities_window",
+      "unnetted_interest_payment_lag_days": 1,
+      "unnetted_interest_payment_time": "11:00:00",
       "release_excess_on_request": true,
       "release_request_time": "10:30:00",
       "release_in_full_on_full_repayment": true,
@@ -768,11 +786,47 @@
         "equity_daily_limit_fraction": 0.5
       }
     },
+    "cost_and_limit_day": "execution_day",
     "coupon_treatment": "proceeds_exclude_coupons_paid_on_or_before_settlement",
+    "excluded_coupon_booking": "coupon_receivable_from_execution_to_payment",
     "derecognition": "at_execution",
     "undelivered_quantity": "zero_value_unavailable_until_delivery",
     "booking": "gross_receivable_and_cost_payable",
     "receivable_is_free_cash": false
+  },
+  "cash_deadline": {
+    "time": "18:45:00",
+    "payment_order": [
+      "coverage_deficit_cash",
+      "variation_margin",
+      "close_out_owed_by_fund",
+      "collateral_interest",
+      "commitment_fee"
+    ],
+    "coverage_deficit_order": [
+      {
+        "source": "repo_pool",
+        "dealer_id": null
+      },
+      {
+        "source": "standby_pool",
+        "dealer_id": null
+      },
+      {
+        "source": "independent_amount",
+        "dealer_id": "dealer_a"
+      },
+      {
+        "source": "independent_amount",
+        "dealer_id": "dealer_b"
+      }
+    ],
+    "receipts_after_payments": true,
+    "receipt_order": [
+      "variation_margin",
+      "collateral_interest",
+      "close_out_owed_to_fund"
+    ]
   },
   "failure": {
     "partial_payment": false,

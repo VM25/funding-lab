@@ -54,6 +54,8 @@ def test_lattice_levels_and_profile(lattice: FundingLattice) -> None:
     assert profile.uncommitted_availability_lag_days == 0
     assert profile.repo_haircut_lag_days == 1
     assert profile.term_renewal_scope == "renewal_notice_on_or_after_onset"
+    assert profile.liquidation_lag_days == 0
+    assert profile.liquidation_level_day == "execution_day"
     assert profile.ia_multiplier_notice_offset_days == 0
     assert profile.ia_multiplier_effective_lag_days == 1
     assert profile.standby_limit_from == "as_of"
@@ -96,7 +98,7 @@ def test_regimes_and_reference_agree_with_the_lattice(
 ) -> None:
     checks = funding_consistency(lattice, regimes, reference_config())
     assert all_passed(checks), [check for check in checks if not check.passed]
-    assert len(checks) == 1 + 9 * 3 + 1
+    assert len(checks) == 1 + 12 * 3 + 1 + 2 + 1
 
 
 def _data(lattice: FundingLattice) -> dict[str, Any]:
@@ -114,6 +116,9 @@ def _data(lattice: FundingLattice) -> dict[str, Any]:
         (("named_points", 0, "repo_haircut"), 0.06),
         (("named_points", 1, "name"), "normal"),
         (("time_profile", "repo_haircut_lag_days"), 0),
+        (("time_profile", "liquidation_lag_days"), 1),
+        (("time_profile", "liquidation_level_day"), "settlement_day"),
+        (("time_profile", "term_renewal_scope"), "maturity_on_or_after_onset"),
         (("schema_version",), 2),
     ],
 )
@@ -158,6 +163,52 @@ def test_normal_haircut_must_equal_the_configuration(
     assert [check.name for check in checks if not check.passed] == [
         "normal.repo_haircut_equals_configuration"
     ]
+
+
+def test_regimes_change_liquidation_on_the_onset_day(regimes: RegimeSet) -> None:
+    for regime in regimes.regimes:
+        assert regime.liquidation_lag_days == 0
+        assert regime.liquidation_level_day == "execution_day"
+        assert regime.term_renewal_scope == "renewal_notice_on_or_after_onset"
+    data = regimes.model_dump(mode="json")
+    data["regimes"][1]["liquidation_lag_days"] = 1
+    with pytest.raises(ValidationError):
+        RegimeSet.model_validate(data)
+
+
+def test_multiplier_lag_must_equal_each_notice_period(
+    lattice: FundingLattice, regimes: RegimeSet
+) -> None:
+    data = reference_config().model_dump(mode="json")
+    data["agreements"][1]["independent_amount"]["multiplier_notice_days"] = 2
+    config = type(reference_config()).model_validate(data)
+    checks = funding_consistency(lattice, regimes, config)
+    failed = [check for check in checks if not check.passed]
+    assert [check.name for check in failed] == [
+        "agreement.dealer_b.ia_multiplier_effective_lag_days"
+    ]
+    assert (failed[0].expected, failed[0].actual) == ("1", "2")
+
+
+@pytest.mark.parametrize(
+    ("limit", "sensitivities"),
+    [(5.0, []), (4.0, [0.0]), (5.0, [0.0, 2.5]), (0.0, [5.0])],
+)
+def test_standby_limit_levels_must_equal_the_configuration(
+    lattice: FundingLattice, regimes: RegimeSet, limit: float, sensitivities: list[float]
+) -> None:
+    data = reference_config().model_dump(mode="json")
+    data["standby"]["limit"] = limit
+    data["standby"]["limit_sensitivities"] = sensitivities
+    config = type(reference_config()).model_validate(data)
+    passed = {check.name: check.passed for check in funding_consistency(lattice, regimes, config)}
+    assert passed["standby_limit_levels_equal_configuration"] is (
+        sorted({limit, *sensitivities}) == [0.0, 5.0]
+    )
+    assert [name for name, ok in passed.items() if not ok] in (
+        [],
+        ["standby_limit_levels_equal_configuration"],
+    )
 
 
 def test_load_errors_are_config_errors(tmp_path: Path) -> None:

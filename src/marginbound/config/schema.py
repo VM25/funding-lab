@@ -17,6 +17,7 @@ import calendar
 import datetime as dt
 import itertools
 import json
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -212,6 +213,63 @@ class InterestPaidWith(StrEnum):
     STANDBY_INTEREST = "standby_interest"
     COLLATERAL_INTEREST = "collateral_interest"
     """Variation-margin collateral interest under the derivatives agreement."""
+
+
+class CollateralInterestSettlement(StrEnum):
+    """Settlement of the interest earned on cash collateral held by a secured party."""
+
+    NETTED_WHEN_COVERED_ELSE_NEXT_WINDOW = "netted_when_covered_else_next_securities_window"
+    """Netted against the interest named by interest_paid_with that the fund owes the same
+    day when that interest is at least as large; otherwise paid to the fund at the start of
+    the securities window unnetted_interest_payment_lag_days business days later."""
+    WITH_COLLATERAL_INTEREST = "with_collateral_interest"
+    """Paid on the collateral-interest payment date of the derivatives agreement."""
+
+
+class CashDeadlinePayment(StrEnum):
+    """Payments by the fund at the cash deadline."""
+
+    COVERAGE_DEFICIT_CASH = "coverage_deficit_cash"
+    """Cash parts of called coverage deficits."""
+    VARIATION_MARGIN = "variation_margin"
+    CLOSE_OUT_OWED_BY_FUND = "close_out_owed_by_fund"
+    COLLATERAL_INTEREST = "collateral_interest"
+    COMMITMENT_FEE = "commitment_fee"
+
+
+CASH_DEADLINE_PAYMENT_ORDER = (
+    CashDeadlinePayment.COVERAGE_DEFICIT_CASH,
+    CashDeadlinePayment.VARIATION_MARGIN,
+    CashDeadlinePayment.CLOSE_OUT_OWED_BY_FUND,
+    CashDeadlinePayment.COLLATERAL_INTEREST,
+    CashDeadlinePayment.COMMITMENT_FEE,
+)
+"""Settlement order of the fund's payments at the cash deadline; also the failure priority."""
+
+
+class CashDeadlineReceipt(StrEnum):
+    """Cash owed to the fund that arrives at the cash deadline, after every payment."""
+
+    VARIATION_MARGIN = "variation_margin"
+    COLLATERAL_INTEREST = "collateral_interest"
+    CLOSE_OUT_OWED_TO_FUND = "close_out_owed_to_fund"
+
+
+CASH_DEADLINE_RECEIPT_ORDER = (
+    CashDeadlineReceipt.VARIATION_MARGIN,
+    CashDeadlineReceipt.COLLATERAL_INTEREST,
+    CashDeadlineReceipt.CLOSE_OUT_OWED_TO_FUND,
+)
+"""Order in which cash owed to the fund arrives at the cash deadline."""
+
+
+class CoverageDeficitSource(StrEnum):
+    """Collateral arrangement whose coverage test produced a deficit."""
+
+    REPO_POOL = "repo_pool"
+    STANDBY_POOL = "standby_pool"
+    INDEPENDENT_AMOUNT = "independent_amount"
+    """Independent-amount requirement of the dealer named on the entry."""
 
 
 class CashCollateralScope(StrEnum):
@@ -546,11 +604,11 @@ class CashCollateralTerms(_Model):
     """Cash delivered to a secured party as collateral.
 
     Cash counts at the valuation percentage and earns overnight SOFR plus the spread, accrued
-    on the interest day count and paid with the payment named by interest_paid_with. Excess
-    cash is released only on a request at release_request_time and, when
-    release_in_full_on_full_repayment is true, in full once every obligation the cash secures
-    is repaid. Released cash is paid release_payment_lag_days after the release at
-    release_payment_time, the start of the securities window.
+    on the interest day count and settled with the payment named by interest_paid_with under
+    interest_settlement. Excess cash is released only on a request at release_request_time
+    and, when release_in_full_on_full_repayment is true, in full once every obligation the
+    cash secures is repaid. Released cash is paid release_payment_lag_days after the release
+    at release_payment_time, the start of the securities window.
     """
 
     scope: CashCollateralScope
@@ -559,11 +617,39 @@ class CashCollateralTerms(_Model):
     interest_spread: Spread
     interest_day_count: DayCount
     interest_paid_with: InterestPaidWith
+    interest_settlement: CollateralInterestSettlement
+    unnetted_interest_payment_lag_days: PositiveBusinessDays | None
+    """Business days after the accrual day on which interest not netted is paid to the fund;
+    None when interest is paid with collateral interest."""
+    unnetted_interest_payment_time: dt.time | None
+    """Start of the securities window on that day; None when interest is paid with
+    collateral interest."""
     release_excess_on_request: Literal[True]
     release_request_time: dt.time
     release_in_full_on_full_repayment: bool
     release_payment_lag_days: PositiveBusinessDays
     release_payment_time: dt.time
+
+    @model_validator(mode="after")
+    def _unnetted_payment_terms(self) -> Self:
+        netted = (
+            self.interest_settlement
+            is CollateralInterestSettlement.NETTED_WHEN_COVERED_ELSE_NEXT_WINDOW
+        )
+        given = (self.unnetted_interest_payment_lag_days, self.unnetted_interest_payment_time)
+        if netted and None in given:
+            raise ValueError("netted cash-collateral interest needs its unnetted payment terms")
+        if not netted and given != (None, None):
+            raise ValueError(
+                "cash-collateral interest paid with collateral interest has no unnetted "
+                "payment terms"
+            )
+        if netted and self.unnetted_interest_payment_time != self.release_payment_time:
+            raise ValueError(
+                "unnetted cash-collateral interest is paid at the start of the securities "
+                "window, with released cash"
+            )
+        return self
 
 
 def _require_cash_collateral(
@@ -577,6 +663,13 @@ def _require_cash_collateral(
         raise ValueError(f"{party} cash collateral must secure {scope.value}")
     if terms.interest_paid_with is not paid_with:
         raise ValueError(f"{party} cash collateral interest must be paid with {paid_with.value}")
+    settlement = (
+        CollateralInterestSettlement.WITH_COLLATERAL_INTEREST
+        if paid_with is InterestPaidWith.COLLATERAL_INTEREST
+        else CollateralInterestSettlement.NETTED_WHEN_COVERED_ELSE_NEXT_WINDOW
+    )
+    if terms.interest_settlement is not settlement:
+        raise ValueError(f"{party} cash collateral interest settlement must be {settlement.value}")
     if terms.release_in_full_on_full_repayment is not released_in_full:
         raise ValueError(
             f"{party} cash collateral release_in_full_on_full_repayment must be "
@@ -911,8 +1004,14 @@ class RepoTerms(_Model):
     term_prepayment_allowed: Literal[False]
     coverage_test_time: dt.time
     coverage_marks: Literal["prior_close"]
+    coverage_pro_forma_payments: Literal["principal_and_interest_due_in_securities_window"]
+    """The test is pro forma for every principal and interest payment due to the lender in
+    the securities window of the test day."""
     coverage_pro_forma_unwinds: Literal[True]
+    """The test is pro forma for unwinds settling on the test day."""
     coverage_requirement: Literal["principal_plus_accrued_interest"]
+    """Pool value after the haircut plus cash margin must cover principal plus accrued
+    interest of every tranche and of incremental borrowing."""
     call_threshold: UsdMillions
     """A coverage deficit at or above this amount is called and due the same day."""
     deficit_rule: CoverageDeficitRule
@@ -920,14 +1019,19 @@ class RepoTerms(_Model):
     cash_deadline: dt.time
     cash_margin: CashCollateralTerms
     """Cash delivered against a deficit: held as margin securing the pool as a whole, earning
-    the overnight rate paid with overnight repo interest, released only as excess on request
-    or in full when all repo debt is repaid."""
+    the overnight rate, released only as excess on request or in full when all repo debt is
+    repaid. Its interest is netted against overnight repo interest due the same day when
+    that is at least as large, and otherwise paid to the fund at the start of the next
+    business day's securities window."""
     excess_request_time: dt.time
     release_on_repayment: bool
     """The fund may request release of the excess that a repayment creates."""
     release_lag_days: BusinessDays
     """Released securities are free this many business days after the request."""
     maturity_deadline: dt.time
+    """Principal and interest at maturity are due in the securities window."""
+    maturity_settlement: Literal["cash_against_lender_repayment_record"]
+    """Maturity settles in cash against the lender's record of repayment."""
     rolled_amount_settles: Literal["interest_only"]
     dvp_unwind_allowed: bool
     unwind_settlement_lag_days: PositiveBusinessDays
@@ -940,11 +1044,20 @@ class RepoTerms(_Model):
     """Net proceeds are applied in this order at settlement, atomically with delivery."""
     unwind_lender_due_scope: tuple[LenderObligation, ...] = Field(min_length=1)
     """Obligations whose amounts due on the settlement day take the lender_due_today part."""
+    unwind_lender_due_amounts: Literal["principal_and_interest_due_in_securities_window"]
+    """The lender_due_today part covers only principal and interest due to the lender in the
+    securities window of the settlement day."""
+    unwind_deficit_cash_part: Literal["stays_due_at_cash_deadline"]
+    """Proceeds are not applied to the cash part of a coverage deficit, which stays due at
+    the cash deadline."""
     unwind_uncovered_due: Literal["remains_due_for_uncovered_part"]
     """An amount due not covered by the proceeds remains due for its uncovered part; this is
     the only partial settlement permitted."""
     unwind_acceptance_test: Literal["coverage_after_removal_and_net_proceeds"]
     unwind_acceptance_marks: Literal["prior_close"]
+    unwind_acceptance_coupons: Literal["ex_coupon_on_or_before_settlement"]
+    """Proceeds in the acceptance test exclude a coupon paid on or before the settlement
+    date."""
     unwind_acceptance_haircut: Literal["settlement_day_haircut"]
     """A sale is accepted at the decision step only if pool coverage holds after removing the
     security and applying its net proceeds, on these marks at the settlement day's haircut."""
@@ -1003,6 +1116,8 @@ class RepoTerms(_Model):
             raise ValueError("the deficit election is made at the decision step")
         if self.cash_margin.release_request_time != self.excess_request_time:
             raise ValueError("cash margin release is requested at the decision step")
+        if self.maturity_deadline != self.securities_deadline:
+            raise ValueError("principal and interest at maturity are due in the securities window")
         if self.unwind_term_maturity_lead_days != self.unwind_settlement_lag_days:
             raise ValueError(
                 "an unwind against a maturing term tranche must be decided so that it settles "
@@ -1099,6 +1214,9 @@ class StandbyFacility(_Model):
     drawn_day_count: DayCount
     coverage_test_time: dt.time
     coverage_marks: Literal["prior_close"]
+    coverage_pro_forma_payments: Literal["principal_and_interest_due_in_securities_window"]
+    """As for repo, the test is pro forma for standby principal and interest due in the
+    securities window of the test day."""
     coverage_requirement: Literal["drawn_plus_accrued_interest"]
     """Standby pool value after the facility haircuts must cover the drawn amount plus
     accrued interest."""
@@ -1108,8 +1226,10 @@ class StandbyFacility(_Model):
     deficit_rule: CoverageDeficitRule
     cash_margin: CashCollateralTerms
     """Cash delivered against a standby pool deficit: held as margin securing the standby
-    pool as a whole, earning the overnight rate paid with standby interest, released only as
-    excess on request or in full when all standby debt is repaid."""
+    pool as a whole, earning the overnight rate, released only as excess on request or in
+    full when all standby debt is repaid. Its interest is netted against standby interest due
+    the same day when that is at least as large, and otherwise paid to the fund at the start
+    of the next business day's securities window."""
     excess_request_time: dt.time
     release_lag_days: BusinessDays
     """Released standby securities are free this many business days after the request."""
@@ -1191,9 +1311,15 @@ class SaleTerms(_Model):
     settlement_lag_days: PositiveBusinessDays
     cash_arrival_time: dt.time
     costs: SaleCostSchedule
+    cost_and_limit_day: Literal["execution_day"]
+    """A sale executed at the close of day t uses the cost level and equity daily sale limit
+    in force on day t: normal before the regime onset, the regime's from the onset day."""
     coupon_treatment: Literal["proceeds_exclude_coupons_paid_on_or_before_settlement"]
     """Sale proceeds exclude every coupon with a payment date on or before the settlement
     date; that coupon is paid to the fund on its payment date."""
+    excluded_coupon_booking: Literal["coupon_receivable_from_execution_to_payment"]
+    """A coupon excluded from proceeds is carried as a coupon receivable from execution until
+    its payment date."""
     derecognition: Literal["at_execution"]
     """The quantity sold is derecognised at execution."""
     undelivered_quantity: Literal["zero_value_unavailable_until_delivery"]
@@ -1225,6 +1351,94 @@ class FailureTerms(_Model):
     insolvency_nav_threshold: Annotated[float, Field(allow_inf_nan=False)]
     """Insolvency when NAV at a close is at or below this amount."""
     insolvency_stops_path: Literal[False]
+
+
+class DeficitCashPayment(_Model):
+    """Cash part of one coverage deficit at the cash deadline."""
+
+    source: CoverageDeficitSource
+    dealer_id: Identifier | None
+    """Dealer of an independent-amount deficit; None for the repo and standby pools."""
+
+    @model_validator(mode="after")
+    def _dealer_for_independent_amount(self) -> Self:
+        needs_dealer = self.source is CoverageDeficitSource.INDEPENDENT_AMOUNT
+        if needs_dealer != (self.dealer_id is not None):
+            raise ValueError("only an independent-amount deficit names a dealer")
+        return self
+
+    @property
+    def key(self) -> tuple[CoverageDeficitSource, str | None]:
+        """Identity of the deficit."""
+        return (self.source, self.dealer_id)
+
+
+class CashDeadlineTerms(_Model):
+    """Payments and receipts of the fund at the cash deadline.
+
+    Payments are made in full in payment_order until the first that cannot be paid in full
+    from free cash, which is the liquidity failure; later payments are recorded as unpaid.
+    The cash parts of coverage deficits are paid in coverage_deficit_order: the repo pool,
+    the standby pool, then the independent amount of each dealer in dealer-identifier order.
+    Variation margin follows the margin-settlement order across dealers. Cash owed to the
+    fund arrives after every payment, in receipt_order.
+    """
+
+    time: dt.time
+    payment_order: tuple[CashDeadlinePayment, ...]
+    coverage_deficit_order: tuple[DeficitCashPayment, ...] = Field(min_length=1)
+    receipts_after_payments: Literal[True]
+    receipt_order: tuple[CashDeadlineReceipt, ...]
+
+    @field_validator("payment_order")
+    @classmethod
+    def _fixed_payment_order(
+        cls, value: tuple[CashDeadlinePayment, ...]
+    ) -> tuple[CashDeadlinePayment, ...]:
+        if value != CASH_DEADLINE_PAYMENT_ORDER:
+            raise ValueError(
+                "payment_order must be "
+                + ", ".join(payment.value for payment in CASH_DEADLINE_PAYMENT_ORDER)
+            )
+        return value
+
+    @field_validator("receipt_order")
+    @classmethod
+    def _fixed_receipt_order(
+        cls, value: tuple[CashDeadlineReceipt, ...]
+    ) -> tuple[CashDeadlineReceipt, ...]:
+        if value != CASH_DEADLINE_RECEIPT_ORDER:
+            raise ValueError(
+                "receipt_order must be "
+                + ", ".join(receipt.value for receipt in CASH_DEADLINE_RECEIPT_ORDER)
+            )
+        return value
+
+    @field_validator("coverage_deficit_order")
+    @classmethod
+    def _unique_deficits(
+        cls, value: tuple[DeficitCashPayment, ...]
+    ) -> tuple[DeficitCashPayment, ...]:
+        keys = [payment.key for payment in value]
+        if len(keys) != len(set(keys)):
+            raise ValueError("coverage_deficit_order entries must be unique")
+        return value
+
+
+def coverage_deficit_order(dealer_ids: Sequence[str]) -> tuple[DeficitCashPayment, ...]:
+    """Cash-deadline order of coverage-deficit cash parts for the given dealers.
+
+    Repo pool, standby pool, then the independent amount of each dealer in
+    dealer-identifier order.
+    """
+    return (
+        DeficitCashPayment(source=CoverageDeficitSource.REPO_POOL, dealer_id=None),
+        DeficitCashPayment(source=CoverageDeficitSource.STANDBY_POOL, dealer_id=None),
+        *(
+            DeficitCashPayment(source=CoverageDeficitSource.INDEPENDENT_AMOUNT, dealer_id=dealer)
+            for dealer in sorted(dealer_ids)
+        ),
+    )
 
 
 class InventoryEntry(_Model):
@@ -1271,8 +1485,56 @@ class FundConfig(_Model):
     uncommitted: UncommittedBorrowing
     standby: StandbyFacility
     sales: SaleTerms
+    cash_deadline: CashDeadlineTerms
     failure: FailureTerms
     inventory: tuple[InventoryEntry, ...]
+
+    @model_validator(mode="after")
+    def _cash_deadline_terms(self) -> Self:
+        deadline = self.cash_deadline
+        expected = coverage_deficit_order([agreement.dealer_id for agreement in self.agreements])
+        if deadline.coverage_deficit_order != expected:
+            raise ValueError(
+                "coverage_deficit_order must be "
+                + ", ".join(
+                    payment.source.value
+                    + ("" if payment.dealer_id is None else f" {payment.dealer_id}")
+                    for payment in expected
+                )
+            )
+        times: list[tuple[str, dt.time]] = [
+            ("repo cash deadline", self.repo.cash_deadline),
+            ("standby deficit cash deadline", self.standby.deficit_rule.cash_deadline),
+            ("standby fee payment", self.standby.fee_payment_time),
+        ]
+        for agreement in self.agreements:
+            dealer = agreement.dealer_id
+            times += [
+                (
+                    f"{dealer} variation margin settlement",
+                    agreement.variation_margin.settlement_time,
+                ),
+                (
+                    f"{dealer} collateral interest payment",
+                    agreement.variation_margin.interest_payment_time,
+                ),
+                (
+                    f"{dealer} independent-amount deficit cash deadline",
+                    agreement.independent_amount.deficit_rule.cash_deadline,
+                ),
+                (f"{dealer} close-out settlement", agreement.close_out.settlement_time),
+                (
+                    f"{dealer} NAV-decline settlement",
+                    agreement.termination.nav_decline_settlement_time,
+                ),
+            ]
+        for label, time in times:
+            if time != deadline.time:
+                raise ValueError(
+                    f"{label} at {time.isoformat()} differs from the cash deadline "
+                    f"{deadline.time.isoformat()}"
+                )
+        return self
 
     @model_validator(mode="after")
     def _references_resolve(self) -> Self:
@@ -1386,20 +1648,29 @@ class FundingRegime(_Model):
 
     Before the onset day every regime behaves as normal. The overnight rollover fraction is
     overnight_rollover_onset on the onset day and overnight_rollover_after on later days.
-    Term renewal and uncommitted availability apply from the onset day. The repo haircut
-    applies from haircut_effective_lag_days after the onset day. The independent-amount
-    multiplier is notified ia_multiplier_notice_offset_days after the onset day and takes
-    effect under the agreement's notice period.
+    Uncommitted availability applies from the onset day. Term renewal governs the term
+    tranches whose renewal notice falls on or after the onset day; a tranche noticed earlier
+    is renewed as in the normal regime. The repo haircut applies from
+    haircut_effective_lag_days after the onset day. The liquidation cost and the equity
+    daily sale limit apply from liquidation_lag_days after the onset day, that is on the
+    onset day itself: a sale executed at the close of day t uses the level in force on day t.
+    The independent-amount multiplier is notified ia_multiplier_notice_offset_days after the
+    onset day and takes effect under the agreement's notice period.
     """
 
     name: Identifier
     overnight_rollover_onset: UnitRate
     overnight_rollover_after: UnitRate
     term_renewal: bool
+    term_renewal_scope: Literal["renewal_notice_on_or_after_onset"]
     uncommitted_availability: UnitRate
     repo_haircut: Haircut
     haircut_effective_lag_days: BusinessDays
     liquidation_cost: CostLevel
+    liquidation_lag_days: Literal[0]
+    """Business days from onset to the change in liquidation cost and sale limit."""
+    liquidation_level_day: Literal["execution_day"]
+    """A sale uses the cost level and sale limit in force on its execution day."""
     ia_multiplier: Multiplier
     ia_multiplier_notice_offset_days: BusinessDays
 

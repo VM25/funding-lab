@@ -13,10 +13,12 @@ normal point. With the onset day equal to the market-shock onset:
   onset day and effective ``ia_multiplier_effective_lag_days`` after the notice;
 - standby limit: applies from the as-of date.
 
-Liquidation cost and sale limits are not coordinates: they follow the repo-haircut
-coordinate through ``liquidation_by_haircut``. Named points carry the first five
-coordinates; each is evaluated at every standby-limit level. Rates and haircuts are
-decimals; the standby limit is in USD millions.
+Liquidation cost and the equity daily sale limit are not coordinates: they follow the
+repo-haircut coordinate through ``liquidation_by_haircut`` and apply from
+``liquidation_lag_days`` (zero) after onset, so they change on the onset day itself. A sale
+executed at the close of day t uses the level in force on day t. Named points carry the
+first five coordinates; each is evaluated at every standby-limit level. Rates and haircuts
+are decimals; the standby limit is in USD millions.
 """
 
 from __future__ import annotations
@@ -117,6 +119,12 @@ class LatticeTimeProfile(_Model):
     repo_haircut_lag_days: PositiveBusinessDays
     """The haircut applies from this many business days after onset, then persists."""
     term_renewal_scope: Literal["renewal_notice_on_or_after_onset"]
+    """Term renewal governs the tranches whose renewal notice falls on or after onset."""
+    liquidation_lag_days: Literal[0]
+    """Liquidation cost and the equity daily sale limit apply from this many business days
+    after onset, then persist."""
+    liquidation_level_day: Literal["execution_day"]
+    """A sale uses the cost level and sale limit in force on its execution day."""
     ia_multiplier_notice_offset_days: BusinessDays
     """The multiplier is notified this many business days after onset."""
     ia_multiplier_effective_lag_days: PositiveBusinessDays
@@ -263,6 +271,12 @@ def _regime_checks(lattice: FundingLattice, regime: FundingRegime) -> list[Consi
             (point.term_renewal is regime.term_renewal),
         ),
         (
+            "term_renewal_scope",
+            profile.term_renewal_scope,
+            regime.term_renewal_scope,
+            profile.term_renewal_scope == regime.term_renewal_scope,
+        ),
+        (
             "uncommitted_availability",
             point.uncommitted_availability,
             regime.uncommitted_availability,
@@ -287,6 +301,18 @@ def _regime_checks(lattice: FundingLattice, regime: FundingRegime) -> list[Consi
             lattice.liquidation_cost(point.repo_haircut) is regime.liquidation_cost,
         ),
         (
+            "liquidation_lag_days",
+            profile.liquidation_lag_days,
+            regime.liquidation_lag_days,
+            profile.liquidation_lag_days == regime.liquidation_lag_days,
+        ),
+        (
+            "liquidation_level_day",
+            profile.liquidation_level_day,
+            regime.liquidation_level_day,
+            profile.liquidation_level_day == regime.liquidation_level_day,
+        ),
+        (
             "ia_multiplier",
             point.ia_multiplier,
             regime.ia_multiplier,
@@ -305,6 +331,38 @@ def _regime_checks(lattice: FundingLattice, regime: FundingRegime) -> list[Consi
     ]
 
 
+def _standby_limits_match(lattice_levels: Sequence[float], config_levels: Sequence[float]) -> bool:
+    def covered(values: Sequence[float], by: Sequence[float]) -> bool:
+        return all(any(_close(value, other) for other in by) for value in values)
+
+    return covered(lattice_levels, config_levels) and covered(config_levels, lattice_levels)
+
+
+def _configuration_checks(lattice: FundingLattice, config: FundConfig) -> list[ConsistencyCheck]:
+    profile = lattice.time_profile
+    checks = [
+        _check(
+            f"agreement.{agreement.dealer_id}.ia_multiplier_effective_lag_days",
+            profile.ia_multiplier_effective_lag_days,
+            agreement.independent_amount.multiplier_notice_days,
+            profile.ia_multiplier_effective_lag_days
+            == agreement.independent_amount.multiplier_notice_days,
+        )
+        for agreement in config.agreements
+    ]
+    lattice_limits = tuple(sorted(lattice.levels.standby_limit))
+    config_limits = tuple(sorted({config.standby.limit, *config.standby.limit_sensitivities}))
+    checks.append(
+        _check(
+            "standby_limit_levels_equal_configuration",
+            lattice_limits,
+            config_limits,
+            _standby_limits_match(lattice_limits, config_limits),
+        )
+    )
+    return checks
+
+
 def funding_consistency(
     lattice: FundingLattice,
     regimes: RegimeSet,
@@ -314,8 +372,12 @@ def funding_consistency(
     """Cross-checks of the lattice against the named regimes and a fund configuration.
 
     Every named regime must equal the lattice point of the same name under the lattice
-    time profile and cost mapping, the onset days must agree, and the haircut of the normal
-    point must equal the configuration's repo haircut. Expected values are the lattice's.
+    time profile and cost mapping, including the term-renewal scope and the liquidation
+    lag, and the onset days must agree. Against the configuration: the haircut of the
+    normal point must equal the repo haircut; the multiplier's effective lag after its
+    notice must equal each agreement's multiplier notice period; and the standby-limit
+    levels must be exactly the configured limit and its declared sensitivities. Expected
+    values are the lattice's.
     """
     checks = [
         _check(
@@ -340,6 +402,7 @@ def funding_consistency(
                 _close(normal.repo_haircut, config.repo.haircut),
             )
         )
+    checks.extend(_configuration_checks(lattice, config))
     return tuple(checks)
 
 

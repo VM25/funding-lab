@@ -8,10 +8,15 @@ from config_testing import CONFIG_DIR, FUND_PRESET_PATHS, reference_config, with
 from pydantic import BaseModel, ValidationError
 
 from marginbound.config.schema import (
+    CASH_DEADLINE_PAYMENT_ORDER,
+    CASH_DEADLINE_RECEIPT_ORDER,
     CashCollateralScope,
+    CashDeadlinePayment,
     ClaimPart,
+    CollateralInterestSettlement,
     ConfigError,
     CostLevel,
+    DeficitCashPayment,
     FundConfig,
     InterestPaidWith,
     LenderObligation,
@@ -19,6 +24,7 @@ from marginbound.config.schema import (
     RegimeSet,
     StandbyCondition,
     UnwindApplication,
+    coverage_deficit_order,
     fund_config_json,
     load_fund_config,
     load_regime_set,
@@ -172,6 +178,57 @@ def test_models_are_frozen(reference: FundConfig) -> None:
             ["independent_amount", "replacement_cost"],
         ),
         (("sales", "coupon_treatment"), "proceeds_include_coupons"),
+        (("sales", "cost_and_limit_day"), "settlement_day"),
+        (("sales", "excluded_coupon_booking"), "included_in_proceeds"),
+        (("repo", "cash_margin", "interest_settlement"), "with_collateral_interest"),
+        (("repo", "cash_margin", "unnetted_interest_payment_lag_days"), None),
+        (("repo", "cash_margin", "unnetted_interest_payment_time"), "15:15:00"),
+        (("standby", "cash_margin", "interest_settlement"), "with_collateral_interest"),
+        (
+            ("agreements", 0, "independent_amount", "cash_collateral", "interest_settlement"),
+            "netted_when_covered_else_next_securities_window",
+        ),
+        (
+            (
+                "agreements",
+                1,
+                "independent_amount",
+                "cash_collateral",
+                "unnetted_interest_payment_lag_days",
+            ),
+            1,
+        ),
+        (("repo", "coverage_pro_forma_payments"), "none"),
+        (("repo", "coverage_pro_forma_unwinds"), False),
+        (("standby", "coverage_pro_forma_payments"), "none"),
+        (("repo", "maturity_settlement"), "free_of_payment"),
+        (("repo", "maturity_deadline"), "18:45:00"),
+        (("repo", "unwind_lender_due_amounts"), "all_amounts_due_today"),
+        (("repo", "unwind_deficit_cash_part"), "covered_by_proceeds"),
+        (("repo", "unwind_acceptance_coupons"), "cum_coupon"),
+        (("cash_deadline", "time"), "18:00:00"),
+        (("cash_deadline", "receipts_after_payments"), False),
+        (
+            ("cash_deadline", "payment_order"),
+            [
+                "variation_margin",
+                "coverage_deficit_cash",
+                "close_out_owed_by_fund",
+                "collateral_interest",
+                "commitment_fee",
+            ],
+        ),
+        (("cash_deadline", "payment_order"), ["coverage_deficit_cash", "variation_margin"]),
+        (
+            ("cash_deadline", "receipt_order"),
+            ["collateral_interest", "variation_margin", "close_out_owed_to_fund"],
+        ),
+        (("cash_deadline", "coverage_deficit_order", 0, "dealer_id"), "dealer_a"),
+        (("cash_deadline", "coverage_deficit_order", 2, "dealer_id"), None),
+        (("cash_deadline", "coverage_deficit_order", 3, "dealer_id"), "dealer_a"),
+        (("cash_deadline", "coverage_deficit_order", 3, "dealer_id"), "dealer_c"),
+        (("agreements", 1, "close_out", "settlement_time"), "18:00:00"),
+        (("standby", "fee_payment_time"), "18:00:00"),
         (("failure", "partial_settlement_exception"), "none"),
     ],
 )
@@ -318,6 +375,9 @@ REQUIRED_FIELD_PATHS = (
     "agreements.independent_amount.cash_collateral.interest_spread",
     "agreements.independent_amount.cash_collateral.interest_day_count",
     "agreements.independent_amount.cash_collateral.interest_paid_with",
+    "agreements.independent_amount.cash_collateral.interest_settlement",
+    "agreements.independent_amount.cash_collateral.unnetted_interest_payment_lag_days",
+    "agreements.independent_amount.cash_collateral.unnetted_interest_payment_time",
     "agreements.independent_amount.cash_collateral.release_excess_on_request",
     "agreements.independent_amount.cash_collateral.release_request_time",
     "agreements.independent_amount.cash_collateral.release_in_full_on_full_repayment",
@@ -424,6 +484,7 @@ REQUIRED_FIELD_PATHS = (
     "repo.term_prepayment_allowed",
     "repo.coverage_test_time",
     "repo.coverage_marks",
+    "repo.coverage_pro_forma_payments",
     "repo.coverage_pro_forma_unwinds",
     "repo.coverage_requirement",
     "repo.call_threshold",
@@ -443,6 +504,9 @@ REQUIRED_FIELD_PATHS = (
     "repo.cash_margin.interest_spread",
     "repo.cash_margin.interest_day_count",
     "repo.cash_margin.interest_paid_with",
+    "repo.cash_margin.interest_settlement",
+    "repo.cash_margin.unnetted_interest_payment_lag_days",
+    "repo.cash_margin.unnetted_interest_payment_time",
     "repo.cash_margin.release_excess_on_request",
     "repo.cash_margin.release_request_time",
     "repo.cash_margin.release_in_full_on_full_repayment",
@@ -452,6 +516,7 @@ REQUIRED_FIELD_PATHS = (
     "repo.release_on_repayment",
     "repo.release_lag_days",
     "repo.maturity_deadline",
+    "repo.maturity_settlement",
     "repo.rolled_amount_settles",
     "repo.dvp_unwind_allowed",
     "repo.unwind_settlement_lag_days",
@@ -460,9 +525,12 @@ REQUIRED_FIELD_PATHS = (
     "repo.unwind_proceeds",
     "repo.unwind_application_order",
     "repo.unwind_lender_due_scope",
+    "repo.unwind_lender_due_amounts",
+    "repo.unwind_deficit_cash_part",
     "repo.unwind_uncovered_due",
     "repo.unwind_acceptance_test",
     "repo.unwind_acceptance_marks",
+    "repo.unwind_acceptance_coupons",
     "repo.unwind_acceptance_haircut",
     "repo.unwind_term_maturity_lead_days",
     "repo.unwind_later_shortfall",
@@ -527,6 +595,7 @@ REQUIRED_FIELD_PATHS = (
     "standby.drawn_day_count",
     "standby.coverage_test_time",
     "standby.coverage_marks",
+    "standby.coverage_pro_forma_payments",
     "standby.coverage_requirement",
     "standby.call_threshold",
     "standby.deficit_rule.obligation",
@@ -543,6 +612,9 @@ REQUIRED_FIELD_PATHS = (
     "standby.cash_margin.interest_spread",
     "standby.cash_margin.interest_day_count",
     "standby.cash_margin.interest_paid_with",
+    "standby.cash_margin.interest_settlement",
+    "standby.cash_margin.unnetted_interest_payment_lag_days",
+    "standby.cash_margin.unnetted_interest_payment_time",
     "standby.cash_margin.release_excess_on_request",
     "standby.cash_margin.release_request_time",
     "standby.cash_margin.release_in_full_on_full_repayment",
@@ -561,11 +633,20 @@ REQUIRED_FIELD_PATHS = (
     "sales.costs.normal.treasury_rate",
     "sales.costs.stressed.equity_rate",
     "sales.costs.severe.equity_daily_limit_fraction",
+    "sales.cost_and_limit_day",
     "sales.coupon_treatment",
+    "sales.excluded_coupon_booking",
     "sales.derecognition",
     "sales.undelivered_quantity",
     "sales.booking",
     "sales.receivable_is_free_cash",
+    # cash deadline
+    "cash_deadline.time",
+    "cash_deadline.payment_order",
+    "cash_deadline.coverage_deficit_order.source",
+    "cash_deadline.coverage_deficit_order.dealer_id",
+    "cash_deadline.receipts_after_payments",
+    "cash_deadline.receipt_order",
     # failure
     "failure.partial_payment",
     "failure.partial_settlement_exception",
@@ -585,10 +666,13 @@ REQUIRED_REGIME_PATHS = (
     "regimes.overnight_rollover_onset",
     "regimes.overnight_rollover_after",
     "regimes.term_renewal",
+    "regimes.term_renewal_scope",
     "regimes.uncommitted_availability",
     "regimes.repo_haircut",
     "regimes.haircut_effective_lag_days",
     "regimes.liquidation_cost",
+    "regimes.liquidation_lag_days",
+    "regimes.liquidation_level_day",
     "regimes.ia_multiplier",
     "regimes.ia_multiplier_notice_offset_days",
 )
@@ -673,3 +757,81 @@ def test_revised_contract_terms_in_the_reference(reference: FundConfig) -> None:
         ClaimPart.POSTED_COLLATERAL,
         ClaimPart.REPLACEMENT_COST,
     )
+
+
+def _deficit_keys(config: FundConfig) -> list[tuple[str, str | None]]:
+    return [
+        (payment.source.value, payment.dealer_id)
+        for payment in config.cash_deadline.coverage_deficit_order
+    ]
+
+
+def test_cash_deadline_order_in_the_reference(reference: FundConfig) -> None:
+    deadline = reference.cash_deadline
+    assert deadline.time.isoformat() == "18:45:00"
+    assert deadline.payment_order == CASH_DEADLINE_PAYMENT_ORDER
+    assert deadline.payment_order[0] is CashDeadlinePayment.COVERAGE_DEFICIT_CASH
+    assert _deficit_keys(reference) == [
+        ("repo_pool", None),
+        ("standby_pool", None),
+        ("independent_amount", "dealer_a"),
+        ("independent_amount", "dealer_b"),
+    ]
+    assert deadline.receipts_after_payments
+    assert deadline.receipt_order == CASH_DEADLINE_RECEIPT_ORDER
+    assert coverage_deficit_order(["dealer_b", "dealer_a"]) == deadline.coverage_deficit_order
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        [1, 0, 2, 3],
+        [0, 1, 3, 2],
+        [2, 0, 1, 3],
+        [0, 1, 2],
+        [0, 1, 2, 3, 3],
+    ],
+)
+def test_coverage_deficit_order_is_validated(reference: FundConfig, order: list[int]) -> None:
+    data = reference.model_dump(mode="json")
+    entries = data["cash_deadline"]["coverage_deficit_order"]
+    data["cash_deadline"]["coverage_deficit_order"] = [entries[i] for i in order]
+    with pytest.raises(ValidationError, match="coverage_deficit_order"):
+        FundConfig.model_validate(data)
+
+
+def test_deficit_entry_names_a_dealer_only_for_independent_amount() -> None:
+    with pytest.raises(ValidationError, match="names a dealer"):
+        DeficitCashPayment.model_validate({"source": "repo_pool", "dealer_id": "dealer_a"})
+    with pytest.raises(ValidationError, match="names a dealer"):
+        DeficitCashPayment.model_validate({"source": "independent_amount", "dealer_id": None})
+
+
+def test_cash_margin_interest_settlement_in_the_reference(reference: FundConfig) -> None:
+    for terms in (reference.repo.cash_margin, reference.standby.cash_margin):
+        assert (
+            terms.interest_settlement
+            is CollateralInterestSettlement.NETTED_WHEN_COVERED_ELSE_NEXT_WINDOW
+        )
+        assert terms.unnetted_interest_payment_lag_days == 1
+        assert terms.unnetted_interest_payment_time == terms.release_payment_time
+        assert terms.unnetted_interest_payment_time.isoformat() == "11:00:00"
+    for agreement in reference.agreements:
+        terms = agreement.independent_amount.cash_collateral
+        assert terms.interest_settlement is CollateralInterestSettlement.WITH_COLLATERAL_INTEREST
+        assert terms.unnetted_interest_payment_lag_days is None
+        assert terms.unnetted_interest_payment_time is None
+
+
+def test_unwind_and_coverage_terms_in_the_reference(reference: FundConfig) -> None:
+    repo, sales = reference.repo, reference.sales
+    assert repo.coverage_pro_forma_payments == "principal_and_interest_due_in_securities_window"
+    assert repo.coverage_pro_forma_unwinds
+    assert reference.standby.coverage_pro_forma_payments == repo.coverage_pro_forma_payments
+    assert repo.maturity_settlement == "cash_against_lender_repayment_record"
+    assert repo.maturity_deadline == repo.securities_deadline
+    assert repo.unwind_lender_due_amounts == "principal_and_interest_due_in_securities_window"
+    assert repo.unwind_deficit_cash_part == "stays_due_at_cash_deadline"
+    assert repo.unwind_acceptance_coupons == "ex_coupon_on_or_before_settlement"
+    assert sales.cost_and_limit_day == "execution_day"
+    assert sales.excluded_coupon_booking == "coupon_receivable_from_execution_to_payment"

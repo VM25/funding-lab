@@ -37,6 +37,8 @@
     "uncommitted_availability_lag_days": 0,
     "repo_haircut_lag_days": 1,
     "term_renewal_scope": "renewal_notice_on_or_after_onset",
+    "liquidation_lag_days": 0,
+    "liquidation_level_day": "execution_day",
     "ia_multiplier_notice_offset_days": 0,
     "ia_multiplier_effective_lag_days": 1,
     "standby_limit_from": "as_of"
