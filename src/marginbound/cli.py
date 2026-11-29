@@ -3,8 +3,16 @@
 import typer
 
 from marginbound import __version__
+from marginbound.calibration.cli import app as calibrate_app
+from marginbound.config.cli import app as config_app
+from marginbound.data.cli import app as data_app
+from marginbound.sizing.cli import app as sizing_app
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+app.add_typer(data_app, name="data")
+app.add_typer(calibrate_app, name="calibrate")
+app.add_typer(config_app, name="config")
+app.add_typer(sizing_app, name="sizing")
 
 
 @app.callback()

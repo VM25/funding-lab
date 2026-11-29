@@ -1,0 +1,201 @@
+"""Run summaries: failure incidence with intervals and distributional statistics.
+
+Intervals on the failure share:
+
+- two-sided 95% Wilson score interval, for display;
+- one-sided 95% Clopper-Pearson upper bound, for claims.
+
+With zero failures only the statement "no failure observed" and the one-sided upper bound
+are reported: a zero count is never a zero share and never a statement that failure is
+impossible.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections import Counter
+from dataclasses import dataclass
+from enum import Enum
+from typing import Final
+
+import numpy as np
+from scipy import special, stats
+
+from marginbound.sizing.model import SIMPLIFICATIONS, Deadline, PathOutcomes
+from marginbound.sizing.sensitivities import FloatArray
+
+CONFIDENCE: Final = 0.95
+QUANTILE_LEVELS: Final = (0.001, 0.01, 0.05, 0.5, 0.95, 0.99)
+NO_FAILURE_OBSERVED: Final = "no failure observed"
+WILSON_LABEL: Final = "two-sided 95% Wilson score interval"
+CLOPPER_PEARSON_LABEL: Final = "one-sided 95% Clopper-Pearson upper bound"
+
+
+class SummaryError(ValueError):
+    """Raised when a summary cannot be formed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Interval:
+    """Labelled interval of a proportion."""
+
+    label: str
+    lower: float
+    upper: float
+
+
+def wilson_interval(failures: int, paths: int, confidence: float = CONFIDENCE) -> Interval:
+    """Two-sided Wilson score interval of a binomial proportion.
+
+    ``centre = (k + z^2/2) / (n + z^2)``, ``half = z sqrt(k (n - k) / n + z^2 / 4) / (n + z^2)``
+    with ``z`` the two-sided normal quantile.
+
+    Raises:
+        SummaryError: If the counts are inconsistent.
+    """
+    _check_counts(failures, paths)
+    z = float(special.ndtri(0.5 + confidence / 2.0))
+    z2 = z * z
+    centre = (failures + z2 / 2.0) / (paths + z2)
+    half = z * math.sqrt(failures * (paths - failures) / paths + z2 / 4.0) / (paths + z2)
+    return Interval(WILSON_LABEL, max(centre - half, 0.0), min(centre + half, 1.0))
+
+
+def clopper_pearson_upper(failures: int, paths: int, confidence: float = CONFIDENCE) -> float:
+    """One-sided Clopper-Pearson upper bound: the ``confidence`` quantile of
+    Beta(k + 1, n - k); one when every path fails.
+
+    Raises:
+        SummaryError: If the counts are inconsistent.
+    """
+    _check_counts(failures, paths)
+    if failures == paths:
+        return 1.0
+    return float(stats.beta.ppf(confidence, failures + 1, paths - failures))
+
+
+def _check_counts(failures: int, paths: int) -> None:
+    if paths < 1 or not 0 <= failures <= paths:
+        raise SummaryError(f"invalid counts: {failures} failures in {paths} paths")
+
+
+@dataclass(frozen=True, slots=True)
+class Incidence:
+    """Failure incidence of a run.
+
+    ``share`` and ``wilson`` are ``None`` when no failure is observed; the statement then
+    reads "no failure observed" and only the one-sided upper bound is given.
+    """
+
+    paths: int
+    failures: int
+    share: float | None
+    wilson: Interval | None
+    upper_bound: Interval
+    statement: str
+
+
+def incidence(failures: int, paths: int) -> Incidence:
+    """Failure count, share and intervals."""
+    upper = Interval(CLOPPER_PEARSON_LABEL, 0.0, clopper_pearson_upper(failures, paths))
+    if failures == 0:
+        return Incidence(paths, 0, None, None, upper, f"{NO_FAILURE_OBSERVED} in {paths} paths")
+    share = failures / paths
+    return Incidence(
+        paths,
+        failures,
+        share,
+        wilson_interval(failures, paths),
+        upper,
+        f"{failures} failures in {paths} paths",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    """Summary of a run.
+
+    Attributes:
+        incidence: Failure count, share and intervals.
+        by_obligation: Failures by obligation class, counterparty and detail.
+        by_day: Failures by day.
+        by_deadline: Failures by deadline.
+        min_headroom_quantiles: Quantiles of the least daily free cash after a deadline's
+            payments (minus the unmet amount on a failing path).
+        peak_obligation_quantiles: Quantiles of the largest daily total of cash
+            obligations.
+        positive_nav_share_of_failures: Share of failing paths whose first-order NAV at the
+            close of the failure day is positive; ``None`` without failures.
+        mean_unmet: Mean unmet amount over failing paths; ``None`` without failures.
+        simplifications: Stated simplifications of the model.
+    """
+
+    incidence: Incidence
+    by_obligation: dict[str, int]
+    by_day: dict[int, int]
+    by_deadline: dict[str, int]
+    min_headroom_quantiles: dict[str, float]
+    peak_obligation_quantiles: dict[str, float]
+    positive_nav_share_of_failures: float | None
+    mean_unmet: float | None
+    simplifications: tuple[str, ...] = SIMPLIFICATIONS
+
+
+def _quantiles(values: FloatArray) -> dict[str, float]:
+    levels = np.asarray(QUANTILE_LEVELS)
+    points = np.quantile(values, levels, method="inverted_cdf")
+    return {
+        f"q{level:g}": float(point) for level, point in zip(QUANTILE_LEVELS, points, strict=True)
+    }
+
+
+def summarise(outcomes: PathOutcomes) -> RunSummary:
+    """Summary of the outcomes of a run.
+
+    Raises:
+        SummaryError: If the run has no paths.
+    """
+    n = int(outcomes.failed.shape[0])
+    if n == 0:
+        raise SummaryError("a run needs at least one path")
+    failed = outcomes.failed
+    count = int(np.sum(failed))
+    by_obligation: Counter[str] = Counter()
+    for code in outcomes.obligation[failed]:
+        key = outcomes.obligations[int(code)]
+        name = f"{key.obligation.value}:{key.counterparty}"
+        by_obligation[name + (f":{key.detail}" if key.detail else "")] += 1
+    by_day = Counter(int(day) for day in outcomes.failure_day[failed])
+    by_deadline = Counter(Deadline(int(code)).label for code in outcomes.deadline[failed])
+    return RunSummary(
+        incidence=incidence(count, n),
+        by_obligation=dict(sorted(by_obligation.items())),
+        by_day=dict(sorted(by_day.items())),
+        by_deadline=dict(sorted(by_deadline.items())),
+        min_headroom_quantiles=_quantiles(outcomes.min_headroom),
+        peak_obligation_quantiles=_quantiles(outcomes.peak_obligation),
+        positive_nav_share_of_failures=(
+            float(np.mean(outcomes.nav_at_failure[failed] > 0.0)) if count else None
+        ),
+        mean_unmet=float(np.mean(outcomes.unmet[failed])) if count else None,
+    )
+
+
+def as_record(value: object) -> object:
+    """JSON-compatible form of dataclasses, enumerations, tuples and numpy scalars."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: as_record(getattr(value, item.name)) for item in dataclasses.fields(value)
+        }
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        return {str(key): as_record(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [as_record(item) for item in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
