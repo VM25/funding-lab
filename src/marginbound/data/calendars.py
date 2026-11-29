@@ -243,8 +243,13 @@ BOND_OPEN_EXCEPTIONS: Final = (
         "Good Friday; SIFMA recommended an early close (employment report released); "
         "Treasury yield series observed",
     ),
+    DatedNote(
+        date(2026, 4, 3),
+        "Good Friday; SIFMA 2026 holiday schedule recommends an early close at "
+        "12:00 p.m. Eastern Time",
+    ),
 )
-"""Good Fridays on which the bond market was open with an early close."""
+"""Good Fridays on which the bond market is open with an early close."""
 
 EQUITY_SPECIAL_CLOSURES: Final = (
     DatedNote(date(2018, 12, 5), f"{_MOURNING_2018}; NYSE and Nasdaq closed"),

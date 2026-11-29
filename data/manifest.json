@@ -136,7 +136,6 @@
         "2026-01-01",
         "2026-01-19",
         "2026-02-16",
-        "2026-04-03",
         "2026-05-25",
         "2026-06-19",
         "2026-07-03",
@@ -146,8 +145,8 @@
         "2026-11-26",
         "2026-12-25"
       ],
-      "closures": 101,
-      "closures_sha256": "4aeea5c24201a08e8c8d6155fcfdd3765a04842f3fbccfadbda43632d8733774",
+      "closures": 100,
+      "closures_sha256": "b2877320df92de4b99747c05d7ec6f410789408314a249cf61221f2c5f2ca0c0",
       "coverage_end": "2026-12-31",
       "coverage_start": "2018-01-01",
       "description": "US Treasury cash market full-day closures, following SIFMA holiday recommendations",
@@ -160,6 +159,10 @@
         {
           "day": "2023-04-07",
           "note": "Good Friday; SIFMA recommended an early close (employment report released); Treasury yield series observed"
+        },
+        {
+          "day": "2026-04-03",
+          "note": "Good Friday; SIFMA 2026 holiday schedule recommends an early close at 12:00 p.m. Eastern Time"
         }
       ],
       "rules": [
@@ -466,7 +469,7 @@
       "rows": 26338,
       "sha256": "96c23b88e651cbfff3740a53f8225e59ee39893371e96385a1d8125ec2cd9c89",
       "status": "validated",
-      "terms_basis": "The file is freely available under a copyright line with no terms that restrict analysis or the publication of results, so the raw values are not redistributed and statistics derived from them are published with citation.",
+      "terms_basis": "The file is freely available with a copyright line and no terms of use; nothing affirmatively allows redistribution, so the raw values stay local, and nothing restricts analysis or publication of results, so derived parameters are published with citation.",
       "url": "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Research_Data_Factors_daily_CSV.zip"
     },
     "nyfed_sofr": {

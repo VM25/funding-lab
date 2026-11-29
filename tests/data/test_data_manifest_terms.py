@@ -39,6 +39,15 @@ def test_source_definitions_follow_the_data_use_rule() -> None:
         assert source.committed is source.raw_redistributable
 
 
+def test_french_terms_basis_states_the_position() -> None:
+    basis = get_source(SourceId.FRENCH_DAILY_FACTORS).terms_basis
+    assert "copyright line and no terms of use" in basis
+    assert "nothing affirmatively allows redistribution" in basis
+    assert "raw values stay local" in basis
+    assert "nothing restricts analysis or publication of results" in basis
+    assert "published with citation" in basis
+
+
 def test_retrieval_record_carries_terms(tmp_path: Path) -> None:
     source = get_source(SourceId.FRENCH_DAILY_FACTORS)
     path = tmp_path / "raw" / source.id / source.raw_filename
@@ -127,7 +136,11 @@ def test_classification_round_trip(tmp_path: Path) -> None:
     assert bond["closures"] == len(bond["closure_dates"]) == len(US_BOND_CALENDAR.holidays)
     assert bond["closures_sha256"] == US_BOND_CALENDAR.closures_sha256()
     assert {n["day"] for n in bond["special_closures"]} == {"2018-12-05"}
-    assert {n["day"] for n in bond["open_exceptions"]} == {"2021-04-02", "2023-04-07"}
+    assert {n["day"] for n in bond["open_exceptions"]} == {
+        "2021-04-02",
+        "2023-04-07",
+        "2026-04-03",
+    }
     equity = payload["calendars"]["us_equity_market"]
     assert {n["day"] for n in equity["special_closures"]} == {"2018-12-05", "2025-01-09"}
     assert payload["absences"]["series"]["treasury_zero"]["missing_dates"] == ["2024-01-08"]

@@ -70,8 +70,19 @@ KNOWN_DATES = [
     (date(2025, 1, 20), True, True),  # Martin Luther King Jr. Day
     (date(2025, 11, 27), True, True),  # Thanksgiving Day
     (date(2025, 11, 28), False, False),  # day after Thanksgiving, early close only
+    (date(2026, 4, 3), False, True),  # Good Friday, bond market early close
     (date(2026, 7, 3), True, True),  # Independence Day on Saturday, observed Friday
 ]
+
+
+def test_good_friday_2026_is_a_bond_market_open_exception() -> None:
+    day = date(2026, 4, 3)
+    assert good_friday(2026) == day
+    notes = {n.day: n.note for n in BOND_OPEN_EXCEPTIONS}
+    assert "SIFMA" in notes[day]
+    assert "early close" in notes[day]
+    assert US_BOND_CALENDAR.is_open(day)
+    assert US_EQUITY_CALENDAR.holidays[day] == "Good Friday"
 
 
 @pytest.mark.parametrize(("day", "bond", "equity"), KNOWN_DATES)

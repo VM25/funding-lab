@@ -196,9 +196,10 @@ SOURCES: Final[tuple[Source, ...]] = (
         raw_redistributable=False,
         derived_publishable=True,
         terms_basis=(
-            "The file is freely available under a copyright line with no terms that "
-            "restrict analysis or the publication of results, so the raw values are not "
-            "redistributed and statistics derived from them are published with citation."
+            "The file is freely available with a copyright line and no terms of use; "
+            "nothing affirmatively allows redistribution, so the raw values stay local, "
+            "and nothing restricts analysis or publication of results, so derived "
+            "parameters are published with citation."
         ),
     ),
 )
