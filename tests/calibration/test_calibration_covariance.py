@@ -1,4 +1,4 @@
-"""Positive-definiteness guard, regime windows and the as-of sensitivity."""
+"""Positive-definiteness guard, regime windows, node residuals and the as-of state."""
 
 from datetime import date, timedelta
 
@@ -9,6 +9,7 @@ import pytest
 from marginbound.calibration.asof import (
     AsOfError,
     as_of_state,
+    continuous_rate,
     interpolate_zero,
     sofr_spread,
     swap_dv01_per_bp,
@@ -16,10 +17,13 @@ from marginbound.calibration.asof import (
 from marginbound.calibration.covariance import (
     CovarianceError,
     Regime,
+    WindowRule,
     check_positive_definite,
+    full_window,
     innovation_covariance,
-    regime_windows,
+    node_residuals,
     rolling_variance,
+    select_window,
 )
 from marginbound.data.sample import NODE_COLUMNS
 
@@ -59,11 +63,54 @@ def test_regime_windows_find_planted_segments() -> None:
     values[600:850] *= 4.0
     values[100:350] *= 0.25
     dates = [date(2020, 1, 1) + timedelta(days=i) for i in range(1000)]
-    full, stressed, calm = regime_windows(values, dates, window=250)
-    assert full.regime is Regime.FULL and full.stop_index == 1000
+    full = full_window(dates)
+    stressed = select_window(
+        Regime.RATE_STRESSED, WindowRule.LARGEST_VARIANCE, "s", values, dates, window=250
+    )
+    calm = select_window(Regime.CALM, WindowRule.SMALLEST_VARIANCE, "s", values, dates, 250)
+    assert full.regime is Regime.FULL and full.stop_index == 1000 and full.n_obs == 1000
+    assert full.series_variance is None
     assert stressed.start_index == 600 and stressed.end == dates[849]
     assert calm.start_index == 100 and calm.start == dates[100]
     assert stressed.series_variance == pytest.approx(np.var(values[600:850], ddof=1))
+    assert stressed.selecting_series == "s" and stressed.n_obs == 250
+    with pytest.raises(CovarianceError):
+        select_window(Regime.CALM, WindowRule.FULL_SAMPLE, "s", values, dates, 250)
+    with pytest.raises(CovarianceError):
+        select_window(Regime.CALM, WindowRule.SMALLEST_VARIANCE, "s", values, dates[:-1], 250)
+
+
+def test_node_residuals_hand_computed() -> None:
+    """Two nodes, one factor with loadings (1, 2) and factor variance 0.5.
+
+    Node variances of the sample are 1 and 1 (columns +-1 alternating), so the factor
+    parts are 0.5 and 2.0, the residuals 0.5 and 0 (floored), the shares 0.5 and 2.0.
+    """
+    changes = np.tile([[1.0, 1.0], [-1.0, -1.0]], (50, 1))
+    scale = np.var(changes[:, 0], ddof=1)
+    loadings = np.array([[1.0], [2.0]])
+    r = node_residuals(changes, loadings, np.array([[0.5]]))
+    assert r.node_variance == pytest.approx([scale, scale])
+    assert r.factor_variance == pytest.approx([0.5, 2.0])
+    assert r.residual_variance == pytest.approx([scale - 0.5, 0.0])
+    assert r.captured_share == pytest.approx([0.5 / scale, 2.0 / scale])
+    assert r.floored == (False, True)
+    with pytest.raises(CovarianceError):
+        node_residuals(changes, loadings, np.eye(2))
+
+
+def test_node_residuals_reproduce_full_sample_variance() -> None:
+    """With the full-sample loadings and the projected factors' covariance, factor plus
+    residual variance equals the node variance when no floor binds."""
+    from marginbound.calibration.factors import fit_factors, project, sample_covariance
+
+    rng = np.random.default_rng(11)
+    dz = rng.standard_normal((800, 8)) @ rng.standard_normal((8, 8)) * 1e-4
+    model = fit_factors(dz)
+    f = project(dz, model.loadings)
+    r = node_residuals(dz, model.loadings, sample_covariance(f))
+    assert r.residual_variance == pytest.approx(model.residual_variance, rel=1e-9, abs=1e-20)
+    assert r.factor_variance + r.residual_variance == pytest.approx(r.node_variance, rel=1e-12)
 
 
 def test_rolling_variance() -> None:
@@ -94,14 +141,29 @@ def test_spread_and_interpolation() -> None:
 
 
 def test_as_of_state() -> None:
+    """Fixings 3.60%..3.69% on the ten business days 2025-12-16..2025-12-30 (Christmas
+    closed; 2025-12-31 excluded as the last business day of the year) and 3.87% at the
+    as-of date. Median of the ten: (3.64% + 3.65%) / 2 = 3.645%."""
     as_of = date(2025, 12, 31)
-    changes = pl.DataFrame(
+    levels = pl.DataFrame(
         {"date": [as_of], **{c: [float(v)] for c, v in zip(NODE_COLUMNS, NODES, strict=True)}}
     )
-    sofr = pl.DataFrame({"date": [as_of], "rate": [0.0387]})
-    state = as_of_state(changes, sofr, as_of)
+    window = [date(2025, 12, d) for d in (16, 17, 18, 19, 22, 23, 24, 26, 29, 30)]
+    rates = [0.0360 + 0.0001 * i for i in range(10)]
+    sofr = pl.DataFrame(
+        {"date": [date(2025, 12, 15), *window, as_of], "rate": [0.05, *rates, 0.0387]}
+    )
+    state = as_of_state(levels, sofr, as_of)
+    assert state.overnight.fixing_dates == tuple(window)
+    assert state.overnight.r_on == pytest.approx(0.03645, abs=1e-15)
+    r_cc = 365.0 * np.log(1.0 + 0.03645 / 360.0)
+    assert state.overnight.r_cc == pytest.approx(r_cc, rel=1e-14)
     assert state.sofr_fixing == 0.0387
-    assert state.swap_spread_short == pytest.approx(0.0387 - 0.036)
-    assert state.dv01_per_bp == pytest.approx(swap_dv01_per_bp(NODES)[0])
+    assert state.sofr_fixing_cc == pytest.approx(continuous_rate(0.0387))
+    assert state.swap_spread_short == pytest.approx(r_cc - 0.036, rel=1e-12)
+    expected = swap_dv01_per_bp(NODES, -0.0025, state.swap_spread_short)[0]
+    assert state.dv01_per_bp == pytest.approx(expected, rel=1e-14)
     with pytest.raises(AsOfError):
-        as_of_state(changes, sofr.with_columns(pl.lit(date(2025, 12, 30)).alias("date")), as_of)
+        as_of_state(levels, sofr.filter(pl.col("date") != as_of), as_of)
+    with pytest.raises(AsOfError, match="missing"):
+        as_of_state(levels, sofr.filter(pl.col("date") != date(2025, 12, 22)), as_of)

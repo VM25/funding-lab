@@ -6,6 +6,7 @@ from typing import Annotated, Final
 import numpy as np
 import typer
 
+from marginbound.calibration.assumptions import AssumptionError, read_assumptions
 from marginbound.calibration.backtest import MC_SUMS
 from marginbound.calibration.parameters import (
     ParameterFile,
@@ -17,6 +18,7 @@ from marginbound.calibration.pipeline import (
     DEFAULT_ROOT_SEED,
     TRADING_DAYS_PER_YEAR,
     CalibrationError,
+    EquitySource,
     load_inputs,
     run_calibration,
 )
@@ -31,6 +33,9 @@ from marginbound.data.manifest import ManifestError
 
 PARAMETERS_NAME: Final = "parameters.json"
 DIAGNOSTICS_NAME: Final = "diagnostics.json"
+MIN_MC_SUMS: Final = 2_000_000
+"""Smallest number of simulated Student-t sums accepted per quantile set."""
+DEFAULT_ASSUMPTIONS: Final = Path("config/equity_assumptions.json")
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -50,16 +55,38 @@ def run(
         DEFAULT_ROOT_SEED
     ),
     mc_sums: Annotated[
-        int, typer.Option("--mc-sums", help="Simulated Student-t sums per quantile set.")
+        int,
+        typer.Option(
+            "--mc-sums", min=MIN_MC_SUMS, help="Simulated Student-t sums per quantile set."
+        ),
     ] = MC_SUMS,
+    equity_source: Annotated[
+        EquitySource,
+        typer.Option(
+            "--equity-source",
+            help="estimate: equity block from the equity return series; synthetic: from "
+            "the declared assumptions, with no equity file.",
+        ),
+    ] = EquitySource.ESTIMATE,
+    assumptions_path: Annotated[
+        Path,
+        typer.Option("--assumptions", help="Equity assumptions for the synthetic source."),
+    ] = DEFAULT_ASSUMPTIONS,
 ) -> None:
     """Calibrate and write the parameter and diagnostics files."""
     try:
-        inputs = load_inputs(data_dir)
-    except (CalibrationError, ManifestError) as exc:
+        inputs = load_inputs(data_dir, equity_source)
+        assumptions = (
+            read_assumptions(assumptions_path) if equity_source is EquitySource.SYNTHETIC else None
+        )
+    except (CalibrationError, ManifestError, AssumptionError) as exc:
         typer.echo(f"FAIL  inputs  {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    result = run_calibration(inputs, root_seed=seed, n_sums=mc_sums)
+    try:
+        result = run_calibration(inputs, root_seed=seed, n_sums=mc_sums, assumptions=assumptions)
+    except CalibrationError as exc:
+        typer.echo(f"FAIL  calibration  {exc}", err=True)
+        raise typer.Exit(code=1) from exc
     write_parameters(out_dir / PARAMETERS_NAME, result.parameters)
     write_diagnostics(out_dir / DIAGNOSTICS_NAME, result.diagnostics)
     typer.echo(f"wrote {out_dir / PARAMETERS_NAME} and {out_dir / DIAGNOSTICS_NAME}")
@@ -84,17 +111,17 @@ def _fmt(values: tuple[float, ...], spec: str = "10.4f") -> str:
 
 def _table(record: CandidateRecord) -> None:
     typer.echo(
-        f"  {record.distribution}: any Holm rejection {record.any_rejected}, "
-        f"largest statistic {record.max_statistic:.3f}"
+        f"  {record.distribution}: Holm rejections on exact binomial p-values "
+        f"{record.holm_rejections}, largest Kupiec statistic {record.max_statistic:.3f}"
     )
     typer.echo(
-        "    series           h  level   n    exp     x   quantile   mc_se   LR      "
-        "p_LR    p_binom  p_holm  rej"
+        "    series              h  level   n    exp     x   quantile   mc_se   LR      "
+        "p_asym  p_binom  p_holm  rej"
     )
     for r in record.rows:
         se = "-" if r.mc_standard_error is None else f"{r.mc_standard_error:.5f}"
         typer.echo(
-            f"    {r.series:16} {r.horizon_days:1d}  {r.level:5.3f} {r.n_obs:5d} "
+            f"    {r.series:19} {r.horizon_days:1d}  {r.level:5.3f} {r.n_obs:5d} "
             f"{r.expected_exceedances:6.2f} {r.exceedances:4d} {r.model_quantile:9.4f} "
             f"{se:>7} {r.kupiec_statistic:7.3f} {r.kupiec_p_value:7.4f} "
             f"{r.binomial_p_value:7.4f} {r.holm_adjusted_p_value:7.4f} {r.holm_reject!s:>5}"
@@ -104,9 +131,10 @@ def _table(record: CandidateRecord) -> None:
 def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
     s = parameters.sample
     typer.echo(
-        f"sample {s.first_change_date}..{s.last_change_date}, {s.n_changes} changes, "
-        f"max gap {s.max_gap_days} days"
+        f"sample ({s.calendar}) {s.first_change_date}..{s.last_change_date}, "
+        f"{s.n_changes} changes, max gap {s.max_gap_days} days"
     )
+    typer.echo(f"equity block: {parameters.equity.basis} ({parameters.equity.label})")
     f = diagnostics.factors
     typer.echo(
         f"explained variance {_fmt(f.explained_variance)} "
@@ -115,66 +143,76 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
     typer.echo("loadings, bp per unit factor (node maturity years: f1 f2 f3):")
     for m, row in zip(parameters.node_maturities_years, f.loadings_bp, strict=True):
         typer.echo(f"  {m:5.2f}: {_fmt(row, '9.4f')}")
-    typer.echo(f"residual share by node {_fmt(f.residual_share, '9.5f')}")
     full = np.asarray(parameters.regimes.full.sigma)
     typer.echo("full-sample Sigma (f1, f2, f3, equity log return):")
     for row in parameters.regimes.full.sigma:
         typer.echo(f"  {_fmt(row, '13.6e')}")
-    typer.echo(
-        f"annualised equity volatility {np.sqrt(TRADING_DAYS_PER_YEAR * full[3, 3]):.4f}; "
-        f"daily factor sd {_fmt(tuple(np.sqrt(np.diag(full))[:3]), '.6f')}"
-    )
+    typer.echo(f"annualised equity volatility {np.sqrt(TRADING_DAYS_PER_YEAR * full[3, 3]):.4f}")
     d = parameters.distribution
     typer.echo(
-        f"nu {d.nu:.4f} (at bound {d.nu_at_bound}); log-likelihood gain {d.log_likelihood_gain:.3f}"
+        f"nu {d.nu:.4f} on {d.nu_bounds} (at bound {d.nu_at_bound}), fitted on "
+        f"{', '.join(d.estimated_on)}; log-likelihood gain {d.log_likelihood_gain:.3f}"
     )
-    p = d.primary_rule
+    p = d.likelihood_ratio_rule
     typer.echo(
-        f"primary rule: LR {p.statistic:.3f}, p {p.p_value:.3e}, critical {p.critical_value:.4f}, "
-        f"Gaussian rejected {p.gaussian_rejected}; selected {d.selected}"
+        f"rule in force (likelihood ratio): LR {p.statistic:.3f}, p {p.p_value:.3e}, "
+        f"critical {p.critical_value:.4f}, Gaussian rejected {p.gaussian_rejected}; "
+        f"selected {d.selected}"
     )
     c = d.coverage_rule
-    typer.echo(f"coverage rule: {c.outcome}, would select {c.selected}, limitation {c.limitation}")
+    typer.echo(
+        f"original coverage rule: {c.outcome}, would select {c.selected}, limitation "
+        f"{c.limitation}; Holm rejections Gaussian {c.gaussian_holm_rejections}, "
+        f"Student-t {c.student_t_holm_rejections}"
+    )
     typer.echo("coverage tests, full-sample Sigma:")
     _table(diagnostics.gaussian)
     _table(diagnostics.student_t_coverage)
-    typer.echo("regimes:")
+    typer.echo("regimes (sd ratio against the full sample):")
     for g in diagnostics.regimes:
+        ratios = " ".join(f"{k}={v:.3f}" for k, v in g.sd_ratio.items())
         typer.echo(
-            f"  {g.regime:8} {g.start}..{g.end} n={g.n_obs:4d} margin sd ratio "
-            f"{g.margin_outflow_sd_ratio:.3f} repo sd ratio {g.repo_collateral_sd_ratio:.3f} "
-            f"component sd ratio {_fmt(g.component_sd_ratio, '.3f')} "
-            f"equity vol {g.annualised_equity_volatility:.4f}"
+            f"  {g.regime:15} {g.start}..{g.end} n={g.n_obs:4d} rule {g.rule} "
+            f"({g.selecting_series}) equity vol {g.annualised_equity_volatility:.4f}"
         )
+        typer.echo(f"    {ratios}")
+        typer.echo(f"    captured share by node {_fmt(g.nodes.captured_share, '.4f')}")
     t0 = parameters.as_of
+    o = t0.overnight
     typer.echo(
-        f"as of {t0.as_of}: nodes {_fmt(t0.node_values, '.5f')}, SOFR {t0.sofr_fixing:.4f}, "
-        f"DV01 {t0.swap_dv01_per_bp:.6f} per bp (synthetic spread "
-        f"{parameters.swap_spread.long_spread})"
+        f"as of {t0.as_of}: nodes {_fmt(t0.node_values, '.5f')}; r_on {o.r_on:.6f} "
+        f"(median of {len(o.fixings)} fixings {o.fixing_dates[0]}..{o.fixing_dates[-1]}), "
+        f"r_cc {o.r_cc:.6f}, as-of fixing {o.sensitivity_fixing:.6f}"
+    )
+    typer.echo(
+        f"  short spread {t0.short_spread:.6f}, swap DV01 {t0.swap_dv01_per_bp:.6f} per bp "
+        f"(synthetic long spread {parameters.swap_spread.long_spread})"
     )
     typer.echo("split sample:")
     for sp in diagnostics.split_sample:
-        o = sp.coverage_on_test_half
+        out = sp.coverage_on_test_half
         typer.echo(
             f"  fit {sp.fit_start}..{sp.fit_end}, test {sp.test_start}..{sp.test_end}: "
             f"nu {sp.nu:.3f}, LR on fit half {sp.rules_on_fit_half.lr_statistic:.2f}, "
-            f"coverage on test half {o.coverage_outcome}"
+            f"coverage on test half {out.coverage_outcome}"
         )
         _table(sp.gaussian)
         _table(sp.student_t)
     typer.echo("sd ratios (empirical / model):")
     for q in diagnostics.sd_ratios:
-        typer.echo(f"  {q.series:16} h={q.horizon_days:2d} n={q.n_blocks:4d} ratio {q.ratio:.4f}")
+        typer.echo(f"  {q.series:19} h={q.horizon_days:2d} n={q.n_blocks:4d} ratio {q.ratio:.4f}")
     typer.echo("excess kurtosis (empirical, Student-t model):")
     for k in diagnostics.kurtosis:
-        model = "inf" if k.student_t_model is None else f"{k.student_t_model:.3f}"
+        model = (
+            k.student_t_model if isinstance(k.student_t_model, str) else f"{k.student_t_model:.3f}"
+        )
         typer.echo(
-            f"  {k.series:16} h={k.horizon_days:2d} n={k.n_blocks:4d} {k.empirical:8.3f} {model}"
+            f"  {k.series:19} h={k.horizon_days:2d} n={k.n_blocks:4d} {k.empirical:8.3f} {model}"
         )
     typer.echo("paths with a negative node:")
     for nn in diagnostics.negative_nodes:
         typer.echo(
-            f"  {nn.regime:8} {nn.distribution:9} {nn.paths_negative:6d}/{nn.n_paths} "
+            f"  {nn.regime:15} {nn.distribution:9} {nn.paths_negative:6d}/{nn.n_paths} "
             f"share {nn.share:.6f} upper95 {nn.upper_bound_95:.2e}"
         )
 

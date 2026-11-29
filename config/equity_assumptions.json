@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "description": "Equity block used when the calibration runs without an equity return series. Every value is a synthetic assumption, not an estimate from data.",
+  "annual_volatility": {
+    "value": 0.2,
+    "unit": "decimal per annum, 252 trading days",
+    "label": "synthetic assumption"
+  },
+  "correlation_with_rate_factors": {
+    "f1": {"value": 0.0, "unit": "correlation", "label": "synthetic assumption"},
+    "f2": {"value": 0.0, "unit": "correlation", "label": "synthetic assumption"},
+    "f3": {"value": 0.0, "unit": "correlation", "label": "synthetic assumption"}
+  },
+  "regime_volatility_multipliers": {
+    "equity_stressed": {"value": 2.0, "unit": "multiple of annual volatility", "label": "synthetic assumption"},
+    "rate_stressed": {"value": 1.0, "unit": "multiple of annual volatility", "label": "synthetic assumption"},
+    "calm": {"value": 0.5, "unit": "multiple of annual volatility", "label": "synthetic assumption"}
+  },
+  "sensitivity_ranges": {
+    "annual_volatility": {"low": 0.15, "high": 0.3, "unit": "decimal per annum", "label": "synthetic assumption"},
+    "correlation": {"low": -0.3, "high": 0.3, "unit": "correlation", "label": "synthetic assumption"}
+  }
+}

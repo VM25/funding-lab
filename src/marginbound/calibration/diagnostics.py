@@ -107,23 +107,30 @@ def negative_node_share(
     distribution: Distribution,
     nu: float,
     root_seed: int,
+    residual_variance: FloatArray | None = None,
     n_paths: int = NEGATIVE_NODE_PATHS,
     horizon_days: int = NEGATIVE_NODE_HORIZON_DAYS,
     chunk: int = 10_000,
 ) -> NegativeNodeShare:
-    """Simulate node paths ``z_t = z_0 + sum_s L f_s`` and count paths with a negative node.
+    """Simulate node paths ``z_t = z_0 + sum_s (L f_s + eta_s)`` and count paths with a
+    negative node.
 
     The innovations ``x = (f, e)`` are drawn with covariance ``sigma``; under the
     Student-t, ``x = sqrt((nu - 2) / W) C g`` with ``W ~ chi2(nu)``, ``g`` standard normal
-    and ``C C' = sigma``. The normal and chi-square draws come from separate keyed
-    streams shared by every regime and distribution, so comparisons are paired.
+    and ``C C' = sigma``. The node residuals ``eta`` are independent normals with variance
+    ``residual_variance`` (decimal^2; omitted when ``None``). The normal, chi-square and
+    residual draws come from separate keyed streams shared by every regime and
+    distribution, so comparisons are paired.
     """
     if nu <= 2.0:
         raise ValueError(f"nu must exceed 2, got {nu}")
     chol = np.linalg.cholesky(sigma)
-    n_factors = loadings.shape[1]
+    n_nodes, n_factors = loadings.shape
+    if residual_variance is not None and residual_variance.shape != (n_nodes,):
+        raise ValueError(f"residual variance must have {n_nodes} entries")
     normal_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.normal")
     chi2_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.chi2")
+    residual_rng = keyed_generator(root_seed, "diagnostics.negative_nodes.residual")
     negative = 0
     done = 0
     while done < n_paths:
@@ -134,6 +141,9 @@ def negative_node_share(
         if distribution is Distribution.STUDENT_T:
             x = x * np.sqrt((nu - 2.0) / w)[:, :, None]
         dz = x[:, :, :n_factors] @ loadings.T
+        if residual_variance is not None:
+            eta = residual_rng.standard_normal((size, horizon_days, n_nodes))
+            dz = dz + eta * np.sqrt(residual_variance)[None, None, :]
         levels = node_values[None, None, :] + np.cumsum(dz, axis=1)
         negative += int(np.sum(np.any(levels < 0.0, axis=(1, 2))))
         done += size

@@ -142,3 +142,29 @@ def test_select_distribution_builds_sixteen_tests_per_candidate() -> None:
     assert all(t.result.n_obs == 400 for t in five_day)
     with pytest.raises(SelectionError):
         select_distribution(fit, series, {})
+
+
+def test_holm_uses_exact_binomial_p_values() -> None:
+    """Asymptotic p-values all 0.5, exact binomial 1e-4 on one test: Holm rejects it."""
+    tests = [
+        CoverageTest(
+            series="s",
+            horizon=1,
+            level=0.01,
+            tail=Tail.LOWER,
+            model_quantile=-1.0,
+            mc_standard_error=None,
+            result=KupiecResult(
+                n_obs=1000,
+                exceedances=10,
+                expected_rate=0.01,
+                statistic=0.5,
+                p_value=0.5,
+                binomial_p_value=1e-4 if i == 0 else 0.5,
+            ),
+        )
+        for i in range(16)
+    ]
+    t = candidate_table(Distribution.GAUSSIAN, tests)
+    assert t.holm_reject[0] and not any(t.holm_reject[1:])
+    assert t.holm_adjusted[0] == pytest.approx(16e-4)

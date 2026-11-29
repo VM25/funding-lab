@@ -1,7 +1,8 @@
 """Schema of the calibration diagnostics file.
 
 Monetary quantities are in currency units; variances of node changes are in basis
-points squared; loadings in basis points per unit factor.
+points squared; loadings in basis points per unit factor. The file holds summary
+statistics only; no daily observation of any input series is recorded.
 """
 
 import json
@@ -16,6 +17,7 @@ from marginbound.calibration.selection import CandidateTable
 
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 DistributionName = Literal["gaussian", "student_t"]
+RegimeName = Literal["full", "equity_stressed", "rate_stressed", "calm"]
 
 
 class DiagnosticsFileError(ValueError):
@@ -47,11 +49,14 @@ class CoverageRow(_Model):
 
 
 class CandidateRecord(_Model):
-    """Coverage tests of one candidate."""
+    """Coverage tests of one candidate; the Holm correction uses the exact binomial
+    p-values, and the asymptotic Kupiec p-values are recorded beside them."""
 
     distribution: DistributionName
+    holm_p_value_basis: Literal["binomial_exact"] = "binomial_exact"
     rows: tuple[CoverageRow, ...]
     any_rejected: bool
+    holm_rejections: int
     max_statistic: Finite
 
 
@@ -86,6 +91,7 @@ def candidate_record(table: CandidateTable) -> CandidateRecord:
             for t, a, r in zip(table.tests, table.holm_adjusted, table.holm_reject, strict=True)
         ),
         any_rejected=table.any_rejected,
+        holm_rejections=sum(table.holm_reject),
         max_statistic=table.max_statistic,
     )
 
@@ -103,9 +109,12 @@ class RuleOutcome(_Model):
 
 
 class StudentTRecord(_Model):
-    """Profile-likelihood fit."""
+    """Profile-likelihood fit; the profile is recorded on a thinned grid."""
 
     nu: Finite
+    nu_bounds: tuple[Finite, Finite]
+    components: tuple[str, ...]
+    n_obs: int
     at_bound: bool
     log_likelihood: Finite
     gaussian_log_likelihood: Finite
@@ -126,19 +135,39 @@ class FactorRecord(_Model):
     residual_share: tuple[Finite, ...]
 
 
-class RegimeRecord(_Model):
-    """Volatility of one regime against the full sample."""
+class NodeVarianceRecord(_Model):
+    """Variance decomposition of the node changes in one regime window.
 
-    regime: Literal["full", "stressed", "calm"]
+    ``captured_share`` is the diagonal of ``L Sigma_f L'`` over the node sample variance;
+    ``residual_variance_bp2`` is the difference floored at zero.
+    """
+
+    node_variance_bp2: tuple[Finite, ...]
+    factor_variance_bp2: tuple[Finite, ...]
+    residual_variance_bp2: tuple[Finite, ...]
+    captured_share: tuple[Finite, ...]
+    floored: tuple[bool, ...]
+
+
+class RegimeRecord(_Model):
+    """Window and volatility of one regime against the full sample.
+
+    ``sd_ratio`` is the sample standard deviation in the window over that of the full
+    sample, for each factor, the equity log return (when observed) and each test series.
+    For an assumed equity block the equity entry is the declared multiplier.
+    """
+
+    regime: RegimeName
+    rule: Literal["full_sample", "largest_variance", "smallest_variance"]
+    selecting_series: str | None
+    selecting_series_variance: Finite | None
     start: date
     end: date
     n_obs: int
-    margin_outflow_variance: Finite
-    margin_outflow_sd_ratio: Finite
-    repo_collateral_sd_ratio: Finite
-    component_sd: tuple[Finite, ...]
-    component_sd_ratio: tuple[Finite, ...]
+    sd_ratio: dict[str, Finite]
     annualised_equity_volatility: Finite
+    equity_basis: Literal["estimate", "assumption"]
+    nodes: NodeVarianceRecord
 
 
 class SdRatioRecord(_Model):
@@ -160,14 +189,15 @@ class KurtosisRecord(_Model):
     n_blocks: int
     empirical: Finite
     gaussian_model: Finite
-    student_t_model: Finite | None
+    student_t_model: Finite | Literal["infinite"]
 
 
 class NegativeNodeRecord(_Model):
     """Simulated paths with any negative zero-rate node."""
 
-    regime: Literal["full", "stressed", "calm"]
+    regime: RegimeName
     distribution: DistributionName
+    includes_node_residuals: bool
     n_paths: int
     horizon_days: int
     paths_negative: int
@@ -205,17 +235,31 @@ class MonteCarloRecord(_Model):
 class MeanRecord(_Model):
     """Sample means, against the zero-mean model."""
 
+    components: tuple[str, ...]
     innovations: tuple[Finite, ...]
     innovation_t_statistics: tuple[Finite, ...]
-    margin_outflow: Finite
-    repo_collateral: Finite
+    series: dict[str, Finite]
+
+
+class OvernightRecord(_Model):
+    """Overnight rate and the swap sensitivity on the resulting curve."""
+
+    r_on: Finite
+    r_cc: Finite
+    sensitivity_fixing: Finite
+    short_spread: Finite
+    swap_dv01_per_bp: Finite
 
 
 class Diagnostics(_Model):
     """Calibration diagnostics."""
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
+    equity_basis: Literal["estimate", "assumption"]
+    equity_citation: str | None
+    test_series: tuple[str, ...]
     root_seed: int
+    overnight: OvernightRecord
     factors: FactorRecord
     student_t: StudentTRecord
     selection: RuleOutcome

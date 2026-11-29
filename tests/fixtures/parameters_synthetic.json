@@ -1,0 +1,417 @@
+{
+  "as_of": {
+    "as_of": "2025-12-31",
+    "node_values": [
+      0.04,
+      0.04,
+      0.04,
+      0.04,
+      0.04,
+      0.04,
+      0.04,
+      0.04
+    ],
+    "overnight": {
+      "fixing_dates": [
+        "2025-12-16",
+        "2025-12-17",
+        "2025-12-18",
+        "2025-12-19",
+        "2025-12-22",
+        "2025-12-23",
+        "2025-12-24",
+        "2025-12-26",
+        "2025-12-29",
+        "2025-12-30"
+      ],
+      "fixings": [
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04,
+        0.04
+      ],
+      "r_cc": 0.04055330263601719,
+      "r_on": 0.04,
+      "rule": "Synthetic fixture: ten fixings of 4%.",
+      "sensitivity_fixing": 0.04,
+      "sensitivity_r_cc": 0.04055330263601719
+    },
+    "short_spread": 0.0005533026360171889,
+    "swap_discount_factors": [
+      0.9631944177208218,
+      0.9277434863285529,
+      0.8935973471085157,
+      0.8607079764250578,
+      0.8290291181804004
+    ],
+    "swap_dv01_per_bp": 0.026845634074580085
+  },
+  "description": "Synthetic parameter file of round values for tests. Not a calibration: every value is a synthetic assumption and no data source was used.",
+  "distribution": {
+    "coverage_rule": {
+      "gaussian_holm_rejections": 1,
+      "limitation": false,
+      "outcome": "student_t_not_rejected",
+      "selected": "student_t",
+      "student_t_holm_rejections": 0
+    },
+    "estimated_on": [
+      "f1",
+      "f2",
+      "f3"
+    ],
+    "likelihood_ratio_rule": {
+      "critical_value": 2.7055,
+      "gaussian_rejected": true,
+      "p_value": 0.0,
+      "selected": "student_t",
+      "statistic": 100.0
+    },
+    "log_likelihood_gain": 50.0,
+    "nu": 5.0,
+    "nu_at_bound": false,
+    "nu_bounds": [
+      2.5,
+      200.0
+    ],
+    "rule_in_force": "likelihood_ratio",
+    "selected": "student_t"
+  },
+  "equity": {
+    "annual_volatility": {
+      "calm": 0.07937253933193772,
+      "equity_stressed": 0.3174901573277509,
+      "full": 0.15874507866387544,
+      "rate_stressed": 0.15874507866387544
+    },
+    "basis": "assumption",
+    "citation": null,
+    "correlation_with_factors": {
+      "calm": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "equity_stressed": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "full": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rate_stressed": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "download_date": null,
+    "label": "synthetic assumption",
+    "sensitivity": {
+      "annual_volatility": [
+        0.15,
+        0.3
+      ],
+      "correlation": [
+        -0.3,
+        0.3
+      ],
+      "label": "synthetic assumption"
+    },
+    "source_id": null,
+    "source_sha256": null,
+    "volatility_multipliers": {
+      "calm": 0.5,
+      "equity_stressed": 2.0,
+      "full": 1.0,
+      "rate_stressed": 1.0
+    }
+  },
+  "explained_variance": [
+    0.85,
+    0.09,
+    0.04
+  ],
+  "innovation_components": [
+    "f1",
+    "f2",
+    "f3",
+    "equity_log_return"
+  ],
+  "input_checksums": {},
+  "loadings": [
+    [
+      0.0001,
+      -0.0002,
+      -0.0002
+    ],
+    [
+      0.0002,
+      -0.0002,
+      -0.0001
+    ],
+    [
+      0.0004,
+      -0.0002,
+      0.0
+    ],
+    [
+      0.0005,
+      -0.0001,
+      0.0001
+    ],
+    [
+      0.0006,
+      0.0,
+      0.0001
+    ],
+    [
+      0.0006,
+      0.0001,
+      0.0
+    ],
+    [
+      0.0006,
+      0.0001,
+      -0.0001
+    ],
+    [
+      0.0005,
+      0.0002,
+      -0.0001
+    ]
+  ],
+  "node_maturities_years": [
+    0.25,
+    0.5,
+    1.0,
+    2.0,
+    3.0,
+    5.0,
+    7.0,
+    10.0
+  ],
+  "provenance": "synthetic_fixture",
+  "regimes": {
+    "calm": {
+      "equity_volatility_multiplier": 0.5,
+      "node_residual_variance": [
+        1e-09,
+        1e-09,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10
+      ],
+      "sigma": [
+        [
+          0.25,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.25,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.25,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          2.5e-05
+        ]
+      ],
+      "smallest_eigenvalue": 2.5e-05,
+      "window": {
+        "end": "2020-02-21",
+        "n_obs": 250,
+        "note": "Synthetic fixture: rate factor variance 0.25, equity volatility halved.",
+        "rule": "smallest_variance",
+        "selecting_series": "swap_margin_outflow",
+        "start": "2019-02-22"
+      }
+    },
+    "equity_stressed": {
+      "equity_volatility_multiplier": 2.0,
+      "node_residual_variance": [
+        1e-09,
+        1e-09,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10
+      ],
+      "sigma": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0004
+        ]
+      ],
+      "smallest_eigenvalue": 0.0004,
+      "window": {
+        "end": "2025-12-31",
+        "n_obs": 1000,
+        "note": "Synthetic fixture: full-sample rate block, equity volatility doubled.",
+        "rule": "full_sample",
+        "selecting_series": null,
+        "start": "2018-04-04"
+      }
+    },
+    "full": {
+      "equity_volatility_multiplier": 1.0,
+      "node_residual_variance": [
+        1e-09,
+        1e-09,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10
+      ],
+      "sigma": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0001
+        ]
+      ],
+      "smallest_eigenvalue": 0.0001,
+      "window": {
+        "end": "2025-12-31",
+        "n_obs": 1000,
+        "note": "Synthetic fixture: full sample.",
+        "rule": "full_sample",
+        "selecting_series": null,
+        "start": "2018-04-04"
+      }
+    },
+    "rate_stressed": {
+      "equity_volatility_multiplier": 1.0,
+      "node_residual_variance": [
+        1e-09,
+        1e-09,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10,
+        1e-10
+      ],
+      "sigma": [
+        [
+          2.25,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          2.25,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          2.25,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0001
+        ]
+      ],
+      "smallest_eigenvalue": 0.0001,
+      "window": {
+        "end": "2023-05-03",
+        "n_obs": 250,
+        "note": "Synthetic fixture: rate factor variance 2.25.",
+        "rule": "largest_variance",
+        "selecting_series": "repo_collateral",
+        "start": "2022-05-04"
+      }
+    }
+  },
+  "sample": {
+    "calendar": "rates_only",
+    "first_change_date": "2018-04-04",
+    "last_change_date": "2025-12-31",
+    "max_gap_days": 4,
+    "n_changes": 1000,
+    "window_end": "2025-12-31",
+    "window_start": "2018-04-03"
+  },
+  "schema_version": 2,
+  "sources": {},
+  "swap_spread": {
+    "description": "Synthetic SOFR-minus-Treasury zero spread; not an observed swap curve.",
+    "label": "synthetic assumption",
+    "long_from_years": 1.0,
+    "long_spread": -0.0025,
+    "short_to_years": 0.25,
+    "synthetic": true
+  }
+}

@@ -1,16 +1,18 @@
 """Linear test series of the reference book.
 
-Two daily series, in currency units:
+Daily series, in currency units:
 
-* margin outflow ``30 R_t - DV01 dz5_t``, with ``R_t`` the simple equity return over the
-  observation, ``DV01`` the swap sensitivity per basis point and ``dz5_t`` the 5-year
+* (i) margin outflow ``30 R_t - DV01 dz5_t``, with ``R_t`` the simple equity return over
+  the observation, ``DV01`` the swap sensitivity per basis point and ``dz5_t`` the 5-year
   zero-rate change in basis points; positive values are cash paid by the fund;
-* repo-pool collateral value change ``-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t`` (market
+* (i, rates only) swap margin outflow ``-DV01 dz5_t``, the rate leg of (i), used when no
+  equity return series is available;
+* (ii) repo-pool collateral value change ``-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t`` (market
   value times modified duration times the decimal change at the matching node).
 
 The model counterpart of each series is the linear combination ``w'x`` of the innovation
-vector ``x = (f1, f2, f3, e)``: the node changes are ``L f`` and, to first order, the simple
-return is the log return ``e``.
+vector ``x = (f1, f2, f3, e)``, or ``x = (f1, f2, f3)`` without equity: the node changes
+are ``L f`` and, to first order, the simple return is the log return ``e``.
 """
 
 from enum import StrEnum
@@ -31,7 +33,12 @@ class BookSeries(StrEnum):
     """Test series of the reference book."""
 
     MARGIN_OUTFLOW = "margin_outflow"
+    SWAP_MARGIN_OUTFLOW = "swap_margin_outflow"
     REPO_COLLATERAL = "repo_collateral"
+
+
+class SeriesError(ValueError):
+    """Raised when a test series cannot be formed from the inputs."""
 
 
 def _node_index(maturity_years: float) -> int:
@@ -66,25 +73,54 @@ def repo_collateral_change(node_changes: FloatArray) -> FloatArray:
     return total
 
 
+def swap_margin_outflow(dz5: FloatArray, dv01_per_bp: float) -> FloatArray:
+    """Rate leg of the margin outflow, ``-DV01 dz5``, currency units."""
+    out: FloatArray = -dv01_per_bp * dz5 * BP_PER_DECIMAL
+    return out
+
+
 def empirical_series(
     series: BookSeries,
     node_changes: FloatArray,
-    equity_log_return: FloatArray,
+    equity_log_return: FloatArray | None,
     dv01_per_bp: float,
 ) -> FloatArray:
-    """Empirical values of ``series``, currency units."""
+    """Empirical values of ``series``, currency units.
+
+    Raises:
+        SeriesError: If ``series`` needs the equity return and none is given.
+    """
+    dz5 = node_changes[:, _node_index(5.0)]
     if series is BookSeries.MARGIN_OUTFLOW:
-        return margin_outflow(equity_log_return, node_changes[:, _node_index(5.0)], dv01_per_bp)
+        if equity_log_return is None:
+            raise SeriesError("the margin outflow needs the equity return")
+        return margin_outflow(equity_log_return, dz5, dv01_per_bp)
+    if series is BookSeries.SWAP_MARGIN_OUTFLOW:
+        return swap_margin_outflow(dz5, dv01_per_bp)
     return repo_collateral_change(node_changes)
 
 
-def model_weights(series: BookSeries, loadings: FloatArray, dv01_per_bp: float) -> FloatArray:
-    """Weights ``w`` such that the model series is ``w'x``, ``x = (f1, f2, f3, e)``."""
+def model_weights(
+    series: BookSeries,
+    loadings: FloatArray,
+    dv01_per_bp: float,
+    include_equity: bool = True,
+) -> FloatArray:
+    """Weights ``w`` such that the model series is ``w'x``.
+
+    ``x = (f1, f2, f3, e)`` when ``include_equity`` and ``(f1, f2, f3)`` otherwise.
+
+    Raises:
+        SeriesError: If ``series`` needs the equity component and it is excluded.
+    """
     n_factors = loadings.shape[1]
-    w = np.zeros(n_factors + 1, dtype=np.float64)
-    if series is BookSeries.MARGIN_OUTFLOW:
+    w = np.zeros(n_factors + (1 if include_equity else 0), dtype=np.float64)
+    if series in (BookSeries.MARGIN_OUTFLOW, BookSeries.SWAP_MARGIN_OUTFLOW):
         w[:n_factors] = -dv01_per_bp * BP_PER_DECIMAL * loadings[_node_index(5.0), :]
-        w[n_factors] = EQUITY_FORWARD_UNITS
+        if series is BookSeries.MARGIN_OUTFLOW:
+            if not include_equity:
+                raise SeriesError("the margin outflow needs the equity component")
+            w[n_factors] = EQUITY_FORWARD_UNITS
         return w
     for maturity, market_value, duration in REPO_POOL:
         w[:n_factors] -= market_value * duration * loadings[_node_index(maturity), :]

@@ -2,7 +2,7 @@
 
 The innovations have location zero and covariance ``Sigma``; under the Student-t the
 scale matrix is ``Sigma (nu - 2) / nu``, so the covariance is held at ``Sigma`` for every
-``nu``. The degrees of freedom maximise the profile log-likelihood over ``[2.5, 50]``:
+``nu``. The degrees of freedom maximise the profile log-likelihood over ``[2.5, 200]``:
 a grid search followed by bounded scalar refinement between the neighbours of the best
 grid point. Log-likelihoods are in natural-log units.
 """
@@ -16,8 +16,10 @@ from scipy import optimize, special, stats
 from marginbound.calibration.factors import FloatArray
 
 NU_MIN: Final = 2.5
-NU_MAX: Final = 50.0
+NU_MAX: Final = 200.0
 GRID_STEP: Final = 0.01
+GRID_CHUNK: Final = 512
+"""Grid points evaluated per block, bounding memory at ``GRID_CHUNK * n_obs`` floats."""
 LR_LEVEL: Final = 0.05
 LR_CRITICAL: Final = float(stats.chi2.isf(2.0 * LR_LEVEL, 1))
 """Critical value of the boundary likelihood-ratio test at 5%: 0.5 chi2(0) + 0.5 chi2(1)."""
@@ -99,7 +101,10 @@ def _t_log_likelihood(q: FloatArray, log_det: float, d: int, nu: FloatArray) -> 
         - 0.5 * d * np.log(nu * np.pi)
         - 0.5 * (log_det + d * np.log(c))
     )
-    kernel = np.sum(np.log1p(q[None, :] / (nu_col - 2.0)), axis=1)
+    kernel = np.empty(nu.shape[0], dtype=np.float64)
+    for start in range(0, nu.shape[0], GRID_CHUNK):
+        block = nu_col[start : start + GRID_CHUNK]
+        kernel[start : start + GRID_CHUNK] = np.sum(np.log1p(q[None, :] / (block - 2.0)), axis=1)
     out: FloatArray = n * const - 0.5 * (nu + d) * kernel
     return out
 

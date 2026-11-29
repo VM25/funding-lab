@@ -7,9 +7,11 @@ at zero and chi-square(1), because the Gaussian lies on the boundary of the fami
 Gaussian is rejected at 5% when the statistic exceeds the critical value, and the
 Student-t with the fitted ``nu`` is then adopted; otherwise the Gaussian is adopted.
 
-Coverage rule, reported beside the primary rule: sixteen Kupiec tests per candidate (two
-series, one-day and non-overlapping five-day horizons, four quantile levels) with a
-Holm correction at a family level of 5% per candidate. The Gaussian is adopted if none
+Coverage rule, reported beside the primary rule: sixteen unconditional-coverage tests per
+candidate (two series, one-day and non-overlapping five-day horizons, four quantile
+levels). Each test records the exact two-sided binomial p-value and the asymptotic
+chi-square(1) p-value of the Kupiec statistic; the Holm correction at a family level of
+5% per candidate is applied to the exact binomial p-values. The Gaussian is adopted if none
 of its tests rejects; otherwise the Student-t if none of its tests rejects; otherwise the
 candidate with the smaller largest Kupiec statistic, with the rejection recorded as a
 limitation (an exact tie selects the Gaussian, the simpler candidate).
@@ -97,10 +99,10 @@ def candidate_table(
     tests: Sequence[CoverageTest],
     level: float = FAMILY_LEVEL,
 ) -> CandidateTable:
-    """Apply the Holm correction to the Kupiec p-values of ``tests``."""
+    """Apply the Holm correction to the exact binomial p-values of ``tests``."""
     if not tests:
         raise SelectionError("a candidate table needs at least one test")
-    reject, adjusted = holm([t.result.p_value for t in tests], level)
+    reject, adjusted = holm([t.result.binomial_p_value for t in tests], level)
     return CandidateTable(
         distribution=distribution,
         tests=tuple(tests),
