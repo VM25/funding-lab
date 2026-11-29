@@ -1,5 +1,8 @@
 """External benchmark: QuantLib values of the swap, forward and notes on identical curves.
 
+The swap's parallel-shift repricing and its annuity-style fixed-leg duration are also
+reproduced with QuantLib.
+
 QuantLib dates its curve nodes; the 0.25- and 0.5-year nodes are not whole days at
 Actual/365 (91.25 and 182.5 days). The benchmark curve therefore has a node on every
 calendar day from the valuation date, each carrying the zero rate given by QuantLib's
@@ -303,3 +306,48 @@ def test_payment_dates_match_quantlib_government_bond_calendar() -> None:
         for coupon in note.coupon_dates_after(D(2025, 12, 31)):
             expected = external.adjust(qdate(coupon), ql.Following)
             assert qdate(note.payment_date(coupon, model)) == expected
+
+
+def test_parallel_basis_point_repricing_matches_quantlib() -> None:
+    """Full repricing under a parallel 1 bp shift of the zero curve, up and down, against
+    QuantLib repricing the same swap on the same shifted curves.
+
+    Each value agrees with QuantLib's within the value tolerance, so each value change
+    agrees within the sum of the tolerances of the two values it differences. The annuity
+    agrees with QuantLib's fixed-leg BPS over notional times 1 bp, and QuantLib's central
+    difference -(A(+h) - A(-h)) / (2 h A_0) reproduces the annuity-style fixed-leg duration
+    to its O(h^2) term, (h^2 / 6) sum m^3 alpha P / A_0 (below 2e-7 years; the measured
+    gap is 7.3e-8). The 1e-10 allowance covers round-off: the annuities agree to 1e-14
+    relative, which the central difference divides by 2 h."""
+    h = 1e-4
+    base = reference_context()
+    for swap in (reference_portfolio().swaps[0], reference_portfolio().swaps[0].reversed()):
+        reference = ql_swap(swap, Case("base", base)).NPV()
+        value = swap.value(base)
+        base_tolerance = _value_tolerance(swap.notional, reference)
+        annuities: dict[float, float] = {}
+        for sign in (1.0, -1.0):
+            shifted = base.with_parallel_shift(sign * h)
+            instrument = ql_swap(swap, Case("shifted", shifted))
+            ql_change = instrument.NPV() - reference
+            change = swap.value(shifted) - value
+            tolerance = base_tolerance + _value_tolerance(swap.notional, instrument.NPV())
+            assert abs(change - ql_change) <= tolerance
+            assert sign * swap.sign * ql_change > 0.0
+            annuity = abs(instrument.fixedLegBPS()) / (swap.notional * h)
+            assert annuity == pytest.approx(swap.annuity(shifted), rel=1e-14)
+            annuities[sign] = annuity
+        instrument = ql_swap(swap, Case("base", base))
+        annuity = abs(instrument.fixedLegBPS()) / (swap.notional * h)
+        duration = swap.fixed_leg_modified_duration(base)
+        curve = base.sofr_curve()
+        third = sum(
+            ((p.payment - base.date).days / 365) ** 3
+            * p.accrual
+            * curve.discount_between(base.date, p.payment)
+            for p in swap.periods
+        )
+        bound = h**2 / 6 * third / annuity * 1.001
+        assert bound < 2e-7
+        central = (annuities[-1.0] - annuities[1.0]) / (2 * h * annuity)
+        assert abs(central - duration) <= bound + 1e-10

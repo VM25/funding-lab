@@ -115,9 +115,13 @@ class ToleranceCheck:
 class BucketCheck:
     """A swap's fixed-leg modified duration against its configured bucket.
 
+    The duration is the annuity-style measure of the remaining fixed coupons alone, without
+    the notional; it classifies the swap and is not a risk sensitivity.
+
     Attributes:
         trade_id: Swap.
-        duration_years: Fixed-leg modified duration on the as-of SOFR curve, years.
+        duration_years: Annuity-style fixed-leg modified duration on the as-of SOFR curve,
+            years.
         bucket: Configured bucket.
     """
 
@@ -138,7 +142,8 @@ class InceptionReport:
     Attributes:
         derivative_values: Each trade's value against zero.
         line_values: Each security line's value against its configured opening value.
-        duration_buckets: Each swap's fixed-leg duration against its configured bucket.
+        duration_buckets: Each swap's annuity-style fixed-leg duration against its
+            configured bucket.
     """
 
     derivative_values: tuple[ToleranceCheck, ...]

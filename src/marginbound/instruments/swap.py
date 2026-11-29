@@ -16,6 +16,11 @@ Value at the close of ``t`` of the periods paid after ``t``, for a fixed payer:
 * ``V = PV_float - PV_fixed``; a fixed receiver has the opposite value.
 
 Payment-lag convexity is ignored.
+
+The fixed-leg modified duration that classifies the swap into its independent-amount
+bucket is the annuity-style measure: the duration of the remaining fixed coupons alone,
+without the notional. Rate sensitivities are obtained by full revaluation, never from that
+duration.
 """
 
 from __future__ import annotations
@@ -263,29 +268,40 @@ class OvernightIndexSwap:
         return self.floating_leg_value(context) / (self.notional * annuity)
 
     def node_sensitivities(self, context: ValuationContext) -> tuple[float, ...]:
-        """Value change, USD millions, for a 1 bp rise at each curve node."""
+        """Value change, USD millions, for a 1 bp rise at each curve node.
+
+        Each entry is a full revaluation of the swap with one Treasury node raised by one
+        basis point, less the unshifted value.
+        """
         return node_sensitivities(self.value, context)
 
     def fixed_leg_flows(self, context: ValuationContext) -> tuple[tuple[dt.date, float], ...]:
-        """Fixed coupons paid after the valuation date with the notional repaid at the
-        final payment date: the fixed leg as a fixed-rate bond, USD millions."""
-        flows = [
+        """Fixed coupons ``N K alpha_i`` paid after the valuation date, by payment date,
+        USD millions. No notional is exchanged."""
+        return tuple(
             (p.payment, self.notional * self.fixed_rate * p.accrual)
             for p in self.remaining_periods(context)
-        ]
-        if flows and flows[-1][0] == self.final_payment_date:
-            payment, amount = flows[-1]
-            flows[-1] = (payment, amount + self.notional)
-        return tuple(flows)
+        )
 
     def fixed_leg_modified_duration(self, context: ValuationContext) -> float:
-        """Modified duration in years of the fixed leg on the SOFR curve.
+        """Annuity-style modified duration in years of the fixed leg on the SOFR curve.
 
-        The fixed leg is taken as a fixed-rate bond: the fixed coupons and the notional
-        repaid at the final payment date. ``-(1/B) dB/dy`` under a parallel shift of the
-        continuously compounded SOFR zero curve.
+        The modified duration of the remaining fixed coupons alone, without the notional:
+        ``-(1/A) dA/dy = sum m_i alpha_i P_S(t, pay_i) / sum alpha_i P_S(t, pay_i)`` under a
+        parallel shift ``y`` of the continuously compounded SOFR zero curve, with ``A`` the
+        annuity and ``m_i`` the curve time of each payment. The fixed rate cancels, so the
+        measure is defined at any fixed rate, zero included.
+
+        It classifies the swap into its independent-amount bucket only. The swap's rate
+        sensitivity is :meth:`node_sensitivities`, obtained by full revaluation.
+
+        Raises:
+            InstrumentError: If no period remains.
         """
-        return duration_of_flows(context.sofr_curve(), context.date, self.fixed_leg_flows(context))
+        weights = tuple((p.payment, p.accrual) for p in self.remaining_periods(context))
+        if not weights:
+            raise InstrumentError("fixed-leg duration is undefined without a remaining period")
+        return duration_of_flows(context.sofr_curve(), context.date, weights)
 
     def cash_flows_on(self, day: dt.date, context: ValuationContext) -> tuple[SwapCashFlow, ...]:
         """Payments on the date, positive when received by the fund, USD millions.

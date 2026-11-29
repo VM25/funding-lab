@@ -98,10 +98,11 @@ def open_reference() -> OpenedInstitution:
 def open_plain() -> OpenedInstitution:
     """Opened reference configuration in the plain setting.
 
-    The swaps' zero-rate fixed legs have a duration above five years on the plain curve,
-    outside their configured bucket; the requirements stay at the configured values.
+    The swaps' annuity-style fixed-leg duration is 3.02 years on the plain curve, inside
+    their 2-to-5-year bucket, so the duration-bucket check holds; the requirements stay at
+    the configured values.
     """
-    return open_institution(reference_config(), plain_parameters(), require_duration_buckets=False)
+    return open_institution(reference_config(), plain_parameters())
 
 
 def market_state_on(

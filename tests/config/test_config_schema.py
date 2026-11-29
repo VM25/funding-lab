@@ -269,25 +269,76 @@ def test_forward_settling_inside_the_window_is_rejected(reference: FundConfig) -
 
 
 def test_short_swap_cannot_claim_the_middle_bucket(reference: FundConfig) -> None:
-    """A one-year annual swap has a fixed-leg duration of at most one year."""
+    """A one-year annual swap has one fixed coupon, so a fixed-leg duration of at most one
+    year at any par rate."""
     data = reference.model_dump(mode="json")
     data["trades"][1]["maturity"] = "2027-01-05"
     with pytest.raises(ValidationError, match="duration bucket"):
         FundConfig.model_validate(data)
 
 
-def test_swap_duration_bound_at_the_sanity_par_rate(reference: FundConfig) -> None:
-    """At a 10% par rate a 5-year annual par swap has an annuity of 3.79 years and a 10-year
+def test_swap_annuity_bound_at_the_sanity_par_rate(reference: FundConfig) -> None:
+    """At a 10% par rate a 5-year annual swap has an annuity of 3.79 years and a 10-year
     one 6.14 years, so 4.6e-4 per basis point fits the 5-year swap only."""
     swap = reference.trades[1]
     assert isinstance(swap, OvernightIndexSwap)
-    lower, upper = swap.duration_bounds_years
+    lower, upper = swap.annuity_bounds_years
     assert (round(lower, 2), round(upper, 2)) == (3.79, 5.0)
     data = reference.model_dump(mode="json")
     data["trades"][1]["maturity"] = "2036-01-05"
     data["trades"][1]["duration_bucket"] = "above_5y"
-    with pytest.raises(ValidationError, match=r"4.60 years, outside \[6.14, 10.00\]"):
+    with pytest.raises(ValidationError, match=r"annuity of 4.60 years, outside \[6.14, 10.00\]"):
         FundConfig.model_validate(data)
+
+
+def test_swap_duration_bounds_are_those_of_the_fixed_coupons_alone(
+    reference: FundConfig,
+) -> None:
+    """Annuity-style fixed-leg duration of n = 4.9993 level annual coupons (tenor 1826 days
+    over 365.25): (n + 1) / 2 = 3.00 years at a zero rate and
+    1.1 / 0.1 - n / (1.1^n - 1) = 2.81 years at the 10% sanity bound. With the notional the
+    duration would have been near the annuity (4.6 years); the coupons alone sit well
+    inside the 2-to-5-year bucket. The stated 4.6e-4 per basis point is the annuity of a
+    level curve at 2.84%, whose coupon duration is 2.94 years."""
+    swap = reference.trades[1]
+    assert isinstance(swap, OvernightIndexSwap)
+    n = 1826 / 365.25
+    lower, upper = swap.duration_bounds_years
+    assert upper == pytest.approx((n + 1) / 2, abs=1e-12)
+    assert lower == pytest.approx(1.1 / 0.1 - n / (1.1**n - 1), abs=1e-12)
+    assert (round(lower, 2), round(upper, 2)) == (2.81, 3.0)
+    rate = 0.0284
+    annuity = (1 - (1 + rate) ** -n) / rate
+    duration = (1 + rate) / rate - n / ((1 + rate) ** n - 1)
+    assert annuity == pytest.approx(4.6, abs=1e-3)
+    implied = swap.implied_duration_years
+    assert implied == pytest.approx(duration, abs=1e-3)
+    assert round(implied, 2) == 2.94
+    assert swap.duration_bucket.contains(implied)
+
+
+def test_ten_year_swap_bucket_follows_the_coupon_duration(reference: FundConfig) -> None:
+    """A 10-year annual swap (3653 days, 10.0014 periods): coupon duration 4.72 years at 10%
+    and 5.50 at zero. An annuity
+    of 9.0 years implies a level rate of 1.97% and a duration of 5.34 years, above five;
+    an annuity of 7.0 implies 7.07% and 4.94 years, inside the 2-to-5-year bucket."""
+    data = reference.model_dump(mode="json")
+    data["trades"][1]["maturity"] = "2036-01-05"
+    data["trades"][1]["first_order_sensitivity_per_bp"] = 0.0009
+    with pytest.raises(ValidationError, match=r"duration of 5.34 years, outside the from_2y"):
+        FundConfig.model_validate(data)
+    data["trades"][1]["duration_bucket"] = "above_5y"
+    long_swap = FundConfig.model_validate(data).trades[1]
+    assert isinstance(long_swap, OvernightIndexSwap)
+    assert [round(b, 2) for b in long_swap.duration_bounds_years] == [4.72, 5.5]
+    assert round(long_swap.implied_duration_years, 2) == 5.34
+    data["trades"][1]["first_order_sensitivity_per_bp"] = 0.0007
+    with pytest.raises(ValidationError, match=r"duration of 4.94 years, outside the above_5y"):
+        FundConfig.model_validate(data)
+    data["trades"][1]["duration_bucket"] = "from_2y_to_5y"
+    accepted = FundConfig.model_validate(data).trades[1]
+    assert isinstance(accepted, OvernightIndexSwap)
+    assert accepted.duration_bucket.value == "from_2y_to_5y"
 
 
 REQUIRED_FIELD_PATHS = (

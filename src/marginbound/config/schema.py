@@ -17,6 +17,7 @@ import calendar
 import datetime as dt
 import itertools
 import json
+import math
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
@@ -40,10 +41,15 @@ DayIndex = Annotated[int, Field(ge=0)]
 Years = Annotated[float, Field(ge=0.0, le=100.0, allow_inf_nan=False)]
 
 SWAP_PAR_RATE_SANITY_BOUND = 0.10
-"""Largest par rate (decimal, annual) used to bound a swap's fixed-leg modified duration.
+"""Largest par rate (decimal, annual) used to bound a swap's annuity and fixed-leg duration.
 
-Ten percent lies well above any observed USD SOFR par swap rate; at this bound a 10-year
-annual par swap has a fixed-leg duration of at least 6.14 years."""
+Ten percent lies well above any observed USD SOFR par swap rate. At this bound a 10-year
+annual swap has an annuity of 6.14 years and an annuity-style fixed-leg modified duration
+(fixed coupons alone) of 4.73 years; at a zero rate these are 10 and 5.5 years."""
+
+_IMPLIED_RATE_ITERATIONS = 100
+"""Bisection steps solving a level par rate from an annuity; the bracket narrows to below
+1e-30 of the sanity bound, beyond double precision."""
 
 BASIS_POINT = 1e-4
 
@@ -77,7 +83,9 @@ class SwapPosition(StrEnum):
 class DurationBucket(StrEnum):
     """Fixed-leg modified-duration bucket of a swap, measured on the as-of curve.
 
-    Below 2 years; from 2 to 5 years inclusive; above 5 years.
+    The duration is the annuity-style measure: the modified duration of the remaining fixed
+    coupons alone, without the notional. Below 2 years; from 2 to 5 years inclusive; above
+    5 years.
     """
 
     BELOW_2Y = "below_2y"
@@ -484,6 +492,52 @@ class EquityForward(_Model):
     settlement_date: dt.date
 
 
+def _level_annuity(rate: float, tenor_years: float, periods_per_year: float) -> float:
+    """Annuity in years of ``n = tenor f`` level periods at an annual par rate, ``f`` a year.
+
+    ``(1 - (1 + r)^(-n)) / (r f)`` with ``r`` the rate per period; ``n / f`` at a zero rate.
+    """
+    periods = tenor_years * periods_per_year
+    per_period = rate / periods_per_year
+    if per_period == 0.0:
+        return periods / periods_per_year
+    return (1.0 - math.pow(1.0 + per_period, -periods)) / per_period / periods_per_year
+
+
+def _level_coupon_duration(rate: float, tenor_years: float, periods_per_year: float) -> float:
+    """Modified duration in years of ``n = tenor f`` level coupons at an annual rate.
+
+    ``((1 + r) / r - n / ((1 + r)^n - 1)) / f`` with ``r`` the rate per period, the
+    discounted mean payment time; ``(n + 1) / (2 f)`` at a zero rate.
+    """
+    periods = tenor_years * periods_per_year
+    per_period = rate / periods_per_year
+    if per_period == 0.0:
+        return (periods + 1.0) / (2.0 * periods_per_year)
+    growth = math.pow(1.0 + per_period, periods)
+    return ((1.0 + per_period) / per_period - periods / (growth - 1.0)) / periods_per_year
+
+
+def _implied_level_rate(annuity: float, tenor_years: float, periods_per_year: float) -> float:
+    """Level annual rate in [0, sanity bound] whose annuity is closest to the given one.
+
+    The annuity falls strictly as the rate rises, so bisection converges; an annuity
+    outside the range of the bracket returns the nearer end.
+    """
+    low, high = 0.0, SWAP_PAR_RATE_SANITY_BOUND
+    if annuity >= _level_annuity(low, tenor_years, periods_per_year):
+        return low
+    if annuity <= _level_annuity(high, tenor_years, periods_per_year):
+        return high
+    for _ in range(_IMPLIED_RATE_ITERATIONS):
+        middle = 0.5 * (low + high)
+        if _level_annuity(middle, tenor_years, periods_per_year) > annuity:
+            low = middle
+        else:
+            high = middle
+    return 0.5 * (low + high)
+
+
 class OvernightIndexSwap(_Model):
     """USD SOFR overnight-index swap with the fixed rate set to the as-of par rate.
 
@@ -511,9 +565,11 @@ class OvernightIndexSwap(_Model):
     float_index: Literal["sofr_compounded"]
     fixed_rate_rule: Literal["as_of_par"]
     duration_bucket: DurationBucket
-    """Fixed-leg modified-duration bucket on the as-of curve, fixed for the horizon."""
+    """Bucket of the annuity-style fixed-leg modified duration (fixed coupons alone, without
+    the notional) on the as-of curve, fixed for the horizon."""
     first_order_sensitivity_per_bp: Annotated[float, Field(gt=0.0, lt=1e-2, allow_inf_nan=False)]
-    """Value change per unit notional per basis point of par rate; a first-order figure."""
+    """Value change per unit notional per basis point of par rate (the annuity times 1e-4);
+    a first-order figure."""
 
     @model_validator(mode="after")
     def _consistent_terms(self) -> Self:
@@ -527,16 +583,19 @@ class OvernightIndexSwap(_Model):
                 f"{lower:.2f} and {upper:.2f} years at par rates up to "
                 f"{SWAP_PAR_RATE_SANITY_BOUND:.0%})"
             )
-        implied = self.first_order_sensitivity_per_bp / BASIS_POINT
-        if not lower <= implied <= upper:
+        annuity = self.first_order_sensitivity_per_bp / BASIS_POINT
+        annuity_lower, annuity_upper = self.annuity_bounds_years
+        if not annuity_lower <= annuity <= annuity_upper:
             raise ValueError(
-                f"sensitivity implies a modified duration of {implied:.2f} years, outside "
-                f"[{lower:.2f}, {upper:.2f}] for a tenor of {self.tenor_years:.2f} years"
+                f"sensitivity implies an annuity of {annuity:.2f} years, outside "
+                f"[{annuity_lower:.2f}, {annuity_upper:.2f}] for a tenor of "
+                f"{self.tenor_years:.2f} years"
             )
+        implied = self.implied_duration_years
         if not self.duration_bucket.contains(implied):
             raise ValueError(
-                f"sensitivity implies a modified duration of {implied:.2f} years, outside the "
-                f"{self.duration_bucket.value} bucket"
+                f"sensitivity implies a fixed-leg modified duration of {implied:.2f} years, "
+                f"outside the {self.duration_bucket.value} bucket"
             )
         return self
 
@@ -546,17 +605,51 @@ class OvernightIndexSwap(_Model):
         return (self.maturity - self.effective.date).days / 365.25
 
     @property
-    def duration_bounds_years(self) -> tuple[float, float]:
-        """Range of the fixed-leg modified duration of a par swap of this tenor.
+    def fixed_periods_per_year(self) -> float:
+        """Fixed-leg periods a year."""
+        return 12 / self.fixed_frequency_months
 
-        For a par fixed leg the modified duration equals the annuity factor. It is largest
-        (the tenor) at a zero rate and smallest at the sanity bound on par rates.
+    @property
+    def annuity_bounds_years(self) -> tuple[float, float]:
+        """Range of the annuity of a swap of this tenor on a level curve, years.
+
+        The annuity is the par-rate sensitivity per unit notional. It is largest (the tenor)
+        at a zero rate and smallest at the sanity bound on par rates.
         """
-        periods_per_year = 12 / self.fixed_frequency_months
-        periods = self.tenor_years * periods_per_year
-        rate = SWAP_PAR_RATE_SANITY_BOUND / periods_per_year
-        annuity = (1.0 - (1.0 + rate) ** (-periods)) / rate / periods_per_year
-        return annuity, self.tenor_years
+        return (
+            _level_annuity(
+                SWAP_PAR_RATE_SANITY_BOUND, self.tenor_years, self.fixed_periods_per_year
+            ),
+            self.tenor_years,
+        )
+
+    @property
+    def duration_bounds_years(self) -> tuple[float, float]:
+        """Range of the annuity-style fixed-leg modified duration of a swap of this tenor.
+
+        The duration of the fixed coupons alone on a level curve: largest at a zero rate,
+        where it is the mean payment time ``(n + 1) / (2 f)`` for ``n`` periods at ``f`` a
+        year, and smallest at the sanity bound on par rates.
+        """
+        periods_per_year = self.fixed_periods_per_year
+        return (
+            _level_coupon_duration(SWAP_PAR_RATE_SANITY_BOUND, self.tenor_years, periods_per_year),
+            _level_coupon_duration(0.0, self.tenor_years, periods_per_year),
+        )
+
+    @property
+    def implied_duration_years(self) -> float:
+        """Annuity-style fixed-leg modified duration implied by the stated sensitivity.
+
+        The level par rate whose annuity equals the stated sensitivity over one basis
+        point, clamped to the range from zero to the sanity bound, gives the duration of the
+        fixed coupons alone on that level curve.
+        """
+        periods_per_year = self.fixed_periods_per_year
+        rate = _implied_level_rate(
+            self.first_order_sensitivity_per_bp / BASIS_POINT, self.tenor_years, periods_per_year
+        )
+        return _level_coupon_duration(rate, self.tenor_years, periods_per_year)
 
     @property
     def first_period_end(self) -> dt.date:

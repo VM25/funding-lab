@@ -56,10 +56,11 @@ def test_zero_rates_strike_and_ten_percent_rise() -> None:
     assert by_dealer["dealer_b"].value(moved) == pytest.approx(-1.0, abs=1e-12)
 
 
-def test_forward_stays_at_zero_along_a_zero_innovation_path() -> None:
-    """With the SOFR zero rate equal to r_cc at every maturity (Treasury nodes at r_cc,
-    zero spread), K P_S(t, T_F) = S_0 e^(r_cc (t - t_0)/365), which is the index on the
-    zero-innovation path, so the value stays at zero on every grid day."""
+def test_forward_is_constant_where_the_zero_rate_equals_the_overnight_rate() -> None:
+    """The special case of the no-innovation path in which cost of carry vanishes: with
+    the SOFR zero rate equal to r_cc at every maturity (Treasury nodes at r_cc, zero
+    spread), K P_S(t, T_F) = S_0 e^(r_cc (t - t_0)/365), which is the index on the
+    no-innovation path, so the value stays at zero on every grid day."""
     r_on = 0.03685
     r_cc = continuous_overnight_rate(r_on)
     initial = flat_state(r_cc, overnight_rate=r_on)
@@ -72,6 +73,52 @@ def test_forward_stays_at_zero_along_a_zero_innovation_path() -> None:
             assert abs(forward.value(context.with_state(state))) <= 1e-12
     forward = portfolio.forwards[0]
     assert forward.strike == pytest.approx(100.0 * math.exp(r_cc * 92 / 365), rel=1e-15)
+
+
+def test_no_innovation_value_path_on_the_reference_curve() -> None:
+    """With no innovation the index is S_0 e^(r_cc tau), tau = (t - t_0) / 365 in calendar
+    days, and the node rates are unchanged, so the value moves only through cost of carry:
+
+        V_t = sign N (e^(r_cc tau) - exp(z_S(m_0) m_0 - z_S(m_t) m_t)),
+
+    m_t = (T_F - t) / 365 and z_S the SOFR zero rate. On the reference curve m_0 = 92/365
+    lies just past the 0.25-year knot, where z_S(m_0) = 3.73430% is below
+    r_cc = 3.73599%; from day 1 on, m_t < 0.25 and z_S = r_cc on the flat short segment, so
+    V_t = sign N e^(r_cc tau) (1 - e^((z_S(m_0) - r_cc) m_0)): about -0.0000854 (dealer A)
+    and -0.0000427 (dealer B) on day 1, then carried at r_cc, -0.0000859 and -0.0000429 on
+    day 40. The value is constant only where the zero rate to settlement equals r_cc."""
+    context = reference_context()
+    curve = context.sofr_curve()
+    initial = context.state
+    r_cc = initial.r_cc
+    path = flat_path(initial, simulation_grid(reference_config().time))
+    m_0 = (SETTLEMENT - AS_OF).days / 365
+    z_0 = curve.zero_rate(m_0)
+    assert z_0 == pytest.approx(0.0373430, abs=5e-8)
+    assert r_cc == pytest.approx(0.0373599, abs=5e-8)
+    for forward in reference_portfolio().forwards:
+        notional = forward.sign * forward.notional
+        for state in path:
+            tau = (state.date - AS_OF).days / 365
+            m_t = (SETTLEMENT - state.date).days / 365
+            expected = notional * (
+                math.exp(r_cc * tau) - math.exp(z_0 * m_0 - curve.zero_rate(m_t) * m_t)
+            )
+            value = forward.value(context.with_state(state))
+            assert value == pytest.approx(expected, abs=1e-9)
+            if state.day >= 1:
+                assert m_t < 0.25 and curve.zero_rate(m_t) == r_cc
+                carried = notional * math.exp(r_cc * tau) * -math.expm1((z_0 - r_cc) * m_0)
+                assert value == pytest.approx(carried, abs=1e-9)
+    day_1 = context.with_state(path[1])
+    day_40 = context.with_state(path[40])
+    by_dealer = {f.dealer: f for f in reference_portfolio().forwards}
+    assert by_dealer["dealer_a"].value(day_1) == pytest.approx(-0.0000854, abs=1e-7)
+    assert by_dealer["dealer_b"].value(day_1) == pytest.approx(-0.0000427, abs=1e-7)
+    assert by_dealer["dealer_a"].value(day_40) == pytest.approx(-0.0000859, abs=1e-7)
+    assert by_dealer["dealer_b"].value(day_40) == pytest.approx(-0.0000429, abs=1e-7)
+    assert round(by_dealer["dealer_a"].value(day_1), 5) == -0.00009
+    assert round(by_dealer["dealer_b"].value(day_1), 5) == -0.00004
 
 
 def test_reference_strike_and_inception_value() -> None:

@@ -8,6 +8,16 @@ The forward is on ``n = N / S_0`` index units, with ``N`` the inception notional
 The inception strike ``K = S_0 / P_S(t_0, T_F)`` gives zero value at inception. At
 settlement the fund receives ``sign n (S_T - K)``; from the settlement close on the value
 is zero.
+
+With no innovation the index grows at the overnight rate, ``S_t = S_0 e^(r_cc tau)`` with
+``tau`` the calendar days from inception over 365, and the curve's node rates are
+unchanged. The value then changes only through cost of carry, the passage of time along
+the curve to the settlement date:
+
+    ``V_t = sign N (e^(r_cc tau) - P_S(t, T_F) / P_S(t_0, T_F))``.
+
+It is constant only where the SOFR zero rate to the settlement date equals the overnight
+rate ``r_cc`` at every remaining maturity.
 """
 
 from __future__ import annotations

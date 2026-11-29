@@ -9,9 +9,10 @@ configured location, the quantity ``market value / dirty value per unit`` at the
 close: face in USD millions for a note, index units for the equity line.
 
 The configuration's opening feasibility report and the instruments' inception checks are
-run first. Nothing is ever adjusted to pass them: a failing opening raises
-OpeningInfeasibleError carrying both reports. The first reconciliation then runs on the
-opened state.
+run first. The report counts opening accrued interest on repo as a liability, as the
+ledger does, so its NAV and leverage are the ledger's. Nothing is ever adjusted to pass
+them: a failing opening raises OpeningInfeasibleError carrying both reports. The first
+reconciliation then runs on the opened state.
 """
 
 from __future__ import annotations
@@ -181,10 +182,11 @@ def open_institution(
         configuration: Fund configuration.
         parameters: Parameter file giving the as-of Treasury curve, overnight rate and
             synthetic SOFR spread.
-        require_duration_buckets: When True, a swap whose fixed-leg duration on the as-of
-            SOFR curve falls outside its configured independent-amount bucket makes the
-            opening infeasible. A setting that fixes the independent-amount requirements
-            regardless of the curve passes False; the check is still reported.
+        require_duration_buckets: When True, a swap whose annuity-style fixed-leg
+            modified duration (fixed coupons alone) on the as-of SOFR curve falls outside
+            its configured independent-amount bucket makes the opening infeasible. A
+            setting that fixes the independent-amount requirements regardless of the curve
+            may pass False; the check is still computed and reported.
 
     Raises:
         OpeningInfeasibleError: If a feasibility check or an inception check fails.

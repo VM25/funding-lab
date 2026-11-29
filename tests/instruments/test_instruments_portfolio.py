@@ -21,6 +21,8 @@ D = dt.date
 
 
 def test_reference_inception_report_passes() -> None:
+    """Every check passes; each swap's annuity-style fixed-leg duration (fixed coupons
+    alone) is 2.9533 years on the as-of SOFR curve, inside the 2-to-5-year bucket."""
     report = reference_portfolio().inception_report(reference_context())
     assert report.passed
     assert report.failures() == ()
@@ -29,6 +31,8 @@ def test_reference_inception_report_passes() -> None:
     assert [c.item for c in report.line_values] == ["T2", "T5", "T10", "EQ"]
     assert all(abs(c.difference) <= 1e-9 for c in report.line_values)
     assert all(c.bucket is DurationBucket.FROM_2Y_TO_5Y for c in report.duration_buckets)
+    assert [c.trade_id for c in report.duration_buckets] == ["A-OIS", "B-OIS"]
+    assert all(c.duration_years == pytest.approx(2.9533, abs=1e-4) for c in report.duration_buckets)
 
 
 def test_failed_bucket_is_reported() -> None:

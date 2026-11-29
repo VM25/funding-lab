@@ -17,9 +17,15 @@ from institution_settings import (
     superseded_pledge_config,
 )
 
+from marginbound.calibration.parameters import ParameterFile
+from marginbound.config.schema import FundConfig
 from marginbound.institution.accounts import FREE_CASH, Account, AccountType
 from marginbound.institution.inventory import FREE, REPO_POOL, custodian
-from marginbound.institution.opening import OpeningInfeasibleError, open_institution
+from marginbound.institution.opening import (
+    OpenedInstitution,
+    OpeningInfeasibleError,
+    open_institution,
+)
 from marginbound.institution.state import LiquidityFailureRecord, StateError
 from marginbound.instruments.treasury import PRICE_BASIS
 
@@ -115,8 +121,10 @@ def test_superseded_pledge_is_refused_with_its_deficits() -> None:
 def test_plain_opening_has_round_values() -> None:
     """Zero rates: dirty prices are 100, so face equals market value (T2 30, T5 40, T10 20);
     coupons and swap fixed rates are zero; the independent-amount requirements stay at the
-    configured 3.60 and 2.10, although the zero-coupon fixed legs have a duration of
-    1834 / 365 = 5.0247 years on the plain curve."""
+    configured 3.60 and 2.10. Every discount factor is one, so the annuity-style fixed-leg
+    duration is the accrual-weighted mean payment time,
+    (372 x 365 + 737 x 365 + 1105 x 366 + 1470 x 367 + 1834 x 364) / (365 x 1827)
+    = 2016281 / 666855 = 3.0236 years, inside the 2-to-5-year bucket."""
     opened = open_plain()
     state = opened.state
     assert state.nav() == pytest.approx(100.0, abs=TOLERANCE)
@@ -129,18 +137,124 @@ def test_plain_opening_has_round_values() -> None:
     }
     assert requirements[DEALER_A] == pytest.approx(3.60, abs=1e-12)
     assert requirements[DEALER_B] == pytest.approx(2.10, abs=1e-12)
-    durations = [check.duration_years for check in opened.report.inception.duration_buckets]
-    assert all(math.isclose(d, 1834 / 365, abs_tol=1e-12) for d in durations)
+    checks = opened.report.inception.duration_buckets
+    assert all(math.isclose(c.duration_years, 2016281 / 666855, abs_tol=1e-12) for c in checks)
+    assert all(check.passed for check in checks)
 
 
-def test_plain_opening_with_bucket_check_is_refused() -> None:
-    """The bucket check, required by default, fails on the plain curve and is named."""
+def test_plain_opening_passes_the_bucket_check() -> None:
+    """With the bucket check required (the default) the plain setting opens: its 3.0236-year
+    duration is in the configured bucket, and the opened state equals the one opened
+    with the check switched off."""
+    required = open_institution(reference_config(), plain_parameters())
+    assert required.report.inception.passed
+    relaxed = open_institution(
+        reference_config(), plain_parameters(), require_duration_buckets=False
+    )
+    assert required.state.nav() == pytest.approx(relaxed.state.nav(), abs=TOLERANCE)
+    assert required.state.ledger.total_assets() == pytest.approx(
+        relaxed.state.ledger.total_assets(), abs=TOLERANCE
+    )
+
+
+def _level_parameters(rate: float) -> ParameterFile:
+    """The calibrated parameter file with every Treasury node at one rate; the short
+    spread is restated as r_cc - z(0.25), as the spread model requires."""
+    base = reference_parameters()
+    as_of = base.as_of.model_copy(
+        update={
+            "node_values": tuple(rate for _ in base.as_of.node_values),
+            "short_spread": base.as_of.overnight.r_cc - rate,
+        }
+    )
+    return base.model_copy(update={"as_of": as_of})
+
+
+def test_bucket_check_fails_and_is_named_on_a_steep_curve() -> None:
+    """Treasury nodes at 70%, so the SOFR zero rate is about 70% from one year on:
+    discount factors fall by about e^-0.7 a year, so the coupons' duration falls below two
+    years and the 2-to-5-year bucket fails for
+    both swaps. Only the bucket checks fail; switched off, the opening goes ahead and still
+    reports them."""
+    parameters = _level_parameters(0.70)
     with pytest.raises(OpeningInfeasibleError) as caught:
-        open_institution(reference_config(), plain_parameters())
+        open_institution(reference_config(), parameters)
     assert set(caught.value.failures) == {
         "inception.duration_bucket.A-OIS",
         "inception.duration_bucket.B-OIS",
     }
+    durations = [check.duration_years for check in caught.value.inception.duration_buckets]
+    assert all(1.5 < d < 2.0 for d in durations)
+    opened = open_institution(reference_config(), parameters, require_duration_buckets=False)
+    assert not any(check.passed for check in opened.report.inception.duration_buckets)
+    assert opened.report.reconciliation.passed
+
+
+def _with_opening_accrued_interest() -> FundConfig:
+    """Reference configuration with 0.02, 0.03 and 0.05 accrued on the overnight, term_1
+    and term_2 repo tranches at the as-of close."""
+    data = reference_config().model_dump(mode="json")
+    accrued = {"overnight": 0.02, "term_1": 0.03, "term_2": 0.05}
+    for tranche in data["repo"]["tranches"]:
+        tranche["opening_accrued_interest"] = accrued[tranche["tranche_id"]]
+    return FundConfig.model_validate(data)
+
+
+def _assert_report_matches_ledger(opened: OpenedInstitution) -> None:
+    state = opened.state
+    ledger = state.ledger
+    report = opened.report.feasibility
+    sheet = report.balance_sheet
+    configuration = state.configuration
+    assert sheet.total_assets == pytest.approx(ledger.total_assets(), abs=TOLERANCE)
+    assert sheet.total_liabilities == pytest.approx(ledger.total_liabilities(), abs=TOLERANCE)
+    assert sheet.nav == pytest.approx(state.nav(), abs=TOLERANCE)
+    leverage = state.leverage()
+    assert sheet.leverage is not None and leverage is not None
+    assert sheet.leverage == pytest.approx(leverage, abs=TOLERANCE)
+    threshold = configuration.failure.insolvency_nav_threshold
+    assert report.check("balance_sheet.nav").surplus == pytest.approx(
+        state.nav() - threshold, abs=TOLERANCE
+    )
+    condition = report.check("standby.nav_condition")
+    fraction = configuration.standby.min_nav_fraction
+    assert condition.requirement == pytest.approx(fraction * state.nav(), abs=TOLERANCE)
+    assert condition.surplus == pytest.approx((1.0 - fraction) * state.nav(), abs=TOLERANCE)
+    owed = sum(
+        ledger.balance(Account(AccountType.REPO_PRINCIPAL, t.tranche_id))
+        + ledger.balance(Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, t.tranche_id))
+        for t in configuration.repo.tranches
+    )
+    assert report.check("repo.coverage").requirement == pytest.approx(owed, abs=TOLERANCE)
+
+
+def test_opening_accrued_interest_agrees_with_the_ledger() -> None:
+    """With 0.10 of repo interest accrued at the as-of close the configuration's report and
+    the ledger opening agree to 1e-9: assets 140.00, liabilities 40.10, NAV 99.90, leverage
+    1.401401, and the NAV-dependent margins (NAV 99.90 above the zero threshold, standby
+    condition 29.97 above 0.7 x 99.90) and the repo requirement 40.10."""
+    opened = open_institution(_with_opening_accrued_interest(), reference_parameters())
+    _assert_report_matches_ledger(opened)
+    state = opened.state
+    assert state.nav() == pytest.approx(99.90, abs=TOLERANCE)
+    assert state.ledger.total_liabilities() == pytest.approx(40.10, abs=TOLERANCE)
+    assert state.leverage() == pytest.approx(140.0 / 99.90, abs=TOLERANCE)
+    accrued = Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, "term_2")
+    assert state.ledger.balance(accrued) == pytest.approx(0.05, abs=TOLERANCE)
+    assert opened.report.reconciliation.passed
+
+
+def test_reference_opening_agrees_with_the_ledger() -> None:
+    """Regression: without accrued interest the reference opening is unchanged, NAV 100.00,
+    leverage 1.40, standby condition 30.00 above 70.00, and the report equals the ledger."""
+    opened = open_reference()
+    _assert_report_matches_ledger(opened)
+    report = opened.report.feasibility
+    assert report.balance_sheet.repo_accrued_interest == 0.0
+    assert report.balance_sheet.nav == pytest.approx(100.0, abs=1e-12)
+    assert report.balance_sheet.leverage == pytest.approx(1.40, abs=1e-12)
+    assert report.check("standby.nav_condition").surplus == pytest.approx(30.0, abs=1e-12)
+    assert report.check("repo.coverage").requirement == pytest.approx(40.0, abs=1e-12)
 
 
 def test_daily_summary_is_plain_data() -> None:
