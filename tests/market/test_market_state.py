@@ -104,6 +104,27 @@ def test_step_with_innovations_premium_and_addon() -> None:
     )
 
 
+def test_overnight_addon_is_a_level_over_the_base_rate() -> None:
+    """Two days at a 50 bp add-on stay at 3.685% + 0.50% = 4.185%, not 4.685%; a day
+    without an add-on returns to the base 3.685%. Carry over each gap uses the rate in
+    force on the earlier date."""
+    state = as_of_state()
+    first = step(state, ZERO, 0.0, D(2026, 1, 2), overnight_addon=0.005)
+    second = step(first, ZERO, 0.0, D(2026, 1, 5), overnight_addon=0.005)
+    third = step(second, ZERO, 0.0, D(2026, 1, 6))
+    assert first.overnight_rate == pytest.approx(0.04185, abs=1e-17)
+    assert second.overnight_rate == pytest.approx(0.04185, abs=1e-17)
+    assert second.overnight_addon == 0.005
+    assert second.base_overnight_rate == 0.03685
+    assert third.overnight_rate == 0.03685
+    assert third.overnight_addon == 0.0
+    assert third.equity_index == pytest.approx(
+        second.equity_index * math.exp(continuous_overnight_rate(0.04185) / 365), rel=1e-15
+    )
+    with pytest.raises(MarketStateError):
+        dataclasses.replace(state, overnight_addon=math.nan)
+
+
 def test_step_rejects_bad_inputs() -> None:
     state = as_of_state()
     with pytest.raises(MarketStateError):

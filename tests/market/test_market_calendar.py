@@ -143,7 +143,13 @@ def test_business_days_listing() -> None:
 DATES = st.dates(min_value=D(2019, 1, 1), max_value=D(2035, 12, 31))
 
 
-@given(DATES, st.integers(min_value=-300, max_value=300))
+# Rule coverage runs 2018-01-01 to 2036-12-31. A move of 300 business days spans at
+# most about 440 calendar days, so start dates keep a margin of more than 540 days
+# from either end and every walk stays inside coverage.
+ROUND_TRIP_DATES = st.dates(min_value=D(2019, 7, 1), max_value=D(2035, 6, 30))
+
+
+@given(ROUND_TRIP_DATES, st.integers(min_value=-300, max_value=300))
 def test_add_business_days_round_trip(day: dt.date, n: int) -> None:
     cal = calendar()
     start = cal.adjust(day, FOLLOWING)

@@ -2,8 +2,10 @@
 
 The state holds the Treasury zero rates at the curve nodes (continuously compounded
 decimals), the equity total-return index level and the overnight rate ``r_on`` (simple,
-ACT/360 decimal). Its continuously compounded ACT/365 equivalent is
-``r_cc = 365 ln(1 + r_on / 360)``.
+ACT/360 decimal). The overnight rate in force is the base rate plus a funding-spread
+add-on; the add-on is a level relative to the base rate, set for the days it applies, and
+does not accumulate from one day to the next. The continuously compounded ACT/365
+equivalent of the rate in force is ``r_cc = 365 ln(1 + r_on / 360)``.
 
 One step to the next business day, ``g`` calendar days later:
 
@@ -11,8 +13,8 @@ One step to the next business day, ``g`` calendar days later:
 * ``ln S`` increases by ``r_cc g / 365 + mu g / 365 + e``, with ``r_cc`` from the
   overnight rate in force over the gap, ``mu`` the equity risk premium (continuously
   compounded, per year) and ``e`` the equity log-return innovation;
-* the overnight rate is unchanged unless an add-on is passed, which takes effect from
-  the new date.
+* the base overnight rate is unchanged; the add-on in force on the new date is the one
+  passed to the step (zero unless stated), whatever the add-on of the previous date.
 """
 
 from __future__ import annotations
@@ -55,16 +57,19 @@ class MarketState:
         day: Grid day index; 0 is the as-of date.
         node_rates: Treasury zero rate at each node, continuously compounded decimals.
         equity_index: Equity total-return index level.
-        overnight_rate: Overnight rate ``r_on``, simple ACT/360 decimal.
+        base_overnight_rate: Base overnight rate, simple ACT/360 decimal.
         node_maturities_years: Node maturities of ``node_rates``, years.
+        overnight_addon: Funding-spread add-on in force on the date, a level relative to
+            the base overnight rate, simple ACT/360 decimal.
     """
 
     date: dt.date
     day: int
     node_rates: tuple[float, ...]
     equity_index: float
-    overnight_rate: float
+    base_overnight_rate: float
     node_maturities_years: tuple[float, ...] = TREASURY_NODE_YEARS
+    overnight_addon: float = 0.0
 
     def __post_init__(self) -> None:
         if self.day < 0:
@@ -77,8 +82,10 @@ class MarketState:
             raise MarketStateError("node rates must be finite")
         if not (math.isfinite(self.equity_index) and self.equity_index > 0.0):
             raise MarketStateError("equity index must be finite and positive")
-        if not (math.isfinite(self.overnight_rate) and self.overnight_rate > -MONEY_MARKET_DAYS):
-            raise MarketStateError("overnight rate must be finite and above -360")
+        if not (math.isfinite(self.base_overnight_rate) and math.isfinite(self.overnight_addon)):
+            raise MarketStateError("base overnight rate and add-on must be finite")
+        if not self.overnight_rate > -MONEY_MARKET_DAYS:
+            raise MarketStateError("overnight rate in force must be above -360")
 
     @classmethod
     def from_parameters(
@@ -100,13 +107,18 @@ class MarketState:
             day=0,
             node_rates=tuple(as_of.node_values),
             equity_index=equity_index,
-            overnight_rate=r_on,
+            base_overnight_rate=r_on,
             node_maturities_years=tuple(parameters.node_maturities_years),
         )
 
     @property
+    def overnight_rate(self) -> float:
+        """Overnight rate in force: base rate plus add-on, simple ACT/360 decimal."""
+        return self.base_overnight_rate + self.overnight_addon
+
+    @property
     def r_cc(self) -> float:
-        """Continuously compounded ACT/365 equivalent of the overnight rate."""
+        """Continuously compounded ACT/365 equivalent of the overnight rate in force."""
         return continuous_overnight_rate(self.overnight_rate)
 
     @property
@@ -140,8 +152,9 @@ def step(
         next_date: Date of the next grid day.
         equity_premium: Equity risk premium, continuously compounded decimal per year,
             accrued over calendar days / 365.
-        overnight_addon: Change of the overnight rate taking effect from ``next_date``,
-            simple ACT/360 decimal; carry over the gap uses the rate of ``state``.
+        overnight_addon: Add-on in force on ``next_date``, a level relative to the base
+            overnight rate (not a change from the add-on of ``state``), simple ACT/360
+            decimal; carry over the gap uses the rate in force on ``state``'s date.
 
     Raises:
         MarketStateError: If ``next_date`` does not follow the state's date or an input
@@ -161,8 +174,9 @@ def step(
         day=state.day + 1,
         node_rates=tuple(r + dr for r, dr in zip(state.node_rates, node_changes, strict=True)),
         equity_index=state.equity_index * math.exp(log_return),
-        overnight_rate=state.overnight_rate + overnight_addon,
+        base_overnight_rate=state.base_overnight_rate,
         node_maturities_years=state.node_maturities_years,
+        overnight_addon=overnight_addon,
     )
 
 
