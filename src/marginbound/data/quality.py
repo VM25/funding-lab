@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict
 
 from marginbound.data.manifest import SourceRecord, SourceStatus, sha256_file
 from marginbound.data.normalize import NUMBER_PATTERN, RawLayout, marker_mask
+from marginbound.data.sample import AbsenceClassification
 from marginbound.data.sources import DateWindow
 
 RATE_LOWER: Final = -0.01
@@ -153,11 +154,19 @@ def check_missing(
     return _result(name, GateStatus.PASS, detail)
 
 
-def check_dates(name: str, frame: pl.DataFrame, window: DateWindow) -> GateResult:
+def check_dates(
+    name: str,
+    frame: pl.DataFrame,
+    window: DateWindow,
+    *,
+    raw_dates: pl.Series | None = None,
+) -> GateResult:
     """Check that dates are non-null, strictly increasing, unique and inside ``window``.
 
     A warning is issued if the first or last date is more than ``MAX_EDGE_GAP_DAYS``
-    from the corresponding window bound.
+    from the corresponding window bound. If ``raw_dates`` (the dates of every parsed
+    raw row) is given, the number of raw rows dated outside ``window`` is reported as
+    information; it does not affect the status.
     """
     if frame.height == 0:
         return _result(name, GateStatus.FAIL, "no rows")
@@ -181,6 +190,13 @@ def check_dates(name: str, frame: pl.DataFrame, window: DateWindow) -> GateResul
     first = as_date(dates.min())
     last = as_date(dates.max())
     detail = f"{frame.height} dates {first}..{last}"
+    if raw_dates is not None:
+        before = int((raw_dates < window.start).sum())
+        after = int((raw_dates > window.end).sum())
+        detail += (
+            f"; {before + after} of {raw_dates.len()} raw rows outside the window "
+            f"({before} before, {after} after)"
+        )
     head_gap = (first - window.start).days
     tail_gap = (window.end - last).days
     if head_gap > MAX_EDGE_GAP_DAYS or tail_gap > MAX_EDGE_GAP_DAYS:
@@ -388,3 +404,44 @@ def check_outliers(
     if unassessed:
         detail += f"; zero or undefined robust scale, not assessed: {unassessed}"
     return _result(name, GateStatus.WARN, detail)
+
+
+def _dates(days: Sequence[date]) -> str:
+    return "[" + ", ".join(d.isoformat() for d in days) + "]"
+
+
+def check_absences(name: str, absences: AbsenceClassification) -> GateResult:
+    """Check the closure and missing-date classification of the model series.
+
+    Fails when any series has more than ``absences.max_missing`` missing dates. Warns
+    when any series has a missing date (merged into the next observation and flagged)
+    or an observation on a listed closure. Every missing date is listed.
+    """
+    parts: list[str] = []
+    for series in absences.series.values():
+        part = (
+            f"{series.series} [{series.calendar}]: {len(series.closures)} closures, "
+            f"{len(series.missing)} missing"
+        )
+        if series.missing:
+            part += f" {_dates(series.missing)}"
+        if series.observed_on_closure:
+            part += f", observed on closures {_dates(series.observed_on_closure)}"
+        parts.append(part)
+    patterns = ", ".join(f"{k}={v}" for k, v in absences.patterns().items())
+    detail = "; ".join(parts) + f"; absent weekdays by series set: {patterns or 'none'}"
+    exceeded = absences.exceeded()
+    if exceeded:
+        return _result(
+            name,
+            GateStatus.FAIL,
+            f"more than {absences.max_missing} missing dates in {list(exceeded)}; {detail}",
+        )
+    observed_on_closure = any(s.observed_on_closure for s in absences.series.values())
+    if absences.flagged():
+        return _result(
+            name, GateStatus.WARN, f"missing dates merged into the next observation; {detail}"
+        )
+    if observed_on_closure:
+        return _result(name, GateStatus.WARN, f"observations on listed closures; {detail}")
+    return _result(name, GateStatus.PASS, detail)

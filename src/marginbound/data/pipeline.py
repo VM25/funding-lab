@@ -9,13 +9,23 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, Literal, NoReturn
 
 import polars as pl
 
+from marginbound.data.calendars import (
+    US_BOND_CALENDAR,
+    US_EQUITY_CALENDAR,
+    CalendarCoverageError,
+    MarketCalendar,
+)
 from marginbound.data.manifest import (
+    AbsenceRecord,
+    CalendarRecord,
+    DatedNoteRecord,
     Manifest,
     OutputRecord,
+    SeriesAbsenceRecord,
     SourceRecord,
     SourceStatus,
     sha256_file,
@@ -34,6 +44,7 @@ from marginbound.data.quality import (
     GateResult,
     GateStatus,
     as_date,
+    check_absences,
     check_category,
     check_coverage,
     check_cross_source,
@@ -48,6 +59,9 @@ from marginbound.data.quality import (
 )
 from marginbound.data.sample import (
     CHANGE_COLUMNS,
+    MAX_MISSING_PER_SERIES,
+    AbsenceClassification,
+    AbsenceKind,
     AlignmentError,
     ModelSample,
     build_model_sample,
@@ -125,6 +139,7 @@ class BuildResult:
     gates: list[GateResult]
     sources: dict[SourceId, SourceData]
     sample: ModelSample
+    calendars: tuple[MarketCalendar, ...] = (US_BOND_CALENDAR, US_EQUITY_CALENDAR)
 
     def output_frames(self) -> dict[str, pl.DataFrame]:
         """Return the frame of every output by output name."""
@@ -177,12 +192,12 @@ def _load_source(
         gates.fail(f"parse:{sid}", str(exc))
     normalized = normalize(sid, numeric, window)
     gates.add(check_schema(f"schema:{sid}", normalized, NORMALIZED_SCHEMAS[sid]))
-    gates.add(check_dates(f"dates:{sid}", normalized, window))
+    raw_dates = numeric.get_column("date")
+    gates.add(check_dates(f"dates:{sid}", normalized, window, raw_dates=raw_dates))
     if sid in RANGE_COLUMNS:
         gates.add(check_ranges(f"ranges:{sid}", normalized, RANGE_COLUMNS[sid]))
     else:
         gates.add(check_equity_returns(f"ranges:{sid}", normalized))
-    raw_dates = numeric.get_column("date")
     return SourceData(
         record=record,
         raw_rows=numeric.height,
@@ -199,8 +214,15 @@ def run_build(
     processed_window: DateWindow = PROCESSED_WINDOW,
     model_window: DateWindow = MODEL_WINDOW,
     min_calendar_dates: int = MIN_CALENDAR_DATES,
+    bond_calendar: MarketCalendar = US_BOND_CALENDAR,
+    equity_calendar: MarketCalendar = US_EQUITY_CALENDAR,
+    max_missing: int = MAX_MISSING_PER_SERIES,
 ) -> BuildResult:
     """Validate and normalise every source and build the model sample in memory.
+
+    Absent weekdays of the Treasury series are classified against ``bond_calendar``
+    and those of the equity series against ``equity_calendar``; more than
+    ``max_missing`` missing dates in any series fails the ``absences`` gate.
 
     Raises:
         PipelineHaltedError: At the first failed gate.
@@ -214,14 +236,102 @@ def run_build(
     bills = loaded[SourceId.FED_H15_BILLS].normalized
     equity = loaded[SourceId.FRENCH_DAILY_FACTORS].normalized
     try:
-        sample = build_model_sample(zero, bills, equity, model_window)
+        sample = build_model_sample(
+            zero,
+            bills,
+            equity,
+            model_window,
+            bond_calendar=bond_calendar,
+            equity_calendar=equity_calendar,
+            max_missing=max_missing,
+        )
     except AlignmentError as exc:
         gates.fail("alignment", str(exc))
+    except CalendarCoverageError as exc:
+        gates.fail("absences", str(exc))
+    if sample.absences is None:
+        gates.fail("absences", "no closure classification")
+    gates.add(check_absences("absences", sample.absences))
     gates.add(check_coverage("coverage", sample.calendar.height, min_calendar_dates))
     in_model = pl.col("date").is_between(model_window.start, model_window.end, closed="both")
     gates.add(check_cross_source("cross_source", zero.filter(in_model), bills.filter(in_model)))
     gates.add(check_outliers("outliers", sample.changes, CHANGE_COLUMNS))
-    return BuildResult(gates=gates.results, sources=loaded, sample=sample)
+    return BuildResult(
+        gates=gates.results,
+        sources=loaded,
+        sample=sample,
+        calendars=(bond_calendar, equity_calendar),
+    )
+
+
+def calendar_record(calendar: MarketCalendar) -> CalendarRecord:
+    """Return the manifest record of ``calendar``."""
+    return CalendarRecord(
+        name=calendar.name,
+        description=calendar.description,
+        coverage_start=calendar.coverage.start,
+        coverage_end=calendar.coverage.end,
+        rules=calendar.rules,
+        special_closures=tuple(
+            DatedNoteRecord(day=n.day, note=n.note) for n in calendar.special_closures
+        ),
+        open_exceptions=tuple(
+            DatedNoteRecord(day=n.day, note=n.note) for n in calendar.open_exceptions
+        ),
+        closures=len(calendar.holidays),
+        closures_sha256=calendar.closures_sha256(),
+        closure_dates=tuple(sorted(calendar.holidays)),
+    )
+
+
+def absence_record(absences: AbsenceClassification) -> AbsenceRecord:
+    """Return the manifest record of an absence classification."""
+    if absences.exceeded():
+        status: Literal["pass", "flagged", "fail"] = "fail"
+    elif absences.flagged():
+        status = "flagged"
+    else:
+        status = "pass"
+    return AbsenceRecord(
+        window_start=absences.window.start,
+        window_end=absences.window.end,
+        max_missing_per_series=absences.max_missing,
+        status=status,
+        series={
+            name: SeriesAbsenceRecord(
+                calendar=s.calendar,
+                weekdays=s.weekdays,
+                observed=s.observed,
+                closures=len(s.closures),
+                missing=len(s.missing),
+                missing_dates=s.missing,
+                observed_on_closure=s.observed_on_closure,
+            )
+            for name, s in absences.series.items()
+        },
+        patterns=absences.patterns(),
+        closures=absences.total(AbsenceKind.CLOSURE),
+        missing=absences.total(AbsenceKind.MISSING),
+    )
+
+
+def _source_terms(record: SourceRecord) -> SourceRecord:
+    source = next(s for s in SOURCES if s.id.value == record.id)
+    return record.model_copy(
+        update={
+            "raw_redistributable": source.raw_redistributable,
+            "derived_publishable": source.derived_publishable,
+            "terms_basis": source.terms_basis,
+        }
+    )
+
+
+def _classification(result: BuildResult) -> tuple[dict[str, CalendarRecord], AbsenceRecord]:
+    absences = result.sample.absences
+    if absences is None:
+        raise AlignmentError("the model sample carries no closure classification")
+    calendars = {c.name: calendar_record(c) for c in result.calendars}
+    return calendars, absence_record(absences)
 
 
 def _parquet_metadata(spec: OutputSpec) -> dict[str, str]:
@@ -274,7 +384,7 @@ def write_outputs(
         )
     for data in result.sources.values():
         updated = updated.with_source(
-            data.record.model_copy(
+            _source_terms(data.record).model_copy(
                 update={
                     "rows": data.raw_rows,
                     "first_date": data.raw_first,
@@ -287,7 +397,50 @@ def write_outputs(
                 }
             )
         )
-    return updated
+    calendars, absences = _classification(result)
+    return updated.with_classification(calendars, absences)
+
+
+def compare_manifest(result: BuildResult, manifest: Manifest) -> list[GateResult]:
+    """Compare source terms, calendars and absence classification with the manifest."""
+    results: list[GateResult] = []
+    for source in SOURCES:
+        name = f"terms:{source.id}"
+        record = manifest.sources.get(source.id.value)
+        if record is None:
+            results.append(GateResult(name=name, status=GateStatus.FAIL, detail="no record"))
+            continue
+        expected = (source.raw_redistributable, source.derived_publishable, source.terms_basis)
+        actual = (record.raw_redistributable, record.derived_publishable, record.terms_basis)
+        if actual != expected:
+            detail = (
+                f"manifest raw_redistributable={actual[0]}, derived_publishable={actual[1]} "
+                f"differ from the source definition {expected[0]}, {expected[1]} or its basis"
+            )
+            results.append(GateResult(name=name, status=GateStatus.FAIL, detail=detail))
+            continue
+        detail = f"raw_redistributable={expected[0]}, derived_publishable={expected[1]}"
+        results.append(GateResult(name=name, status=GateStatus.PASS, detail=detail))
+    calendars, absences = _classification(result)
+    for cal_name, cal_record in calendars.items():
+        name = f"calendar:{cal_name}"
+        ok = manifest.calendars.get(cal_name) == cal_record
+        detail = (
+            f"{cal_record.closures} closures, sha256 {cal_record.closures_sha256[:12]}"
+            if ok
+            else "manifest record differs from the calendar definition"
+        )
+        status = GateStatus.PASS if ok else GateStatus.FAIL
+        results.append(GateResult(name=name, status=status, detail=detail))
+    ok = manifest.absences == absences
+    detail = (
+        f"{absences.closures} closures, {absences.missing} missing, status {absences.status}"
+        if ok
+        else "manifest classification differs from recomputation"
+    )
+    status = GateStatus.PASS if ok else GateStatus.FAIL
+    results.append(GateResult(name="classification", status=status, detail=detail))
+    return results
 
 
 def compare_outputs(result: BuildResult, data_dir: Path, manifest: Manifest) -> list[GateResult]:

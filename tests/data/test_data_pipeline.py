@@ -15,6 +15,7 @@ from marginbound.data.pipeline import (
     OUTPUTS,
     BuildResult,
     PipelineHaltedError,
+    compare_manifest,
     compare_outputs,
     run_build,
     write_outputs,
@@ -192,3 +193,61 @@ def test_cli_rejects_unknown_source(tmp_path: Path) -> None:
 def test_cli_build_without_manifest_fails(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["build", "--data-dir", str(tmp_path)])
     assert result.exit_code != 0
+
+
+def test_build_records_terms_calendars_and_classification(tmp_path: Path) -> None:
+    manifest = stage(tmp_path)
+    result = build(tmp_path, manifest)
+    absences = next(g for g in result.gates if g.name == "absences")
+    assert absences.status is GateStatus.WARN
+    assert "2024-01-08" in absences.detail
+    assert "2024-01-10" in absences.detail
+    updated = write_outputs(result, tmp_path, manifest)
+    for source in SOURCES:
+        record = updated.sources[source.id.value]
+        assert record.raw_redistributable is source.raw_redistributable
+        assert record.derived_publishable is source.derived_publishable
+        assert record.terms_basis == source.terms_basis
+    assert set(updated.calendars) == {"us_bond_market", "us_equity_market"}
+    assert updated.calendars["us_bond_market"].open_exceptions
+    classification = updated.absences
+    assert classification is not None
+    assert classification.status == "flagged"
+    assert classification.series["treasury_zero"].missing_dates == (date(2024, 1, 8),)
+    assert classification.series["equity"].missing_dates == (date(2024, 1, 10),)
+    assert classification.missing == 3
+    assert classification.closures == 0
+    assert all(c.status is GateStatus.PASS for c in compare_manifest(result, updated))
+    tampered = updated.with_source(
+        updated.sources["french_daily_factors"].model_copy(update={"raw_redistributable": True})
+    )
+    failed = {c.name for c in compare_manifest(result, tampered) if c.status is GateStatus.FAIL}
+    assert failed == {"terms:french_daily_factors"}
+    assert compare_manifest(result, manifest)[-1].status is GateStatus.FAIL
+
+
+def test_missing_dates_above_tolerance_halt(tmp_path: Path) -> None:
+    manifest = stage(tmp_path)
+    with pytest.raises(PipelineHaltedError) as caught:
+        run_build(
+            tmp_path,
+            manifest,
+            processed_window=WINDOW,
+            model_window=WINDOW,
+            min_calendar_dates=5,
+            max_missing=0,
+        )
+    last = caught.value.results[-1]
+    assert last.name == "absences"
+    assert last.status is GateStatus.FAIL
+    assert not (tmp_path / "processed").exists()
+
+
+def test_dates_gate_reports_raw_rows_outside_window(tmp_path: Path) -> None:
+    manifest = stage(tmp_path)
+    narrow = DateWindow(date(2024, 1, 3), date(2024, 1, 11))
+    result = run_build(
+        tmp_path, manifest, processed_window=narrow, model_window=narrow, min_calendar_dates=5
+    )
+    gate = next(g for g in result.gates if g.name == "dates:fed_gsw")
+    assert "3 of 10 raw rows outside the window (2 before, 1 after)" in gate.detail

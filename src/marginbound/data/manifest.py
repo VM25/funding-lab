@@ -53,6 +53,12 @@ class SourceRecord(BaseModel):
     status: SourceStatus
     previous_sha256: str | None = Field(default=None, pattern=SHA256_PATTERN)
     previous_raw_file: str | None = None
+    raw_redistributable: bool | None = None
+    """Whether the provider's terms allow the raw file to be redistributed."""
+    derived_publishable: bool | None = None
+    """Whether parameters and results derived from the data may be published."""
+    terms_basis: str | None = None
+    """One-sentence statement of the provider terms on which the two flags rest."""
 
 
 class OutputRecord(BaseModel):
@@ -71,6 +77,68 @@ class OutputRecord(BaseModel):
     committed: bool
 
 
+class DatedNoteRecord(BaseModel):
+    """A calendar date with its source note."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    day: date
+    note: str
+
+
+class CalendarRecord(BaseModel):
+    """A market holiday calendar used to classify absent dates."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    description: str
+    coverage_start: date
+    coverage_end: date
+    rules: tuple[str, ...]
+    special_closures: tuple[DatedNoteRecord, ...]
+    open_exceptions: tuple[DatedNoteRecord, ...]
+    closures: int = Field(ge=0)
+    closures_sha256: str = Field(pattern=SHA256_PATTERN)
+    closure_dates: tuple[date, ...]
+
+
+class SeriesAbsenceRecord(BaseModel):
+    """Classification of the weekdays on which one series has no value.
+
+    A *closure* is an absent weekday on the series' market calendar; a *missing* date is
+    an absent weekday on which that market was open.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    calendar: str
+    weekdays: int = Field(ge=0)
+    observed: int = Field(ge=0)
+    closures: int = Field(ge=0)
+    missing: int = Field(ge=0)
+    missing_dates: tuple[date, ...]
+    observed_on_closure: tuple[date, ...]
+
+
+class AbsenceRecord(BaseModel):
+    """Closure and missing-date classification over the model window."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    window_start: date
+    window_end: date
+    max_missing_per_series: int = Field(ge=0)
+    status: Literal["pass", "flagged", "fail"]
+    series: dict[str, SeriesAbsenceRecord]
+    patterns: dict[str, int]
+    """Number of absent weekdays by the set of series absent on that date."""
+    closures: int = Field(ge=0)
+    """Series-date pairs classified as closures, summed over series."""
+    missing: int = Field(ge=0)
+    """Series-date pairs classified as missing, summed over series."""
+
+
 class Manifest(BaseModel):
     """All source and output records."""
 
@@ -79,6 +147,8 @@ class Manifest(BaseModel):
     schema_version: Literal[1] = 1
     sources: dict[str, SourceRecord] = Field(default_factory=dict)
     outputs: dict[str, OutputRecord] = Field(default_factory=dict)
+    calendars: dict[str, CalendarRecord] = Field(default_factory=dict)
+    absences: AbsenceRecord | None = None
 
     def with_source(self, record: SourceRecord) -> "Manifest":
         """Return a copy with ``record`` inserted or replaced."""
@@ -91,6 +161,14 @@ class Manifest(BaseModel):
         outputs = dict(self.outputs)
         outputs[name] = record
         return self.model_copy(update={"outputs": dict(sorted(outputs.items()))})
+
+    def with_classification(
+        self, calendars: dict[str, CalendarRecord], absences: AbsenceRecord
+    ) -> "Manifest":
+        """Return a copy with the calendars and absence classification replaced."""
+        return self.model_copy(
+            update={"calendars": dict(sorted(calendars.items())), "absences": absences}
+        )
 
 
 def sha256_bytes(payload: bytes) -> str:

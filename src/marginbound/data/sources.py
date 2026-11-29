@@ -52,6 +52,11 @@ class Source:
         notice: Notice text that must accompany published values or derivatives.
         citation: Source citation.
         committed: Whether a processed extract of this source is redistributed.
+        raw_redistributable: Whether the provider's terms allow redistribution of the
+            raw data.
+        derived_publishable: Whether parameters and results derived from the data may
+            be published.
+        terms_basis: One-sentence statement of the provider terms behind both flags.
     """
 
     id: SourceId
@@ -63,6 +68,9 @@ class Source:
     notice: str
     citation: str
     committed: bool
+    raw_redistributable: bool
+    derived_publishable: bool
+    terms_basis: str
 
 
 _H15_PACKAGE: Final = "bf17364827e38702b42a58cf8eaa3f78"
@@ -105,6 +113,12 @@ SOURCES: Final[tuple[Source, ...]] = (
             "Data: Board of Governors of the Federal Reserve System, feds200628."
         ),
         committed=True,
+        raw_redistributable=True,
+        derived_publishable=True,
+        terms_basis=(
+            "Federal Reserve Board data are in the public domain, so the data and results "
+            "derived from them may be redistributed with a source citation."
+        ),
     ),
     Source(
         id=SourceId.FED_H15_BILLS,
@@ -127,6 +141,12 @@ SOURCES: Final[tuple[Source, ...]] = (
             "U.S. Department of the Treasury."
         ),
         committed=True,
+        raw_redistributable=True,
+        derived_publishable=True,
+        terms_basis=(
+            "Federal Reserve Board H.15 data are in the public domain, so the data and "
+            "results derived from them may be redistributed with a source citation."
+        ),
     ),
     Source(
         id=SourceId.NYFED_SOFR,
@@ -144,6 +164,13 @@ SOURCES: Final[tuple[Source, ...]] = (
             "subject to the Terms of Use at newyorkfed.org."
         ),
         committed=True,
+        raw_redistributable=True,
+        derived_publishable=True,
+        terms_basis=(
+            "The New York Fed Terms of Use permit use, copying and distribution of the "
+            "rate data provided the required notices accompany the data and anything "
+            "derived from them."
+        ),
     ),
     Source(
         id=SourceId.FRENCH_DAILY_FACTORS,
@@ -166,6 +193,13 @@ SOURCES: Final[tuple[Source, ...]] = (
             "stocks and bonds, Journal of Financial Economics 33(1), 3-56."
         ),
         committed=False,
+        raw_redistributable=False,
+        derived_publishable=True,
+        terms_basis=(
+            "The file is freely available under a copyright line with no terms that "
+            "restrict analysis or the publication of results, so the raw values are not "
+            "redistributed and statistics derived from them are published with citation."
+        ),
     ),
 )
 

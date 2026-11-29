@@ -15,6 +15,7 @@ from marginbound.data.manifest import (
 from marginbound.data.pipeline import (
     BuildResult,
     PipelineHaltedError,
+    compare_manifest,
     compare_outputs,
     run_build,
     write_outputs,
@@ -62,6 +63,14 @@ def _echo_summary(result: BuildResult) -> None:
     )
     for reason, count in dropped_counts(sample.dropped).items():
         typer.echo(f"dropped {count:4d}  {reason}")
+    if sample.absences is not None:
+        for name, series in sample.absences.series.items():
+            typer.echo(
+                f"absent {name} [{series.calendar}]: {len(series.closures)} closures, "
+                f"{len(series.missing)} missing"
+            )
+        for pattern, count in sample.absences.patterns().items():
+            typer.echo(f"absent weekdays {count:4d}  {pattern}")
 
 
 @app.command()
@@ -135,7 +144,8 @@ def build(data_dir: DataDir = Path("data")) -> None:
 def check(data_dir: DataDir = Path("data")) -> None:
     """Re-run every gate and compare recomputed outputs with the files on disk."""
     result = _run(data_dir)
-    comparisons = compare_outputs(result, data_dir, _load_manifest(data_dir / MANIFEST_NAME))
+    manifest = _load_manifest(data_dir / MANIFEST_NAME)
+    comparisons = compare_outputs(result, data_dir, manifest) + compare_manifest(result, manifest)
     for gate in comparisons:
         _echo_gate(gate)
     _echo_summary(result)
