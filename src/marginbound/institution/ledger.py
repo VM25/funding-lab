@@ -8,8 +8,8 @@ fixed set of counter-account types. Non-cash categories never touch free cash.
 
 ``NAV = total assets - total liabilities`` and ``equity = opening equity + profit and
 loss``; their difference is the reconciliation residual. No balance-sheet balance may fall
-below ``-NEGATIVE_TOLERANCE`` in its natural sign; a violation is rejected and never
-clipped.
+below ``-NEGATIVE_TOLERANCE`` in its natural sign, except a signed account (the claim on the
+estate of a defaulted dealer); a violation is rejected and never clipped.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from marginbound.institution.accounts import (
     AttributionCategory,
     NormalSide,
 )
-from marginbound.institution.positions import EventPosition, Moment, OrderingError
+from marginbound.institution.positions import EventPosition, Moment, MomentError, OrderingError
 
 RESIDUAL_TOLERANCE: Final = 1e-9
 """Tolerance on ``NAV - equity`` and on the free-cash identity, USD millions."""
@@ -46,7 +46,7 @@ class EntryError(LedgerError):
 
 
 class NegativeBalanceError(LedgerError):
-    """Raised when an entry would take a balance-sheet balance below zero."""
+    """Raised when an entry would take an unsigned balance-sheet balance below zero."""
 
     def __init__(self, account: Account, balance: float, entry: Entry) -> None:
         super().__init__(
@@ -283,13 +283,40 @@ def _is_pnl(account: Account) -> bool:
     return account.kind.attribution is not None
 
 
+def _floored(account: Account) -> bool:
+    """True for a balance-sheet account whose balance may not fall below zero."""
+    return account.kind.is_balance_sheet and not account.kind.is_signed
+
+
+def check_entry_reference(
+    day: int, position: EventPosition, contract: str | None, memo: str
+) -> None:
+    """Validate the reference fields of an entry: moment, contract reference and memo.
+
+    Raises:
+        EntryError: if the day is not a non-negative integer, the position is not an
+            EventPosition, the contract reference is neither None nor a non-empty string,
+            or the memo is not a string.
+    """
+    try:
+        Moment(day, position)
+    except MomentError as error:
+        raise EntryError(str(error)) from error
+    if contract is not None and (not isinstance(contract, str) or not contract.strip()):
+        raise EntryError(f"contract reference must be a non-empty string or None, got {contract!r}")
+    if not isinstance(memo, str):
+        raise EntryError(f"memo must be a string, got {memo!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class Entry:
     """A balanced ledger entry. Amount in USD millions, strictly positive.
 
     Raises:
-        EntryError: if the amount is not finite and positive, the two accounts are the
-            same, or the accounts do not fit the category.
+        EntryError: if the day is not a non-negative integer, the position is not an
+            EventPosition, the amount is not finite and positive, the two accounts are the
+            same, the contract reference is not a non-empty string or None, the memo is not
+            a string, or the accounts do not fit the category.
     """
 
     day: int
@@ -303,10 +330,7 @@ class Entry:
     memo: str = ""
 
     def __post_init__(self) -> None:
-        try:
-            Moment(self.day, self.position)
-        except (TypeError, ValueError) as error:
-            raise EntryError(str(error)) from error
+        check_entry_reference(self.day, self.position, self.contract, self.memo)
         if not isinstance(self.category, EntryCategory):
             raise EntryError(f"category must be an EntryCategory, got {self.category!r}")
         if not isinstance(self.debit, Account) or not isinstance(self.credit, Account):
@@ -317,8 +341,6 @@ class Entry:
             raise EntryError(f"amount must be finite and strictly positive, got {self.amount}")
         if self.debit == self.credit:
             raise EntryError(f"debit and credit are the same account {self.debit.label()}")
-        if self.contract is not None and not self.contract.strip():
-            raise EntryError("contract reference must be non-empty when given")
         _check_category(self)
 
     @property
@@ -335,7 +357,15 @@ class Entry:
         return 0.0
 
     def scaled(self, factor: float) -> Entry:
-        """The same entry with its amount multiplied by a positive factor."""
+        """The same entry with its amount multiplied by a positive factor.
+
+        Raises:
+            EntryError: if the factor is not a finite, strictly positive number.
+        """
+        if isinstance(factor, bool) or not isinstance(factor, int | float):
+            raise EntryError(f"scale factor must be a number, got {factor!r}")
+        if not math.isfinite(factor) or factor <= 0.0:
+            raise EntryError(f"scale factor must be finite and strictly positive, got {factor}")
         return Entry(
             day=self.day,
             position=self.position,
@@ -388,11 +418,7 @@ def _check_category(entry: Entry) -> None:
             raise EntryError(f"{category} counter-account must be one of {allowed}")
         return
     if category is EntryCategory.OPENING_BALANCE:
-        if not has_opening:
-            raise EntryError("an opening balance is posted against opening equity")
-        other = credit if debit.kind is AccountType.OPENING_EQUITY else debit
-        if not other.kind.is_balance_sheet:
-            raise EntryError("an opening balance is posted to a balance-sheet account")
+        _check_opening_balance(debit, credit)
         return
     if touches_cash:
         raise EntryError(f"{category} cannot move free cash")
@@ -401,6 +427,28 @@ def _check_category(entry: Entry) -> None:
         raise EntryError(f"{category} must debit {fixed[0]} and credit {fixed[1]}")
     if category in _ONE_PNL_SIDE and pnl_sides != 1:
         raise EntryError(f"{category} has exactly one profit-and-loss side")
+
+
+def _check_opening_balance(debit: Account, credit: Account) -> None:
+    """An opening balance raises one balance-sheet account against opening equity.
+
+    The account is on its normal side: an asset is debited, the contra-asset or a liability
+    credited. Free cash is therefore only ever debited by an opening balance, which is the
+    flow the free-cash identity counts for this category.
+    """
+    if credit.kind is AccountType.OPENING_EQUITY:
+        other, side = debit, NormalSide.DEBIT
+    elif debit.kind is AccountType.OPENING_EQUITY:
+        other, side = credit, NormalSide.CREDIT
+    else:
+        raise EntryError("an opening balance is posted against opening equity")
+    if not other.kind.is_balance_sheet:
+        raise EntryError("an opening balance is posted to a balance-sheet account")
+    if other.kind.normal_side is not side:
+        raise EntryError(
+            f"an opening balance must {other.kind.normal_side} {other.label()}, the side on "
+            f"which its balance is positive"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,7 +501,9 @@ class Ledger:
     """The fund's double-entry ledger.
 
     Entries are posted in non-decreasing event order. Opening balances precede every other
-    entry. A posting that fails validation leaves the ledger unchanged.
+    entry. Each entry is checked against the balances left by the entries before it, so
+    every intermediate balance of a batch obeys the balance floors. A posting that fails
+    validation leaves the ledger unchanged.
     """
 
     __slots__ = ("_balances", "_entries", "_operating")
@@ -469,8 +519,9 @@ class Ledger:
         Raises:
             OrderingError: if the entry precedes the last posted entry.
             SequenceError: if an opening balance follows an operating entry.
-            NegativeBalanceError: if a balance-sheet balance would fall below
+            NegativeBalanceError: if an unsigned balance-sheet balance would fall below
                 ``-NEGATIVE_TOLERANCE``.
+            EntryError: if ``entry`` is not an Entry.
         """
         self.post_all((entry,))
 
@@ -478,8 +529,11 @@ class Ledger:
         """Post entries atomically, in the order given: all are posted or none.
 
         Raises:
+            EntryError: if ``entries`` is not an iterable of Entry.
             The errors of ``post``, for the first entry that fails.
         """
+        if isinstance(entries, Entry) or not isinstance(entries, Iterable):
+            raise EntryError(f"expected an iterable of entries, got {entries!r}")
         batch = tuple(entries)
         staged = dict(self._balances)
         last = self._entries[-1].moment if self._entries else None
@@ -499,7 +553,7 @@ class Ledger:
             for account, change in ((entry.debit, entry.amount), (entry.credit, -entry.amount)):
                 signed = change if account.kind.normal_side is NormalSide.DEBIT else -change
                 balance = staged.get(account, 0.0) + signed
-                if account.kind.is_balance_sheet and balance < -NEGATIVE_TOLERANCE:
+                if _floored(account) and balance < -NEGATIVE_TOLERANCE:
                     raise NegativeBalanceError(account, balance, entry)
                 staged[account] = balance
             last = entry.moment
@@ -508,7 +562,13 @@ class Ledger:
         self._operating = operating
 
     def balance(self, account: Account) -> float:
-        """Balance of an account in its natural sign, USD millions."""
+        """Balance of an account in its natural sign, USD millions.
+
+        Raises:
+            LedgerError: if ``account`` is not an Account.
+        """
+        if not isinstance(account, Account):
+            raise LedgerError(f"expected an Account, got {account!r}")
         return self._balances.get(account, 0.0)
 
     def balances(self) -> Mapping[Account, float]:
@@ -557,7 +617,12 @@ class Ledger:
 
         With ``since`` None the identity runs from the empty ledger, opening balances
         included.
+
+        Raises:
+            LedgerError: if ``since`` is neither a Moment nor None.
         """
+        if since is not None and not isinstance(since, Moment):
+            raise LedgerError(f"since must be a Moment or None, got {since!r}")
         before = [e for e in self._entries if since is not None and e.moment < since]
         after = [e for e in self._entries if since is None or e.moment >= since]
         opening = math.fsum(entry.free_cash_effect() for entry in before)
@@ -578,7 +643,15 @@ class Ledger:
         )
 
     def attribution(self, day: int) -> Mapping[AttributionCategory, float]:
-        """Profit and loss of a day by attribution category, USD millions (gain positive)."""
+        """Profit and loss of a day by attribution category, USD millions (gain positive).
+
+        Raises:
+            LedgerError: if ``day`` is not a non-negative integer.
+        """
+        try:
+            Moment(day, EventPosition.OPEN)
+        except MomentError as error:
+            raise LedgerError(str(error)) from error
         parts: dict[AttributionCategory, list[float]] = {c: [] for c in AttributionCategory}
         for entry in self._entries:
             if entry.day != day:
@@ -592,11 +665,11 @@ class Ledger:
         return MappingProxyType({c: math.fsum(values) for c, values in parts.items()})
 
     def negative_balances(self) -> tuple[tuple[Account, float], ...]:
-        """Balance-sheet accounts below ``-NEGATIVE_TOLERANCE``; empty when none."""
+        """Unsigned balance-sheet accounts below ``-NEGATIVE_TOLERANCE``; empty when none."""
         return tuple(
             (account, balance)
             for account, balance in sorted(self._balances.items())
-            if account.kind.is_balance_sheet and balance < -NEGATIVE_TOLERANCE
+            if _floored(account) and balance < -NEGATIVE_TOLERANCE
         )
 
     def verify(self) -> Reconciliation:
@@ -604,7 +677,7 @@ class Ledger:
 
         Raises:
             ReconciliationError: if the residual or the cash identity exceeds tolerance, or
-                a balance-sheet balance is below its floor.
+                an unsigned balance-sheet balance is below its floor.
         """
         reconciliation = self.reconcile()
         if not reconciliation.within_tolerance:

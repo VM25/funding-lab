@@ -160,10 +160,12 @@ def test_coupon_day_attribution_sums_to_dirty_change_plus_coupon() -> None:
 
 
 def test_security_revaluation_splits_clean_and_accrued() -> None:
-    """T10: clean -0.30, accrued +0.01: T10 20 - 0.29 = 19.71; NAV 99.71."""
+    """T10: clean -0.30, accrued +0.01: T10 20 - 0.29 = 19.71; NAV 99.71. The rising
+    accrued leg is posted before the falling clean leg."""
     ledger = reference_ledger()
     entries = revalue_security(1, CLOSE, "T10", -0.30, 0.01)
-    assert [e.amount for e in entries] == [0.30, 0.01]
+    assert [e.amount for e in entries] == [0.01, 0.30]
+    assert [e.memo for e in entries] == ["change in accrued interest", "clean-price change"]
     ledger.post_all(entries)
     assert ledger.balance(securities("T10")) == pytest.approx(19.71, abs=TOL)
     day = ledger.attribution(1)

@@ -3,7 +3,8 @@
 All balances are in USD millions. An account is an account type plus an optional key that
 names the dealer, repo tranche, security line or contract it belongs to. Balances are read
 in the natural sign of the account: debit-positive for assets, credit-positive for the
-contra-asset, liabilities and equity.
+contra-asset, liabilities and equity. Balance-sheet balances are floored at zero, except
+the claim on the estate of a defaulted dealer, which is signed.
 
 The netting set, the derivatives agreement and the independent-amount custodian of a dealer
 are keyed by the dealer identifier: each dealer has one netting set.
@@ -87,7 +88,7 @@ class AccountType(StrEnum):
     COUPON_RECEIVABLE = "coupon_receivable"
     """Coupon on a security sold across a coupon date, by line."""
     CLAIM_ON_ESTATE = "claim_on_estate"
-    """Claim on the estate of a defaulted dealer."""
+    """Claim on the estate of a defaulted dealer; signed, positive when owed to the fund."""
     # Contra-asset
     LOSS_ALLOWANCE = "loss_allowance"
     """Loss allowance against the claim on the estate of a dealer."""
@@ -141,6 +142,16 @@ class AccountType(StrEnum):
         """True for assets, the contra-asset and liabilities."""
         return self.account_class is not AccountClass.EQUITY
 
+    @property
+    def is_signed(self) -> bool:
+        """True for a balance-sheet account whose balance may take either sign.
+
+        Only the claim on the estate of a defaulted dealer is signed: it carries
+        ``V_k - R_k + Q_k + U_k`` from default to close-out, which is negative when the fund
+        owes the estate. Every other balance-sheet account is floored at zero.
+        """
+        return self in _SIGNED
+
 
 _ASSETS: Final = (
     AccountType.FREE_CASH,
@@ -167,6 +178,7 @@ _LIABILITIES: Final = (
     AccountType.SALE_COST_PAYABLE,
     AccountType.CLOSE_OUT_PAYABLE,
 )
+_SIGNED: Final = frozenset({AccountType.CLAIM_ON_ESTATE})
 _ATTRIBUTION: Final[dict[AccountType, AttributionCategory]] = {
     AccountType.PNL_CLEAN_PRICE: AttributionCategory.CLEAN_PRICE,
     AccountType.PNL_ACCRUED_INTEREST: AttributionCategory.ACCRUED_INTEREST,
@@ -253,7 +265,13 @@ PNL_TYPES: Final[dict[AttributionCategory, AccountType]] = {
 
 
 def pnl_account(category: AttributionCategory) -> Account:
-    """Profit-and-loss account of an attribution category."""
+    """Profit-and-loss account of an attribution category.
+
+    Raises:
+        AccountError: if ``category`` is not an AttributionCategory.
+    """
+    if not isinstance(category, AttributionCategory):
+        raise AccountError(f"attribution category expected, got {category!r}")
     return Account(PNL_TYPES[category])
 
 

@@ -1,7 +1,8 @@
 """Constructors of standard entries that need no contract terms.
 
 Each constructor is a pure function returning the entries to post, in posting order. All
-amounts are USD millions. A zero change yields no entry.
+amounts are USD millions. A zero change yields no entry. Invalid arguments raise EntryError,
+or AccountError for an invalid account key, including when no entry would be produced.
 """
 
 from __future__ import annotations
@@ -17,7 +18,12 @@ from marginbound.institution.accounts import (
     AttributionCategory,
     pnl_account,
 )
-from marginbound.institution.ledger import Entry, EntryCategory, EntryError
+from marginbound.institution.ledger import (
+    Entry,
+    EntryCategory,
+    EntryError,
+    check_entry_reference,
+)
 from marginbound.institution.positions import EventPosition
 
 
@@ -73,9 +79,13 @@ def opening_balance(
     no entry.
 
     Raises:
-        EntryError: if the account is an equity account or the amount is negative.
+        EntryError: if the account is not an Account or is an equity account, the amount is
+            negative, or a reference field is invalid.
     """
     amount = _finite(amount, "amount")
+    check_entry_reference(day, position, contract, memo)
+    if not isinstance(account, Account):
+        raise EntryError(f"expected an Account, got {account!r}")
     if not account.kind.is_balance_sheet:
         raise EntryError("opening balances are posted to balance-sheet accounts")
     if amount < 0.0:
@@ -110,30 +120,34 @@ def revalue_security(
     """Revaluation of a security line split into clean-price change and accrued change.
 
     ``clean_change + accrued_change`` is the change in the carrying dirty value of the
-    line. The clean-price entry is posted first.
+    line. A leg that raises the carrying value is posted before a leg that lowers it, so
+    that when the revalued carrying value is non-negative every intermediate balance is
+    too; with both legs in the same direction the clean-price entry is posted first. The
+    entries are meant to be posted together with ``Ledger.post_all``, which is atomic.
     """
     account = Account(AccountType.SECURITIES, line)
     clean = _finite(clean_change, "clean_change")
     accrued = _finite(accrued_change, "accrued_change")
-    return _change(
-        day,
-        position,
-        account,
-        clean,
-        AttributionCategory.CLEAN_PRICE,
-        EntryCategory.REVALUATION,
-        contract,
-        "clean-price change",
-    ) + _change(
-        day,
-        position,
-        account,
-        accrued,
-        AttributionCategory.ACCRUED_INTEREST,
-        EntryCategory.REVALUATION,
-        contract,
-        "change in accrued interest",
+    check_entry_reference(day, position, contract, "")
+    legs = (
+        (clean, AttributionCategory.CLEAN_PRICE, "clean-price change"),
+        (accrued, AttributionCategory.ACCRUED_INTEREST, "change in accrued interest"),
     )
+    entries: list[Entry] = []
+    for change, category, memo in sorted(legs, key=lambda leg: leg[0] < 0.0):
+        entries.extend(
+            _change(
+                day,
+                position,
+                account,
+                change,
+                category,
+                EntryCategory.REVALUATION,
+                contract,
+                memo,
+            )
+        )
+    return tuple(entries)
 
 
 def netting_set_balances(value: float) -> tuple[float, float]:
@@ -161,6 +175,7 @@ def revalue_netting_set(
     new_receivable, new_payable = netting_set_balances(new_value)
     receivable = Account(AccountType.DERIVATIVE_RECEIVABLE, dealer)
     payable = Account(AccountType.DERIVATIVE_PAYABLE, dealer)
+    check_entry_reference(day, position, contract, "")
     return _change(
         day,
         position,
@@ -190,11 +205,15 @@ def coupon_received(
     *,
     contract: str | None = None,
 ) -> tuple[Entry, ...]:
-    """Coupon received in cash on a held line.
+    """Coupon received in cash on a line still held on its coupon date.
 
     Cash rises and the dirty value of the line falls by the coupon, leaving NAV unchanged.
-    The coupon is attributed to coupons and the matching fall in accrued interest to the
-    accrued-interest category.
+    In NAV attribution the coupon is attributed to coupons, and the matching fall in the
+    dirty value is attributed to accrued interest as a fall of the same amount; the two
+    offset on the day. The cash is a coupon inflow of the free-cash identity.
+
+    A coupon on a line sold across its coupon date is not posted here: see
+    ``book_coupon_receivable`` and ``settle_coupon_receivable``.
     """
     amount = _finite(amount, "amount")
     securities = Account(AccountType.SECURITIES, line)
@@ -232,8 +251,12 @@ def book_coupon_receivable(
 ) -> tuple[Entry, ...]:
     """Coupon receivable booked at execution of a sale across a coupon date.
 
-    ``value`` is the coupon's value inside the closing dirty mark; it moves from the
-    securities line to the coupon receivable.
+    ``value`` is the coupon's value inside the closing dirty mark of the execution day; it
+    moves from the securities line to the coupon receivable, leaving NAV unchanged. The
+    sale proceeds exclude the coupon, so it is received once, by the fund, through
+    ``settle_coupon_receivable``. Nothing is attributed to coupons for a line sold across
+    its coupon date: the coupon's value is already in the mark and the only later profit or
+    loss is the difference settled as accrued interest.
     """
     value = _finite(value, "value")
     return (
@@ -261,8 +284,9 @@ def settle_coupon_receivable(
 ) -> tuple[Entry, ...]:
     """Settlement of a coupon receivable by the coupon paid on its date.
 
-    The difference ``coupon - carried_value`` is accrued interest; it is posted first, so
-    the receivable equals the coupon when the cash arrives and is zero after.
+    The difference ``coupon - carried_value`` is attributed to change in accrued interest,
+    not to coupons; it is posted first, so the receivable equals the coupon when the cash
+    arrives and is zero after. The cash is a coupon inflow of the free-cash identity.
     """
     carried = _finite(carried_value, "carried_value")
     coupon = _finite(coupon, "coupon")

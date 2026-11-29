@@ -16,6 +16,10 @@ class OrderingError(ValueError):
     """Raised when a record is posted at a position earlier than the last one recorded."""
 
 
+class MomentError(ValueError):
+    """Raised when a day is not a non-negative integer or a position is not an EventPosition."""
+
+
 class EventPosition(IntEnum):
     """Totally ordered positions of one business day."""
 
@@ -107,6 +111,10 @@ class Moment:
     """A position in the event order of a given day. Day 0 is the opening state at ``t0``.
 
     Moments order by day, then by position.
+
+    Raises:
+        MomentError: if the day is not a non-negative integer (booleans excluded) or the
+            position is not an EventPosition.
     """
 
     day: int
@@ -114,11 +122,11 @@ class Moment:
 
     def __post_init__(self) -> None:
         if isinstance(self.day, bool) or not isinstance(self.day, int):
-            raise TypeError("day must be an integer day index")
+            raise MomentError(f"day must be an integer day index, got {self.day!r}")
         if self.day < 0:
-            raise ValueError(f"day must be non-negative, got {self.day}")
+            raise MomentError(f"day must be non-negative, got {self.day}")
         if not isinstance(self.position, EventPosition):
-            raise TypeError("position must be an EventPosition")
+            raise MomentError(f"position must be an EventPosition, got {self.position!r}")
 
     def label(self) -> str:
         """Readable label such as ``"day 5, step 6c"``."""

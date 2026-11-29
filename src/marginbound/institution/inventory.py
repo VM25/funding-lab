@@ -19,7 +19,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
-from marginbound.institution.positions import EventPosition, Moment, OrderingError
+from marginbound.institution.positions import EventPosition, Moment, MomentError, OrderingError
 
 QUANTITY_TOLERANCE: Final = 1e-12
 """Largest permitted shortfall below zero of any quantity, in line units."""
@@ -72,7 +72,7 @@ class Location:
         if not isinstance(self.kind, LocationKind):
             raise LocationError(f"location kind must be a LocationKind, got {self.kind!r}")
         if self.kind is LocationKind.CUSTODIAN:
-            if self.dealer is None or not self.dealer.strip():
+            if not isinstance(self.dealer, str) or not self.dealer.strip():
                 raise LocationError("a custodian location names its dealer")
         elif self.dealer is not None:
             raise LocationError(f"{self.kind} takes no dealer")
@@ -196,11 +196,18 @@ def _check_line(line: str) -> str:
     return line
 
 
+def _check_location(location: Location) -> Location:
+    if not isinstance(location, Location):
+        raise LocationError(f"expected a Location, got {location!r}")
+    return location
+
+
 class Inventory:
     """Quantities of each security line by location, with a log of every operation.
 
     Every operation is validated before any quantity changes; a rejected operation leaves
-    the inventory unchanged. Operations are recorded in non-decreasing event order.
+    the inventory unchanged. Operations are recorded in non-decreasing event order. Invalid
+    arguments raise InventoryError or one of its subclasses.
     """
 
     __slots__ = ("_delivered", "_flags", "_quantities", "_received", "_records")
@@ -324,6 +331,7 @@ class Inventory:
         """
         line = _check_line(line)
         quantity = _check_quantity(quantity)
+        location = _check_location(location)
         if not location.is_holding:
             raise LocationError(f"cannot receive into {location.label()}")
         self._start(day, position, reason)
@@ -350,6 +358,7 @@ class Inventory:
         """
         line = _check_line(line)
         quantity = _check_quantity(quantity)
+        source, destination = _check_location(source), _check_location(destination)
         if not source.is_holding or not destination.is_holding:
             raise LocationError(
                 f"move applies to free, pool and custodian locations, not "
@@ -405,6 +414,7 @@ class Inventory:
         """
         line = _check_line(line)
         quantity = _check_quantity(quantity)
+        pool = _check_location(pool)
         if not pool.is_pool:
             raise LocationError(f"only pooled quantities are flagged as sold, not {pool.label()}")
         self._start(day, position, reason)
@@ -433,6 +443,7 @@ class Inventory:
         """
         line = _check_line(line)
         quantity = _check_quantity(quantity)
+        source = _check_location(source)
         if source == PENDING_SALE:
             self._start(day, position, reason)
             self._take(line, PENDING_SALE, quantity)
@@ -480,6 +491,7 @@ class Inventory:
         """
         line = _check_line(line)
         quantity = _check_quantity(quantity)
+        source = _check_location(source)
         if source == SOLD_AWAITING_DELIVERY or source.kind is LocationKind.CUSTODIAN:
             self._start(day, position, reason)
             self._take(line, source, quantity)
@@ -500,7 +512,10 @@ class Inventory:
     def _start(self, day: int, position: EventPosition, reason: str) -> None:
         if not isinstance(reason, str) or not reason.strip():
             raise InventoryError("every inventory operation states a reason")
-        moment = Moment(day, position)
+        try:
+            moment = Moment(day, position)
+        except MomentError as error:
+            raise InventoryError(str(error)) from error
         if self._records and moment < self._records[-1].moment:
             raise OrderingError(
                 f"operation at {moment.label()} precedes the last at "
