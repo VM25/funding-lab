@@ -1,11 +1,13 @@
 """Selection of the innovation distribution.
 
 Primary rule: likelihood-ratio test of the Gaussian against the multivariate Student-t on
-the four-dimensional innovations, with ``nu`` by profile likelihood. The statistic is
-twice the log-likelihood gain; its null distribution is the equal mixture of a point mass
-at zero and chi-square(1), because the Gaussian lies on the boundary of the family. The
-Gaussian is rejected at 5% when the statistic exceeds the critical value, and the
-Student-t with the fitted ``nu`` is then adopted; otherwise the Gaussian is adopted.
+the simulated innovations, with ``nu`` by profile likelihood. The statistic is twice the
+log-likelihood gain; its null distribution is the equal mixture of a point mass at zero
+and chi-square(1), because the Gaussian lies on the boundary of the family. The Gaussian
+is rejected at 5% when the statistic exceeds the critical value, and the Student-t family
+is then adopted; otherwise the Gaussian is adopted. The test decides the family only: the
+degrees of freedom of the adopted Student-t may be estimated on other series and are
+passed to the coverage tests separately.
 
 Coverage rule, reported beside the primary rule: sixteen unconditional-coverage tests per
 candidate (two series, one-day and non-overlapping five-day horizons, four quantile
@@ -241,12 +243,41 @@ class Selection:
         return self.primary.selected
 
 
+def student_t_table(
+    series: Mapping[str, SeriesInput],
+    nu: float,
+    simulated: Mapping[int, SimulatedQuantiles],
+) -> CandidateTable:
+    """The sixteen coverage tests of the Student-t with ``nu``, Holm-corrected.
+
+    Raises:
+        SelectionError: If there are not exactly two series or a required simulated
+            quantile set is missing.
+    """
+    if len(series) != 2:
+        raise SelectionError(f"expected two test series, got {len(series)}")
+    table = candidate_table(
+        Distribution.STUDENT_T, coverage_tests(Distribution.STUDENT_T, series, nu, simulated)
+    )
+    if len(table.tests) != N_TESTS:
+        raise SelectionError(f"expected {N_TESTS} tests per candidate")
+    return table
+
+
 def select_distribution(
     fit: StudentTFit,
     series: Mapping[str, SeriesInput],
     simulated: Mapping[int, SimulatedQuantiles],
+    nu: float | None = None,
 ) -> Selection:
     """Evaluate both rules and return the decision with the full test tables.
+
+    Args:
+        fit: Profile-likelihood fit on which the likelihood-ratio test is evaluated.
+        series: The two test series.
+        simulated: Simulated Student-t sum quantiles at the Student-t ``nu``.
+        nu: Degrees of freedom of the Student-t candidate in the coverage tests;
+            ``fit.nu`` when ``None``.
 
     Raises:
         SelectionError: If there are not exactly two series, or a candidate does not have
@@ -257,11 +288,8 @@ def select_distribution(
     gaussian = candidate_table(
         Distribution.GAUSSIAN, coverage_tests(Distribution.GAUSSIAN, series, None)
     )
-    student_t = candidate_table(
-        Distribution.STUDENT_T,
-        coverage_tests(Distribution.STUDENT_T, series, fit.nu, simulated),
-    )
-    if len(gaussian.tests) != N_TESTS or len(student_t.tests) != N_TESTS:
+    student_t = student_t_table(series, fit.nu if nu is None else nu, simulated)
+    if len(gaussian.tests) != N_TESTS:
         raise SelectionError(f"expected {N_TESTS} tests per candidate")
     return Selection(
         primary=likelihood_ratio_rule(fit),

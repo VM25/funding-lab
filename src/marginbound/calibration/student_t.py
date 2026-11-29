@@ -175,6 +175,82 @@ def fit_student_t(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileInterval:
+    """Likelihood-based confidence interval of ``nu``.
+
+    The interval is ``{nu : 2 (l(nu_hat) - l(nu)) <= chi2_1^{-1}(confidence)}`` within the
+    search interval. An end at a bound of the search interval means the likelihood does
+    not fall below the threshold before the bound; the interval is then open on that side.
+
+    Attributes:
+        confidence: Confidence level.
+        threshold: Log-likelihood drop ``chi2_1^{-1}(confidence) / 2`` at each end.
+        lower: Lower end.
+        upper: Upper end.
+        lower_at_bound: Whether ``lower`` is the lower bound of the search interval.
+        upper_at_bound: Whether ``upper`` is the upper bound of the search interval.
+    """
+
+    confidence: float
+    threshold: float
+    lower: float
+    upper: float
+    lower_at_bound: bool
+    upper_at_bound: bool
+
+
+def profile_interval(
+    x: FloatArray, sigma: FloatArray, fit: StudentTFit, confidence: float = 0.95
+) -> ProfileInterval:
+    """Likelihood-based interval of ``nu`` from the profile of ``fit``.
+
+    Each end is located between the adjacent grid points that bracket the threshold
+    crossing nearest to ``fit.nu`` and refined by Brent's method on the exact
+    log-likelihood.
+
+    Raises:
+        StudentTError: If ``confidence`` is not in ``(0, 1)`` or the inputs do not match
+            the fit.
+    """
+    if not 0.0 < confidence < 1.0:
+        raise StudentTError(f"confidence must lie in (0, 1), got {confidence}")
+    if x.shape != (fit.n_obs, fit.dimension):
+        raise StudentTError(f"sample shape {x.shape} does not match the fit")
+    q, log_det = _mahalanobis(x, sigma)
+    d = x.shape[1]
+    threshold = 0.5 * float(stats.chi2.ppf(confidence, 1))
+    level = fit.log_likelihood - threshold
+
+    def excess(nu: float) -> float:
+        return float(_t_log_likelihood(q, log_det, d, np.array([nu]))[0]) - level
+
+    grid, below = fit.grid, fit.profile < level
+    centre = int(np.searchsorted(grid, fit.nu))
+    lower_idx = np.flatnonzero(below[:centre])
+    upper_idx = np.flatnonzero(below[centre:])
+    if lower_idx.size == 0:
+        lower, lower_at_bound = float(grid[0]), True
+    else:
+        i = int(lower_idx[-1])
+        lower = float(optimize.brentq(excess, grid[i], min(grid[i + 1], fit.nu), xtol=1e-10))
+        lower_at_bound = False
+    if upper_idx.size == 0:
+        upper, upper_at_bound = float(grid[-1]), True
+    else:
+        j = centre + int(upper_idx[0])
+        upper = float(optimize.brentq(excess, max(grid[j - 1], fit.nu), grid[j], xtol=1e-10))
+        upper_at_bound = False
+    return ProfileInterval(
+        confidence=confidence,
+        threshold=threshold,
+        lower=lower,
+        upper=upper,
+        lower_at_bound=lower_at_bound,
+        upper_at_bound=upper_at_bound,
+    )
+
+
 def standardized_t_scale(nu: float) -> float:
     """Factor ``sqrt((nu - 2) / nu)`` that gives a Student-t variable unit variance."""
     if nu <= 2.0:

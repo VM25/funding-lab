@@ -38,7 +38,7 @@ from marginbound.calibration.pipeline import (
     run_calibration,
 )
 from marginbound.calibration.records import read_diagnostics
-from marginbound.calibration.student_t import fit_student_t
+from marginbound.calibration.student_t import fit_student_t, t_log_likelihood
 from marginbound.data.manifest import (
     Manifest,
     OutputRecord,
@@ -113,6 +113,11 @@ def test_path_summary_beyond_sample() -> None:
         assert abs(counts.beyond / 20_000 - expected) < 0.015
         assert counts.beyond <= counts.above + counts.below
         assert abs(counts.above - counts.below) < 0.05 * counts.beyond
+    # Node and equity are independent here, so a path stays inside both ranges with
+    # probability 0.98^60.
+    assert abs(gauss.paths_beyond_any / 20_000 - (1.0 - 0.98**60)) < 0.015
+    assert max(gauss.node.beyond, gauss.equity.beyond) <= gauss.paths_beyond_any
+    assert gauss.paths_beyond_any <= gauss.node.beyond + gauss.equity.beyond
     far = (-5.0 * 0.01, 5.0 * 0.01)
     student = simulate_path_summary(
         np.full(8, 1.0), omega, Distribution.STUDENT_T, mixing, 3, 5, node, far, 20_000
@@ -242,7 +247,8 @@ def test_end_to_end_estimate(tmp_path: Path) -> None:
     result = run_calibration(inputs, root_seed=5, n_sums=100_000)
     p = result.parameters
     d = result.diagnostics
-    assert p.schema_version == 3 and p.provenance == "calibration"
+    assert p.schema_version == 4 and d.schema_version == 4
+    assert p.provenance == "calibration"
     assert p.sample.calendar == "rates_and_equity"
     assert p.distribution.selected == "student_t"
     assert p.distribution.nu_bounds == (2.5, 200.0)
@@ -256,16 +262,59 @@ def test_end_to_end_estimate(tmp_path: Path) -> None:
     assert d.likelihood_ratio_four_dimensional.lr_statistic == lr4.statistic
     assert len(d.gaussian.rows) == 16
     assert d.gaussian.holm_p_value_basis == "binomial_exact"
+    changes = inputs.changes.sort("date")
+    x = changes.select(*[f"d_{c}" for c in NODE_COLUMNS], EQUITY_COLUMN).to_numpy()
+    # The shared nu is the bivariate fit on the margin outflow (simple equity return)
+    # and the repo-pool value change, with their sample covariance.
+    dv01 = p.as_of.swap_dv01_per_bp
+    outflow = 30.0 * np.expm1(x[:, 8]) - dv01 * x[:, 5] * 1e4
+    repo = -25.0 * 4.5 * x[:, 5] - 20.0 * 8.2 * x[:, 7]
+    exposures = np.column_stack([outflow, repo])
+    exposure_fit = fit_student_t(exposures, np.cov(exposures, rowvar=False))
+    tail = p.distribution.tail
+    assert tail.nu == pytest.approx(exposure_fit.nu, rel=1e-9)
+    assert tail.log_likelihood == pytest.approx(exposure_fit.log_likelihood, rel=1e-12)
+    assert tail.estimated_on == ("margin_outflow", "repo_collateral")
+    assert tail.n_obs == x.shape[0]
+    assert "margin outflow" in tail.basis
+    m = truncated_mixing(tail.nu)
+    assert tail.mixing.truncation_point == m.truncation_point
+    assert tail.mixing.scale_adjustment == m.scale_adjustment
+    lo, hi = tail.interval.lower, tail.interval.upper
+    assert lo < tail.nu < hi and not tail.interval.lower_at_bound
+    drop = 0.5 * stats.chi2.ppf(0.95, 1)
+    cov2 = np.cov(exposures, rowvar=False)
+    for end in (lo, hi):
+        ll = t_log_likelihood(exposures, cov2, end)
+        assert ll == pytest.approx(exposure_fit.log_likelihood - drop, abs=1e-6)
+    assert d.tail.fit.nu == tail.nu and d.tail.interval.upper == hi
+    # Adequacy at the shared nu; the nine-series value is the rejected alternative.
+    nine = fit_student_t(x, np.cov(x, rowvar=False))
+    assert lr9.nu == pytest.approx(nine.nu, rel=1e-9)
+    assert p.distribution.adequacy.nu == tail.nu
+    assert d.adequacy.coverage.rows == d.student_t_coverage.rows
+    assert d.adequacy.outcome == ("limitation" if d.adequacy.coverage.any_rejected else "adequate")
+    assert p.distribution.adequacy.holm_rejections == d.adequacy.coverage.holm_rejections
+    rejected = p.distribution.rejected_alternative
+    assert rejected.coverage.nu == lr9.nu and rejected.estimated_on == INNOVATION_COMPONENTS
+    assert d.rejected_alternative.nu == lr9.nu
+    assert len(d.rejected_alternative.coverage.rows) == 16
+    assert rejected.coverage.holm_rejections == d.rejected_alternative.coverage.holm_rejections
+    assert {mc.sample for mc in d.monte_carlo} == {
+        "full",
+        "nine_series",
+        "first_half",
+        "second_half",
+    }
+    assert [mc.nu for mc in d.monte_carlo[:2]] == [tail.nu, lr9.nu]
     regimes = p.regimes.by_name()
     assert all(r.window.n_obs == 250 for k, r in regimes.items() if k != "full")
     # Planted windows: equity variance raised on rows 200-449, rate variance on 700-949.
-    changes = inputs.changes.sort("date")
     dates = changes.get_column("date").to_list()
     assert abs(dates.index(regimes["equity_stressed"].window.start) - 200) <= 10
     assert abs(dates.index(regimes["rate_stressed"].window.start) - 700) <= 10
     assert regimes["rate_stressed"].window.selecting_series == "repo_collateral"
     assert regimes["calm"].window.selecting_series == "margin_outflow"
-    x = changes.select(*[f"d_{c}" for c in NODE_COLUMNS], EQUITY_COLUMN).to_numpy()
     for r in regimes.values():
         start = dates.index(r.window.start)
         window = x[start : start + r.window.n_obs]
@@ -273,23 +322,16 @@ def test_end_to_end_estimate(tmp_path: Path) -> None:
         # Omega reproduces every variance and covariance of the window exactly.
         assert np.allclose(omega, np.cov(window, rowvar=False), rtol=1e-12, atol=0.0)
         assert r.smallest_eigenvalue == pytest.approx(np.linalg.eigvalsh(omega)[0], rel=1e-9)
-        fit = fit_student_t(window, np.cov(window, rowvar=False))
-        assert r.nu == pytest.approx(fit.nu, rel=1e-9)
-        assert r.nu_estimated_on == INNOVATION_COMPONENTS
-        m = truncated_mixing(r.nu)
-        assert r.mixing.truncation_point == m.truncation_point
-        assert r.mixing.scale_adjustment == m.scale_adjustment
+        wr = r.window_range
+        assert wr.node == "d_y5"
+        assert (wr.node_smallest, wr.node_largest) == (window[:, 5].min(), window[:, 5].max())
+        assert (wr.equity_smallest, wr.equity_largest) == (window[:, 8].min(), window[:, 8].max())
         assert r.annual_equity_volatility == pytest.approx(np.sqrt(252.0 * omega[8, 8]))
     full = np.asarray(p.regimes.full.omega)
     cov4 = np.asarray(p.factors.covariance)
     assert np.allclose(cov4[:3, :3], np.eye(3), atol=1e-10)
     loadings = np.asarray(p.factors.loadings)
     assert np.allclose(np.sum(loadings**2, axis=1) / np.diag(full)[:8], p.factors.captured_share)
-    ext = p.sample_extremes
-    assert ext.node_largest == pytest.approx(tuple(x[:, :8].max(axis=0)))
-    assert ext.node_smallest == pytest.approx(tuple(x[:, :8].min(axis=0)))
-    assert ext.equity_largest == pytest.approx(x[:, 8].max())
-    assert ext.equity_smallest == pytest.approx(x[:, 8].min())
     assert p.swap_spread.synthetic is True
     assert p.equity.basis == "estimate" and p.equity.citation is not None
     assert "not redistributed" in p.equity.citation
@@ -297,12 +339,30 @@ def test_end_to_end_estimate(tmp_path: Path) -> None:
     assert len(d.paths) == 8
     assert all(r.equity is not None and r.node.component == "d_y5" for r in d.paths)
     assert all(r.n_paths == 100_000 and r.horizon_days == 30 for r in d.paths)
+    assert all(r.nu == tail.nu for r in d.paths)
+    for path in d.paths:
+        wr = regimes[path.regime].window_range
+        assert path.equity is not None
+        assert (path.node.window_smallest, path.node.window_largest) == (
+            wr.node_smallest,
+            wr.node_largest,
+        )
+        assert (path.equity.window_smallest, path.equity.window_largest) == (
+            wr.equity_smallest,
+            wr.equity_largest,
+        )
+        assert max(path.node.paths_beyond, path.equity.paths_beyond) <= path.paths_beyond_any
+        assert path.share_beyond_any == path.paths_beyond_any / path.n_paths
+    assert d.tail.mixing.scale_adjustment < d.tail.mixing.untruncated_scale_adjustment
     assert len(d.regimes) == 4
     record = {r.regime: r for r in d.regimes}
     for name, rec in record.items():
         assert len(rec.captured_share) == 8
-        assert rec.tail.nu == regimes[name].nu
-        assert rec.mixing.scale_adjustment < rec.mixing.untruncated_scale_adjustment
+        assert rec.window_range.node_largest == regimes[name].window_range.node_largest
+        start = dates.index(regimes[name].window.start)
+        window = x[start : start + regimes[name].window.n_obs]
+        window_fit = fit_student_t(window, np.cov(window, rowvar=False))
+        assert rec.window_likelihood_ratio.nu == pytest.approx(window_fit.nu, rel=1e-9)
     assert record["full"].sd_ratio["d_y5"] == pytest.approx(1.0)
     assert record["rate_stressed"].sd_ratio["d_y5"] > 1.5
     assert record["equity_stressed"].sd_ratio["equity_log_return"] > 1.5
@@ -334,7 +394,7 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
     assumptions = read_assumptions(ASSUMPTIONS)
     result = run_calibration(inputs, root_seed=5, n_sums=100_000, assumptions=assumptions)
     p = result.parameters
-    assert p.schema_version == 3
+    assert p.schema_version == 4
     assert p.sample.calendar == "rates_only"
     assert p.equity.basis == "assumption" and p.equity.label == "synthetic assumption"
     assert p.equity.citation is None
@@ -342,8 +402,8 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
     assert p.distribution.likelihood_ratio_four_dimensional.components == ("f1", "f2", "f3")
     assert SourceId.FRENCH_DAILY_FACTORS.value not in p.sources
     assert "output.model_sample" not in p.input_checksums
-    assert p.sample_extremes.equity_largest is None
     regimes = p.regimes.by_name()
+    assert all(r.window_range.equity_largest is None for r in regimes.values())
     vols = p.equity.annual_volatility
     assert vols["full"] == pytest.approx(0.20)
     assert vols["equity_stressed"] == pytest.approx(0.40)
@@ -351,7 +411,7 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
     assert vols["calm"] == pytest.approx(0.10)
     assert regimes["equity_stressed"].window.rule == "full_sample"
     assert regimes["equity_stressed"].equity_volatility_multiplier == 2.0
-    assert regimes["equity_stressed"].nu == regimes["full"].nu
+    assert regimes["equity_stressed"].window_range == regimes["full"].window_range
     assert regimes["calm"].window.selecting_series == "swap_margin_outflow"
     x = inputs.changes.sort("date").select(*[f"d_{c}" for c in NODE_COLUMNS]).to_numpy()
     dates = inputs.changes.sort("date").get_column("date").to_list()
@@ -362,11 +422,18 @@ def test_end_to_end_synthetic_needs_no_equity_file(tmp_path: Path) -> None:
         start = dates.index(r.window.start)
         window = x[start : start + r.window.n_obs]
         assert np.allclose(omega[:8, :8], np.cov(window, rowvar=False), rtol=1e-12, atol=0.0)
-        assert r.nu == pytest.approx(fit_student_t(window, np.cov(window, rowvar=False)).nu)
-        assert r.nu_estimated_on == NODE_COMPONENTS
+        assert r.window_range.node_largest == window[:, 5].max()
+    # Without an equity series nu is fitted to the repo-pool value change alone.
+    repo = (-25.0 * 4.5 * x[:, 5] - 20.0 * 8.2 * x[:, 7])[:, None]
+    tail = p.distribution.tail
+    assert tail.estimated_on == ("repo_collateral",)
+    assert tail.nu == pytest.approx(fit_student_t(repo, np.atleast_2d(np.var(repo, ddof=1))).nu)
+    assert "univariate" in tail.basis
+    assert p.distribution.rejected_alternative.estimated_on == NODE_COMPONENTS
     d = result.diagnostics
     assert d.test_series == ("swap_margin_outflow", "repo_collateral")
     assert len(d.paths) == 8 and all(r.equity is None for r in d.paths)
+    assert all(r.paths_beyond_any == r.node.paths_beyond for r in d.paths)
 
 
 def test_rate_only_changes_drop_incomplete_dates() -> None:
@@ -400,13 +467,14 @@ def test_cli_run_and_report(tmp_path: Path) -> None:
     assert too_few.exit_code == 2
     result = runner.invoke(app, [*base, "--mc-sums", str(MIN_MC_SUMS)])
     assert result.exit_code == 0, result.output
-    assert read_parameters(out_dir / "parameters.json").schema_version == 3
+    assert read_parameters(out_dir / "parameters.json").schema_version == 4
     diagnostics = read_diagnostics(out_dir / "diagnostics.json")
     assert diagnostics.monte_carlo[0].n_sums == MIN_MC_SUMS
     report = runner.invoke(app, ["report", "--out-dir", str(out_dir)])
     assert report.exit_code == 0
     assert "rule in force" in report.output
     assert "original coverage rule" in report.output
+    assert "shared nu" in report.output and "rejected alternative" in report.output
     missing = runner.invoke(app, ["report", "--out-dir", str(tmp_path / "none")])
     assert missing.exit_code == 1
 

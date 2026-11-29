@@ -2,22 +2,34 @@
 
 The simulated innovation vector is ``x = (dz_3m, ..., dz_10y, e)``: the eight zero-rate
 changes, decimals, and the equity log return. For each covariance regime the simulation
-covariance ``Omega`` is the sample covariance of ``x`` over the regime window and ``nu``
-is fitted by profile likelihood of the nine-dimensional Student-t with covariance
-``Omega``; the truncation of the chi-square mixing variable at ``nu`` is stored with it.
-The innovation distribution is chosen by the likelihood-ratio test on the full-sample
-nine-dimensional innovations; the test on the three rate factors and the equity return
-is reported beside it.
+covariance ``Omega`` is the sample covariance of ``x`` over the regime window.
+
+The family of the innovation distribution is chosen by the likelihood-ratio test of the
+Gaussian against the Student-t on the full-sample nine-dimensional innovations; the test
+on the three rate factors and the equity return is reported beside it. The degrees of
+freedom ``nu`` of the Student-t are one value for every regime: the profile-likelihood
+estimate of the Student-t fitted over the full sample to the reference book's exposure
+series with their sample covariance, namely
+
+* the daily margin outflow ``30 R_t - DV01 dz5_t`` (``R_t`` the simple equity return,
+  ``DV01`` the swap sensitivity per basis point, ``dz5_t`` in basis points), and
+* the daily repo-pool value change ``-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t``.
+
+The truncation point and scale adjustment of the chi-square mixing variable at that
+``nu`` are stored with it. The sixteen coverage tests at the adopted ``nu`` are the
+adequacy record; the same tests at the nine-series likelihood value of ``nu`` are
+recorded as the rejected alternative.
 
 Two equity sources are supported:
 
 * ``estimate``: the aligned model sample (Treasury nodes and the equity log return) and
   the SOFR extract. The equity row and column of every ``Omega`` are sample estimates.
 * ``synthetic``: the committed Treasury zero, bill and SOFR extracts only. Node changes
-  are taken on the dates on which every node is observed; ``nu`` and the selection rules
-  use the eight node series (three rate factors for the four-dimensional test); regime
-  windows use rate-only series; the equity row and column of every ``Omega`` come from
-  the declared assumptions.
+  are taken on the dates on which every node is observed; ``nu`` is fitted to the
+  repo-pool value change alone; the likelihood-ratio tests use the eight node series
+  (three rate factors for the four-dimensional test); regime windows use rate-only
+  series; the equity row and column of every ``Omega`` come from the declared
+  assumptions.
 
 Every input is verified against the SHA-256 recorded in the data manifest before use.
 """
@@ -57,7 +69,6 @@ from marginbound.calibration.covariance import (
     check_positive_definite,
     full_window,
     innovation_matrix,
-    sample_extremes,
     select_window,
 )
 from marginbound.calibration.diagnostics import (
@@ -90,6 +101,8 @@ from marginbound.calibration.parameters import (
     FACTOR_COMPONENTS,
     INNOVATION_COMPONENTS,
     NODE_COMPONENTS,
+    REFERENCE_NODE_COMPONENT,
+    AdequacySummary,
     AsOfParameters,
     CoverageRuleSummary,
     DistributionParameters,
@@ -97,6 +110,7 @@ from marginbound.calibration.parameters import (
     EquitySensitivity,
     FactorBlock,
     InputChecksum,
+    LikelihoodInterval,
     LikelihoodRatioSummary,
     MixingParameters,
     OvernightParameters,
@@ -104,15 +118,20 @@ from marginbound.calibration.parameters import (
     RegimeParameters,
     Regimes,
     RegimeWindowSpec,
+    RejectedTailAlternative,
     SampleDescriptor,
-    SampleExtremesBlock,
     SourceTerms,
     SwapSpreadAssumption,
+    TailParameter,
+    WindowRange,
 )
 from marginbound.calibration.records import (
+    AdequacyRecord,
     BeyondSampleRecord,
     Diagnostics,
+    ExposureTailRecord,
     FactorRecord,
+    IntervalRecord,
     KurtosisRecord,
     MeanRecord,
     MixingRecord,
@@ -124,9 +143,12 @@ from marginbound.calibration.records import (
     SdRatioRecord,
     SplitSampleRecord,
     TailFitRecord,
+    WindowRangeRecord,
+    adequacy_outcome,
     candidate_record,
 )
 from marginbound.calibration.selection import (
+    CandidateTable,
     LikelihoodRatioDecision,
     Selection,
     SeriesInput,
@@ -135,9 +157,17 @@ from marginbound.calibration.selection import (
     coverage_tests,
     likelihood_ratio_rule,
     select_distribution,
+    student_t_table,
 )
 from marginbound.calibration.series import BookSeries, empirical_series, model_weights
-from marginbound.calibration.student_t import NU_MAX, NU_MIN, StudentTFit, fit_student_t
+from marginbound.calibration.student_t import (
+    NU_MAX,
+    NU_MIN,
+    ProfileInterval,
+    StudentTFit,
+    fit_student_t,
+    profile_interval,
+)
 from marginbound.data.manifest import Manifest, SourceRecord, read_manifest, sha256_file
 from marginbound.data.sample import BILL_NODES, EQUITY_COLUMN, NODE_COLUMNS, ZERO_NODES
 from marginbound.data.sources import MODEL_WINDOW, DateWindow, SourceId
@@ -149,9 +179,11 @@ BP: Final = 1e4
 MANIFEST_NAME: Final = "manifest.json"
 RATE_FACTORS: Final = FACTOR_COMPONENTS[:3]
 REFERENCE_NODE_YEARS: Final = 5.0
-"""Node whose one-day moves are compared with the sample extremes."""
+"""Node whose one-day moves are compared with the window range."""
 PROFILE_FINE_UNTIL: Final = 10.0
 """The profile likelihood is recorded every 0.1 up to this ``nu`` and every 1.0 beyond."""
+INTERVAL_CONFIDENCE: Final = 0.95
+"""Confidence level of the likelihood interval of ``nu``."""
 
 
 class CalibrationError(Exception):
@@ -172,6 +204,10 @@ ESTIMATE_SOURCES: Final = tuple(SourceId)
 SYNTHETIC_SOURCES: Final = (SourceId.FED_GSW, SourceId.FED_H15_BILLS, SourceId.NYFED_SOFR)
 ESTIMATE_SERIES: Final = (BookSeries.MARGIN_OUTFLOW, BookSeries.REPO_COLLATERAL)
 SYNTHETIC_SERIES: Final = (BookSeries.SWAP_MARGIN_OUTFLOW, BookSeries.REPO_COLLATERAL)
+ESTIMATE_EXPOSURES: Final = (BookSeries.MARGIN_OUTFLOW, BookSeries.REPO_COLLATERAL)
+"""Exposure series on which ``nu`` is fitted with an equity return series."""
+SYNTHETIC_EXPOSURES: Final = (BookSeries.REPO_COLLATERAL,)
+"""Exposure series on which ``nu`` is fitted without an equity return series."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +377,66 @@ def fit_observed(sample: SampleArrays) -> ObservedFit:
     return ObservedFit(covariance=cov, t_fit=fit_student_t(x, cov))
 
 
+@dataclass(frozen=True, slots=True)
+class ExposureFit:
+    """Student-t fit of ``nu`` on the reference book's exposure series.
+
+    Attributes:
+        series: Exposure series, in the column order of the fit.
+        covariance: Sample covariance of the series, currency units squared.
+        t_fit: Profile-likelihood fit with that covariance held fixed.
+        interval: Likelihood-based confidence interval of ``nu``.
+        mixing: Truncated mixing at ``nu``.
+    """
+
+    series: tuple[BookSeries, ...]
+    covariance: FloatArray
+    t_fit: StudentTFit
+    interval: ProfileInterval
+    mixing: TruncatedMixing
+
+    @property
+    def nu(self) -> float:
+        """Fitted degrees of freedom."""
+        return self.t_fit.nu
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Names of the exposure series."""
+        return tuple(s.value for s in self.series)
+
+
+def fit_exposure(
+    sample: SampleArrays,
+    dv01: float,
+    truncation_quantile: float = TRUNCATION_QUANTILE,
+    confidence: float = INTERVAL_CONFIDENCE,
+) -> ExposureFit:
+    """``nu`` by profile likelihood of the Student-t on the exposure series of ``sample``.
+
+    With an equity series the fit is bivariate, on the margin outflow (with the simple
+    equity return) and the repo-pool value change; without one it is univariate, on the
+    repo-pool value change. The covariance is the sample covariance of the series.
+
+    Raises:
+        CovarianceError: If the covariance is not positive definite.
+    """
+    exposures = SYNTHETIC_EXPOSURES if sample.equity is None else ESTIMATE_EXPOSURES
+    x = np.column_stack(
+        [empirical_series(s, sample.node_changes, sample.equity, dv01) for s in exposures]
+    ).astype(np.float64)
+    cov = _symmetric_covariance(x)
+    check_positive_definite(cov)
+    t_fit = fit_student_t(x, cov)
+    return ExposureFit(
+        series=exposures,
+        covariance=cov,
+        t_fit=t_fit,
+        interval=profile_interval(x, cov, t_fit, confidence),
+        mixing=truncated_mixing(t_fit.nu, truncation_quantile),
+    )
+
+
 def series_inputs(
     sample: SampleArrays,
     omega: FloatArray,
@@ -413,11 +509,11 @@ def _split_sample(
     fit_part = sample.slice(*fit_range)
     test_part = sample.slice(*test_range)
     fit = fit_observed(fit_part)
-    nu = fit.t_fit.nu
+    nu = fit_exposure(fit_part, dv01).nu
     sim = simulate(nu, root_seed, label, n_sums)
     test_series = series_inputs(test_part, fit.covariance, dv01, series)
     fit_series = series_inputs(fit_part, fit.covariance, dv01, series)
-    in_fit = select_distribution(fit.t_fit, fit_series, {5: sim})
+    in_fit = select_distribution(fit.t_fit, fit_series, {5: sim}, nu=nu)
     gaussian = candidate_table(
         Distribution.GAUSSIAN, coverage_tests(Distribution.GAUSSIAN, test_series, None)
     )
@@ -525,15 +621,15 @@ def _window_note(window: RegimeWindow, equity_source: EquitySource) -> str:
     if window.rule is WindowRule.FULL_SAMPLE:
         if window.regime is Regime.EQUITY_STRESSED:
             return (
-                "No equity return series: node block and nu of the full sample; equity "
+                "No equity return series: node block of the full sample; equity "
                 "volatility scaled by the declared multiplier."
             )
         if synthetic:
             return (
-                "Full sample. Node block of omega and nu from the eight node series; "
-                "equity row and column from the declared assumptions."
+                "Full sample. Node block of omega from the eight node series; equity row "
+                "and column from the declared assumptions."
             )
-        return "Full sample. Omega and nu estimated on the nine series."
+        return "Full sample. Omega estimated on the nine series."
     size = "largest" if window.rule is WindowRule.LARGEST_VARIANCE else "smallest"
     text = (
         f"Contiguous {window.n_obs}-observation window of {size} sample variance of "
@@ -541,10 +637,10 @@ def _window_note(window: RegimeWindow, equity_source: EquitySource) -> str:
     )
     if synthetic:
         return text + (
-            "node block of omega and nu from the eight node series in the window; equity "
-            "row and column from the declared assumptions."
+            "node block of omega from the eight node series in the window; equity row and "
+            "column from the declared assumptions."
         )
-    return text + "omega and nu estimated on the nine series in the window."
+    return text + "omega estimated on the nine series in the window."
 
 
 def regime_windows(
@@ -608,23 +704,47 @@ def regime_windows(
 
 @dataclass(frozen=True, slots=True)
 class RegimeEstimate:
-    """Simulation covariance and tail parameter of one regime.
+    """Simulation covariance of one regime.
 
     Attributes:
         window: Estimation window.
         omega: Nine-dimensional covariance of ``(dz, e)``.
         smallest_eigenvalue: Smallest eigenvalue of ``omega``.
-        t_fit: Profile-likelihood fit of ``nu`` on the window.
-        mixing: Truncated mixing at the fitted ``nu``.
+        window_fit: Profile-likelihood fit of ``nu`` on the window's observed
+            innovations, for the window's likelihood-ratio test only.
+        window_range: One-day ranges of the equity log return and the reference node
+            over the window.
         multiplier: Declared equity volatility multiplier, for an assumed equity block.
     """
 
     window: RegimeWindow
     omega: FloatArray
     smallest_eigenvalue: float
-    t_fit: StudentTFit
-    mixing: TruncatedMixing
+    window_fit: StudentTFit
+    window_range: WindowRange
     multiplier: float | None
+
+
+def window_range(sample: SampleArrays) -> WindowRange:
+    """Largest and smallest one-day equity log return and reference-node change of
+    ``sample``.
+
+    Raises:
+        CalibrationError: If ``sample`` is empty or holds a non-finite value.
+    """
+    ref = NODE_MATURITIES_YEARS.index(REFERENCE_NODE_YEARS)
+    node = sample.node_changes[:, ref]
+    columns = [node] if sample.equity is None else [node, sample.equity]
+    if node.shape[0] == 0 or not all(np.all(np.isfinite(c)) for c in columns):
+        raise CalibrationError("window range needs a non-empty finite sample")
+    equity = sample.equity
+    return WindowRange(
+        node=REFERENCE_NODE_COMPONENT,
+        node_largest=float(node.max()),
+        node_smallest=float(node.min()),
+        equity_largest=None if equity is None else float(equity.max()),
+        equity_smallest=None if equity is None else float(equity.min()),
+    )
 
 
 def estimate_regime(
@@ -632,13 +752,13 @@ def estimate_regime(
     sample: SampleArrays,
     loadings: FloatArray,
     assumptions: EquityAssumptions | None,
-    truncation_quantile: float = TRUNCATION_QUANTILE,
 ) -> RegimeEstimate:
-    """``Omega``, ``nu`` and the mixing truncation of ``window``.
+    """``Omega`` and the window range of ``window``.
 
     With an equity series, ``Omega`` is the sample covariance of the nine series in the
-    window and ``nu`` is fitted on them. Without one, the node block and ``nu`` come from
-    the eight node series and the equity row and column from the assumptions.
+    window. Without one, the node block comes from the eight node series and the equity
+    row and column from the assumptions. The window's own ``nu`` is fitted on the
+    observed innovations for its likelihood-ratio test; it does not enter ``Omega``.
 
     Raises:
         CalibrationError: If the synthetic path has no assumptions.
@@ -659,8 +779,8 @@ def estimate_regime(
         window=window,
         omega=omega,
         smallest_eigenvalue=smallest,
-        t_fit=observed.t_fit,
-        mixing=truncated_mixing(observed.t_fit.nu, truncation_quantile),
+        window_fit=observed.t_fit,
+        window_range=window_range(part),
         multiplier=multiplier,
     )
 
@@ -754,6 +874,103 @@ def _mixing_record(mixing: TruncatedMixing) -> MixingRecord:
     )
 
 
+def _interval_record(interval: ProfileInterval) -> IntervalRecord:
+    return IntervalRecord(
+        confidence=interval.confidence,
+        log_likelihood_drop=interval.threshold,
+        lower=interval.lower,
+        upper=interval.upper,
+        lower_at_bound=interval.lower_at_bound,
+        upper_at_bound=interval.upper_at_bound,
+    )
+
+
+def _exposure_record(exposure: ExposureFit) -> ExposureTailRecord:
+    lr = likelihood_ratio_rule(exposure.t_fit)
+    return ExposureTailRecord(
+        fit=_tail_record(exposure.t_fit, exposure.names, lr),
+        covariance=_matrix(exposure.covariance),
+        interval=_interval_record(exposure.interval),
+        mixing=_mixing_record(exposure.mixing),
+    )
+
+
+def exposure_basis(exposure: ExposureFit) -> str:
+    """Statement of how the shared ``nu`` was estimated."""
+    if len(exposure.series) == 2:
+        what = (
+            "bivariate Student-t fitted over the full sample to the reference book's daily "
+            "margin outflow (30 R_t - DV01 dz5_t, simple equity return R_t, DV01 the stored "
+            "swap sensitivity, dz5_t in basis points) and the daily repo-pool value change "
+            "(-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t)"
+        )
+    else:
+        what = (
+            "univariate Student-t fitted over the full sample to the reference book's daily "
+            "repo-pool value change (-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t); no equity "
+            "return series is available"
+        )
+    return (
+        f"Profile-likelihood estimate on [{NU_MIN}, {NU_MAX}] of the {what}, with the "
+        "sample covariance of the series held fixed and zero location. One value for every "
+        "regime."
+    )
+
+
+def _tail_parameter(exposure: ExposureFit) -> TailParameter:
+    fit, interval, mixing = exposure.t_fit, exposure.interval, exposure.mixing
+    return TailParameter(
+        nu=fit.nu,
+        at_bound=fit.at_bound,
+        basis=exposure_basis(exposure),
+        estimated_on=exposure.names,
+        n_obs=fit.n_obs,
+        log_likelihood=fit.log_likelihood,
+        interval=LikelihoodInterval(
+            confidence=interval.confidence,
+            lower=interval.lower,
+            upper=interval.upper,
+            lower_at_bound=interval.lower_at_bound,
+            upper_at_bound=interval.upper_at_bound,
+        ),
+        mixing=MixingParameters(
+            truncation_quantile=mixing.truncation_quantile,
+            truncation_point=mixing.truncation_point,
+            scale_adjustment=mixing.scale_adjustment,
+        ),
+    )
+
+
+def _adequacy_summary(nu: float, table: CandidateTable) -> AdequacySummary:
+    return AdequacySummary(
+        nu=nu,
+        n_tests=len(table.tests),
+        holm_rejections=sum(table.holm_reject),
+        outcome=adequacy_outcome(table),
+    )
+
+
+def _adequacy_record(
+    nu: float, components: tuple[str, ...], table: CandidateTable
+) -> AdequacyRecord:
+    return AdequacyRecord(
+        nu=nu,
+        components=components,
+        outcome=adequacy_outcome(table),
+        coverage=candidate_record(table),
+    )
+
+
+def _window_range_record(r: WindowRange) -> WindowRangeRecord:
+    return WindowRangeRecord(
+        node=r.node,
+        node_largest=r.node_largest,
+        node_smallest=r.node_smallest,
+        equity_largest=r.equity_largest,
+        equity_smallest=r.equity_smallest,
+    )
+
+
 def _sd_ratios(
     estimate: RegimeEstimate, full: RegimeEstimate, series: Mapping[str, SeriesInput]
 ) -> dict[str, float]:
@@ -788,8 +1005,10 @@ def _regime_record(
         end=w.end,
         n_obs=w.n_obs,
         smallest_eigenvalue=estimate.smallest_eigenvalue,
-        tail=_tail_record(estimate.t_fit, components, likelihood_ratio_rule(estimate.t_fit)),
-        mixing=_mixing_record(estimate.mixing),
+        window_likelihood_ratio=_tail_record(
+            estimate.window_fit, components, likelihood_ratio_rule(estimate.window_fit)
+        ),
+        window_range=_window_range_record(estimate.window_range),
         sd_ratio=_sd_ratios(estimate, full, series),
         annualised_equity_volatility=_annual_vol(estimate.omega),
         equity_basis=_basis(equity_source),
@@ -837,9 +1056,7 @@ def _equity_block(
     )
 
 
-def _regime_parameters(
-    e: RegimeEstimate, equity_source: EquitySource, components: tuple[str, ...]
-) -> RegimeParameters:
+def _regime_parameters(e: RegimeEstimate, equity_source: EquitySource) -> RegimeParameters:
     w = e.window
     return RegimeParameters(
         window=RegimeWindowSpec(
@@ -852,14 +1069,7 @@ def _regime_parameters(
         ),
         omega=_matrix(e.omega),
         smallest_eigenvalue=e.smallest_eigenvalue,
-        nu=e.t_fit.nu,
-        nu_at_bound=e.t_fit.at_bound,
-        nu_estimated_on=components,
-        mixing=MixingParameters(
-            truncation_quantile=e.mixing.truncation_quantile,
-            truncation_point=e.mixing.truncation_point,
-            scale_adjustment=e.mixing.scale_adjustment,
-        ),
+        window_range=e.window_range,
         annual_equity_volatility=_annual_vol(e.omega),
         equity_volatility_multiplier=e.multiplier,
     )
@@ -885,8 +1095,8 @@ def _overnight(state: AsOfState) -> OvernightParameters:
 def _beyond_record(component: str, counts: BeyondCounts, n_paths: int) -> BeyondSampleRecord:
     return BeyondSampleRecord(
         component=component,
-        sample_largest=counts.largest,
-        sample_smallest=counts.smallest,
+        window_largest=counts.largest,
+        window_smallest=counts.smallest,
         paths_above=counts.above,
         paths_below=counts.below,
         paths_beyond=counts.beyond,
@@ -898,25 +1108,27 @@ def _beyond_record(component: str, counts: BeyondCounts, n_paths: int) -> Beyond
 def path_records(
     estimates: tuple[RegimeEstimate, ...],
     node_values: FloatArray,
-    extremes: SampleExtremesBlock,
+    mixing: TruncatedMixing,
     root_seed: int,
 ) -> tuple[PathRecord, ...]:
-    """Negative-node and beyond-sample counts per regime and distribution."""
+    """Negative-node and beyond-window-range counts per regime and distribution, with the
+    regime's ``Omega`` and window range and the shared truncated mixing."""
     ref = NODE_MATURITIES_YEARS.index(REFERENCE_NODE_YEARS)
-    node_bounds = (extremes.node_smallest[ref], extremes.node_largest[ref])
-    equity_bounds = (
-        None
-        if extremes.equity_largest is None or extremes.equity_smallest is None
-        else (extremes.equity_smallest, extremes.equity_largest)
-    )
     out: list[PathRecord] = []
     for e in estimates:
+        r = e.window_range
+        node_bounds = (r.node_smallest, r.node_largest)
+        equity_bounds = (
+            None
+            if r.equity_largest is None or r.equity_smallest is None
+            else (r.equity_smallest, r.equity_largest)
+        )
         for dist in Distribution:
             summary = simulate_path_summary(
                 node_values,
                 e.omega,
                 dist,
-                e.mixing,
+                mixing,
                 root_seed,
                 ref,
                 node_bounds,
@@ -927,7 +1139,7 @@ def path_records(
                 PathRecord(
                     regime=e.window.regime.value,
                     distribution=dist.value,
-                    nu=e.mixing.nu,
+                    nu=mixing.nu,
                     n_paths=n,
                     horizon_days=summary.horizon_days,
                     paths_negative=summary.paths_negative,
@@ -939,6 +1151,11 @@ def path_records(
                     if summary.equity is None
                     else _beyond_record(EQUITY_COMPONENT, summary.equity, n),
                     node=_beyond_record(NODE_COMPONENTS[ref], summary.node, n),
+                    paths_beyond_any=summary.paths_beyond_any,
+                    share_beyond_any=summary.paths_beyond_any / n,
+                    upper_bound_95_beyond_any=clopper_pearson_upper(
+                        summary.paths_beyond_any, n, UPPER_BOUND_CONFIDENCE
+                    ),
                 )
             )
     return tuple(out)
@@ -954,19 +1171,6 @@ def factor_block(model: FactorModel, full_omega: FloatArray, loadings: FloatArra
         captured_share=_vector(1.0 - model.residual_share),
         covariance=_matrix(cov),
         smallest_eigenvalue=check_positive_definite(cov),
-    )
-
-
-def extremes_block(sample: SampleArrays) -> SampleExtremesBlock:
-    """Full-sample largest and smallest one-day changes."""
-    ext = sample_extremes(sample.x)
-    n_nodes = len(NODE_COMPONENTS)
-    observed = sample.equity is not None
-    return SampleExtremesBlock(
-        node_largest=_vector(ext.largest[:n_nodes]),
-        node_smallest=_vector(ext.smallest[:n_nodes]),
-        equity_largest=float(ext.largest[n_nodes]) if observed else None,
-        equity_smallest=float(ext.smallest[n_nodes]) if observed else None,
     )
 
 
@@ -998,12 +1202,16 @@ def run_calibration(
     loadings = model.loadings
     n = len(sample.dates)
 
-    full = estimate_regime(
-        full_window(sample.dates), sample, loadings, assumptions, truncation_quantile
-    )
+    full = estimate_regime(full_window(sample.dates), sample, loadings, assumptions)
     series = series_inputs(sample, full.omega, dv01, test_series)
-    sim_full = simulate(full.t_fit.nu, root_seed, "full", n_sums)
-    selection = select_distribution(full.t_fit, series, {5: sim_full})
+    exposure = fit_exposure(sample, dv01, truncation_quantile)
+    nu = exposure.nu
+    mixing = exposure.mixing
+    sim_full = simulate(nu, root_seed, "full", n_sums)
+    selection = select_distribution(full.window_fit, series, {5: sim_full}, nu=nu)
+    nu_nine = full.window_fit.nu
+    sim_nine = simulate(nu_nine, root_seed, "nine_series", n_sums)
+    rejected_table = student_t_table(series, nu_nine, {5: sim_nine})
 
     f = project(sample.node_changes, loadings)
     x4 = f if sample.equity is None else np.column_stack([f, sample.equity])
@@ -1013,10 +1221,7 @@ def run_calibration(
     regime_list = regime_windows(sample, series, equity_source)
     estimates = (
         full,
-        *(
-            estimate_regime(w, sample, loadings, assumptions, truncation_quantile)
-            for w in regime_list[1:]
-        ),
+        *(estimate_regime(w, sample, loadings, assumptions) for w in regime_list[1:]),
     )
     by_regime = {e.window.regime: e for e in estimates}
 
@@ -1028,7 +1233,6 @@ def run_calibration(
         sample, dv01, test_series, (half, n), (0, half), root_seed, "second_half", n_sums
     )
 
-    nu = full.t_fit.nu
     sd_ratios = tuple(
         SdRatioRecord(
             series=name,
@@ -1054,12 +1258,11 @@ def run_calibration(
                     empirical=value,
                     gaussian_model=0.0,
                     student_t_model="infinite" if t_kurtosis is None else t_kurtosis,
-                    student_t_truncated_model=mixing_excess_kurtosis(full.mixing, h),
+                    student_t_truncated_model=mixing_excess_kurtosis(mixing, h),
                 )
             )
 
-    extremes = extremes_block(sample)
-    paths = path_records(estimates, state.node_values, extremes, root_seed)
+    paths = path_records(estimates, state.node_values, mixing, root_seed)
 
     x = sample.x
     mean_x = x.mean(axis=0)
@@ -1086,12 +1289,20 @@ def run_calibration(
             residual_variance_bp2=_vector(model.residual_variance * BP2),
             residual_share=_vector(model.residual_share),
         ),
-        likelihood_ratio=_tail_record(full.t_fit, components, selection.primary),
+        likelihood_ratio=_tail_record(full.window_fit, components, selection.primary),
         likelihood_ratio_four_dimensional=_tail_record(fit4, components_4d, lr4),
+        tail=_exposure_record(exposure),
+        adequacy=_adequacy_record(nu, exposure.names, selection.student_t_table),
+        rejected_alternative=_adequacy_record(nu_nine, components, rejected_table),
         selection=_rule_outcome(selection),
         gaussian=candidate_record(selection.gaussian_table),
         student_t_coverage=candidate_record(selection.student_t_table),
-        monte_carlo=(_mc_record("full", sim_full), mc_first, mc_second),
+        monte_carlo=(
+            _mc_record("full", sim_full),
+            _mc_record("nine_series", sim_nine),
+            mc_first,
+            mc_second,
+        ),
         regimes=tuple(
             _regime_record(e, full, sample, loadings, series, equity_source, components)
             for e in estimates
@@ -1114,8 +1325,9 @@ def run_calibration(
         raise CalibrationError("sample has no gap column values")
     primary = selection.primary
     description = (
-        "Calibrated parameters: nine-dimensional simulation covariance and tail parameter "
-        "per regime; zero-rate block from Federal Reserve Treasury curve data, overnight "
+        "Calibrated parameters: nine-dimensional simulation covariance per regime and one "
+        "tail parameter for every regime, estimated on the reference book's exposure "
+        "series; zero-rate block from Federal Reserve Treasury curve data, overnight "
         "rate from SOFR, "
         + (
             "equity block a synthetic assumption (no equity return series used)."
@@ -1138,21 +1350,28 @@ def run_calibration(
         input_checksums=_checksums(inputs.manifest, used_sources, inputs.outputs),
         node_maturities_years=NODE_MATURITIES_YEARS,
         regimes=Regimes(
-            full=_regime_parameters(full, equity_source, components),
-            equity_stressed=_regime_parameters(
-                by_regime[Regime.EQUITY_STRESSED], equity_source, components
-            ),
-            rate_stressed=_regime_parameters(
-                by_regime[Regime.RATE_STRESSED], equity_source, components
-            ),
-            calm=_regime_parameters(by_regime[Regime.CALM], equity_source, components),
+            full=_regime_parameters(full, equity_source),
+            equity_stressed=_regime_parameters(by_regime[Regime.EQUITY_STRESSED], equity_source),
+            rate_stressed=_regime_parameters(by_regime[Regime.RATE_STRESSED], equity_source),
+            calm=_regime_parameters(by_regime[Regime.CALM], equity_source),
         ),
         factors=factor_block(model, full.omega, loadings),
-        sample_extremes=extremes,
         distribution=DistributionParameters(
             selected=selection.selected.value,
             nu_bounds=(NU_MIN, NU_MAX),
-            likelihood_ratio_rule=_lr_summary(full.t_fit, components, primary),
+            tail=_tail_parameter(exposure),
+            adequacy=_adequacy_summary(nu, selection.student_t_table),
+            rejected_alternative=RejectedTailAlternative(
+                description=(
+                    "Profile-likelihood estimate of nu on the full-sample observed "
+                    f"innovations ({len(components)} series) with their sample covariance; "
+                    "not adopted. Its coverage tests are recorded beside those of the "
+                    "adopted value."
+                ),
+                estimated_on=components,
+                coverage=_adequacy_summary(nu_nine, rejected_table),
+            ),
+            likelihood_ratio_rule=_lr_summary(full.window_fit, components, primary),
             likelihood_ratio_four_dimensional=_lr_summary(fit4, components_4d, lr4),
             coverage_rule=CoverageRuleSummary(
                 outcome=selection.coverage.outcome.value,

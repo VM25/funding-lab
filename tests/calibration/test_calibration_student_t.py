@@ -10,6 +10,7 @@ from marginbound.calibration.student_t import (
     StudentTError,
     fit_student_t,
     gaussian_log_likelihood,
+    profile_interval,
     t_log_likelihood,
 )
 
@@ -72,3 +73,33 @@ def test_invalid_bounds() -> None:
     x = simulate_t(5.0, 100, 3)
     with pytest.raises(StudentTError):
         fit_student_t(x, SIGMA, nu_min=2.0)
+
+
+def test_profile_interval_ends_lie_at_the_threshold() -> None:
+    """Each end of the 95% interval lies 1.92 below the maximum log-likelihood."""
+    x = simulate_t(5.0, 5_000, 11)
+    sigma = sample_covariance(x)
+    fit = fit_student_t(x, sigma)
+    interval = profile_interval(x, sigma, fit)
+    assert interval.threshold == pytest.approx(0.5 * stats.chi2.ppf(0.95, 1))
+    assert interval.lower < fit.nu < interval.upper
+    assert not interval.lower_at_bound and not interval.upper_at_bound
+    for end in (interval.lower, interval.upper):
+        drop = fit.log_likelihood - t_log_likelihood(x, sigma, end)
+        assert drop == pytest.approx(interval.threshold, abs=1e-6)
+    wider = profile_interval(x, sigma, fit, confidence=0.99)
+    assert wider.lower < interval.lower and wider.upper > interval.upper
+
+
+def test_profile_interval_open_at_the_upper_bound() -> None:
+    """Gaussian data: the profile is flat for large nu, so the upper end is the bound."""
+    rng = np.random.default_rng(8)
+    x = rng.standard_normal((500, 4)) @ np.linalg.cholesky(SIGMA).T
+    sigma = sample_covariance(x)
+    fit = fit_student_t(x, sigma)
+    interval = profile_interval(x, sigma, fit)
+    assert interval.upper_at_bound and interval.upper == 200.0
+    with pytest.raises(StudentTError):
+        profile_interval(x[:10], sigma, fit)
+    with pytest.raises(StudentTError):
+        profile_interval(x, sigma, fit, confidence=1.0)

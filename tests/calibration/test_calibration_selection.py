@@ -21,6 +21,7 @@ from marginbound.calibration.selection import (
     coverage_rule,
     likelihood_ratio_rule,
     select_distribution,
+    student_t_table,
 )
 from marginbound.calibration.student_t import LR_CRITICAL, StudentTFit
 
@@ -168,3 +169,26 @@ def test_holm_uses_exact_binomial_p_values() -> None:
     t = candidate_table(Distribution.GAUSSIAN, tests)
     assert t.holm_reject[0] and not any(t.holm_reject[1:])
     assert t.holm_adjusted[0] == pytest.approx(16e-4)
+
+
+def test_coverage_at_a_separate_nu() -> None:
+    """The likelihood-ratio decision comes from the fit; the Student-t coverage tests use
+    the given nu and its simulated quantiles."""
+    rng = np.random.default_rng(1)
+    series = {
+        "a": SeriesInput(values=rng.standard_normal(2000), daily_sd=1.0),
+        "b": SeriesInput(values=rng.standard_normal(2000), daily_sd=1.0),
+    }
+    fit = fit_with_gain(10.0)
+    nu = fit.nu + 3.0
+    sim = simulate_t_sum_quantiles(nu, 5, COVERAGE_LEVELS, 1, "t", n_sums=100_000)
+    selection = select_distribution(fit, series, {5: sim}, nu=nu)
+    assert selection.primary.nu == fit.nu
+    direct = student_t_table(series, nu, {5: sim})
+    assert [t.model_quantile for t in selection.student_t_table.tests] == [
+        t.model_quantile for t in direct.tests
+    ]
+    with pytest.raises(SelectionError):
+        select_distribution(fit, series, {5: sim})
+    with pytest.raises(SelectionError):
+        student_t_table({"a": series["a"]}, nu, {5: sim})

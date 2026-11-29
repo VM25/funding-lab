@@ -52,14 +52,20 @@
     ],
     "swap_dv01_per_bp": 0.027164984827958295
   },
-  "description": "Calibrated parameters: nine-dimensional simulation covariance and tail parameter per regime; zero-rate block from Federal Reserve Treasury curve data, overnight rate from SOFR, equity block estimated from the Kenneth R. French Data Library market return.",
+  "description": "Calibrated parameters: nine-dimensional simulation covariance per regime and one tail parameter for every regime, estimated on the reference book's exposure series; zero-rate block from Federal Reserve Treasury curve data, overnight rate from SOFR, equity block estimated from the Kenneth R. French Data Library market return.",
   "distribution": {
+    "adequacy": {
+      "holm_rejections": 0,
+      "n_tests": 16,
+      "nu": 3.8074825772137926,
+      "outcome": "adequate"
+    },
     "coverage_rule": {
       "gaussian_holm_rejections": 1,
-      "limitation": true,
-      "outcome": "both_rejected",
-      "selected": "gaussian",
-      "student_t_holm_rejections": 3
+      "limitation": false,
+      "outcome": "student_t_not_rejected",
+      "selected": "student_t",
+      "student_t_holm_rejections": 0
     },
     "likelihood_ratio_four_dimensional": {
       "components": [
@@ -100,8 +106,51 @@
       2.5,
       200.0
     ],
+    "rejected_alternative": {
+      "coverage": {
+        "holm_rejections": 3,
+        "n_tests": 16,
+        "nu": 2.860740198718855,
+        "outcome": "limitation"
+      },
+      "description": "Profile-likelihood estimate of nu on the full-sample observed innovations (9 series) with their sample covariance; not adopted. Its coverage tests are recorded beside those of the adopted value.",
+      "estimated_on": [
+        "d_z3m",
+        "d_z6m",
+        "d_y1",
+        "d_y2",
+        "d_y3",
+        "d_y5",
+        "d_y7",
+        "d_y10",
+        "equity_log_return"
+      ]
+    },
     "rule_in_force": "likelihood_ratio",
-    "selected": "student_t"
+    "selected": "student_t",
+    "tail": {
+      "at_bound": false,
+      "basis": "Profile-likelihood estimate on [2.5, 200.0] of the bivariate Student-t fitted over the full sample to the reference book's daily margin outflow (30 R_t - DV01 dz5_t, simple equity return R_t, DV01 the stored swap sensitivity, dz5_t in basis points) and the daily repo-pool value change (-25 * 4.5 * dz5_t - 20 * 8.2 * dz10_t), with the sample covariance of the series held fixed and zero location. One value for every regime.",
+      "estimated_on": [
+        "margin_outflow",
+        "repo_collateral"
+      ],
+      "interval": {
+        "confidence": 0.95,
+        "lower": 3.563727039421253,
+        "lower_at_bound": false,
+        "upper": 4.107487320842836,
+        "upper_at_bound": false
+      },
+      "log_likelihood": 316.81935643719453,
+      "mixing": {
+        "scale_adjustment": 2.105125333097761,
+        "truncation_point": 0.0005786122918472191,
+        "truncation_quantile": 1e-07
+      },
+      "n_obs": 1933,
+      "nu": 3.8074825772137926
+    }
   },
   "equity": {
     "annual_volatility": {
@@ -293,24 +342,6 @@
     "calm": {
       "annual_equity_volatility": 0.12427334858526452,
       "equity_volatility_multiplier": null,
-      "mixing": {
-        "scale_adjustment": 1.5755131918858054,
-        "truncation_point": 0.009502547839893455,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 5.474611921072062,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10",
-        "equity_log_return"
-      ],
       "omega": [
         [
           5.182920940155506e-08,
@@ -416,33 +447,22 @@
       "window": {
         "end": "2020-02-21",
         "n_obs": 250,
-        "note": "Contiguous 250-observation window of smallest sample variance of margin_outflow; omega and nu estimated on the nine series in the window.",
+        "note": "Contiguous 250-observation window of smallest sample variance of margin_outflow; omega estimated on the nine series in the window.",
         "rule": "smallest_variance",
         "selecting_series": "margin_outflow",
         "start": "2019-02-22"
+      },
+      "window_range": {
+        "equity_largest": 0.023032699110572784,
+        "equity_smallest": -0.031077955570861397,
+        "node": "d_y5",
+        "node_largest": 0.0011109995841980004,
+        "node_smallest": -0.0015439999103546015
       }
     },
     "equity_stressed": {
       "annual_equity_volatility": 0.3515431594600934,
       "equity_volatility_multiplier": null,
-      "mixing": {
-        "scale_adjustment": 3.1065379823842467,
-        "truncation_point": 4.132569021780847e-05,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 2.939499551525709,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10",
-        "equity_log_return"
-      ],
       "omega": [
         [
           1.1872049718418014e-07,
@@ -548,33 +568,22 @@
       "window": {
         "end": "2021-02-02",
         "n_obs": 250,
-        "note": "Contiguous 250-observation window of largest sample variance of equity_log_return; omega and nu estimated on the nine series in the window.",
+        "note": "Contiguous 250-observation window of largest sample variance of equity_log_return; omega estimated on the nine series in the window.",
         "rule": "largest_variance",
         "selecting_series": "equity_log_return",
         "start": "2020-02-04"
+      },
+      "window_range": {
+        "equity_largest": 0.0893835611346854,
+        "equity_smallest": -0.12783337150988489,
+        "node": "d_y5",
+        "node_largest": 0.0019830000400543205,
+        "node_smallest": -0.0021359997987747186
       }
     },
     "full": {
       "annual_equity_volatility": 0.2022944321538077,
       "equity_volatility_multiplier": null,
-      "mixing": {
-        "scale_adjustment": 3.292034949694755,
-        "truncation_point": 3.013909862271775e-05,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 2.860740198718855,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10",
-        "equity_log_return"
-      ],
       "omega": [
         [
           1.0881583866711385e-07,
@@ -680,33 +689,22 @@
       "window": {
         "end": "2025-12-31",
         "n_obs": 1933,
-        "note": "Full sample. Omega and nu estimated on the nine series.",
+        "note": "Full sample. Omega estimated on the nine series.",
         "rule": "full_sample",
         "selecting_series": null,
         "start": "2018-04-04"
+      },
+      "window_range": {
+        "equity_largest": 0.09230567078402614,
+        "equity_smallest": -0.12783337150988489,
+        "node": "d_y5",
+        "node_largest": 0.003042000000000003,
+        "node_smallest": -0.0029649999999999954
       }
     },
     "rate_stressed": {
       "annual_equity_volatility": 0.23248166986192856,
       "equity_volatility_multiplier": null,
-      "mixing": {
-        "scale_adjustment": 1.8393857111726046,
-        "truncation_point": 0.0019036896277230208,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 4.381493797537803,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10",
-        "equity_log_return"
-      ],
       "omega": [
         [
           4.209846133141171e-07,
@@ -812,10 +810,17 @@
       "window": {
         "end": "2023-05-05",
         "n_obs": 250,
-        "note": "Contiguous 250-observation window of largest sample variance of repo_collateral; omega and nu estimated on the nine series in the window.",
+        "note": "Contiguous 250-observation window of largest sample variance of repo_collateral; omega estimated on the nine series in the window.",
         "rule": "largest_variance",
         "selecting_series": "repo_collateral",
         "start": "2022-05-05"
+      },
+      "window_range": {
+        "equity_largest": 0.055340095033164546,
+        "equity_smallest": -0.04374292294791874,
+        "node": "d_y5",
+        "node_largest": 0.003042000000000003,
+        "node_smallest": -0.0029649999999999954
       }
     }
   },
@@ -828,41 +833,7 @@
     "window_end": "2025-12-31",
     "window_start": "2018-04-03"
   },
-  "sample_extremes": {
-    "equity_largest": 0.09230567078402614,
-    "equity_smallest": -0.12783337150988489,
-    "node_largest": [
-      0.0033867917154308137,
-      0.0026717466803803484,
-      0.002989000000000002,
-      0.0034929999999999996,
-      0.003352000000000001,
-      0.003042000000000003,
-      0.0028770000000000046,
-      0.00330900013446807
-    ],
-    "node_smallest": [
-      -0.002295208814705323,
-      -0.0035123673596315283,
-      -0.005954000000000001,
-      -0.005157999999999996,
-      -0.004019000000000002,
-      -0.0029649999999999954,
-      -0.0033060000000000034,
-      -0.003579999999999993
-    ],
-    "nodes": [
-      "d_z3m",
-      "d_z6m",
-      "d_y1",
-      "d_y2",
-      "d_y3",
-      "d_y5",
-      "d_y7",
-      "d_y10"
-    ]
-  },
-  "schema_version": 3,
+  "schema_version": 4,
   "sources": {
     "fed_gsw": {
       "citation": "Gurkaynak, R. S., Sack, B. and Wright, J. H. (2007), The U.S. Treasury yield curve: 1961 to the present, Journal of Monetary Economics 54(8), 2291-2304. Data: Board of Governors of the Federal Reserve System, feds200628.",

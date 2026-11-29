@@ -9,9 +9,11 @@ monetary sensitivities are in currency units. SOFR fixings are ACT/360 simple ra
 ``r_cc`` is continuously compounded ACT/365.
 
 Simulation: ``x = A G / sqrt(W / nu)`` with ``G`` standard normal, ``W`` chi-square with
-the regime's ``nu`` truncated below at ``truncation_point`` and
+``nu`` degrees of freedom truncated below at ``truncation_point`` and
 ``A A' = omega / scale_adjustment``, so the covariance of ``x`` is ``omega``; under the
-Gaussian, ``x = C G`` with ``C C' = omega``.
+Gaussian, ``x = C G`` with ``C C' = omega``. Each regime has its own ``omega``; ``nu``,
+the truncation point and the scale adjustment are those of ``distribution.tail`` and are
+shared by every regime.
 """
 
 import json
@@ -21,7 +23,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-SCHEMA_VERSION: Literal[3] = 3
+SCHEMA_VERSION: Literal[4] = 4
 NODE_COMPONENTS: tuple[str, ...] = (
     "d_z3m",
     "d_z6m",
@@ -33,6 +35,8 @@ NODE_COMPONENTS: tuple[str, ...] = (
     "d_y10",
 )
 EQUITY_COMPONENT = "equity_log_return"
+REFERENCE_NODE_COMPONENT: Literal["d_y5"] = "d_y5"
+"""Node whose one-day changes are compared with the window range for tail attribution."""
 INNOVATION_COMPONENTS: tuple[str, ...] = (*NODE_COMPONENTS, EQUITY_COMPONENT)
 FACTOR_COMPONENTS: tuple[str, ...] = ("f1", "f2", "f3", EQUITY_COMPONENT)
 REGIME_NAMES: tuple[str, ...] = ("full", "equity_stressed", "rate_stressed", "calm")
@@ -42,6 +46,7 @@ Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 NonNegative = Annotated[float, Field(allow_inf_nan=False, ge=0.0)]
 DistributionName = Literal["gaussian", "student_t"]
+AdequacyOutcome = Literal["adequate", "limitation"]
 SyntheticLabel = Literal["synthetic assumption"]
 
 
@@ -126,18 +131,48 @@ class MixingParameters(_Model):
     scale_adjustment: Finite = Field(gt=1.0)
 
 
+class WindowRange(_Model):
+    """Largest and smallest one-day value over a regime's calibration window.
+
+    A simulated day lies beyond the window when its equity log-return innovation or its
+    change at the reference node is outside these bounds.
+
+    Attributes:
+        node: Reference node component.
+        node_largest: Largest one-day change at the reference node, decimal.
+        node_smallest: Smallest one-day change at the reference node, decimal.
+        equity_largest: Largest one-day equity log return, or ``None`` without an equity
+            return series.
+        equity_smallest: Smallest one-day equity log return, or ``None``.
+    """
+
+    node: Literal["d_y5"] = REFERENCE_NODE_COMPONENT
+    node_largest: Finite
+    node_smallest: Finite
+    equity_largest: Finite | None
+    equity_smallest: Finite | None
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        pairs = [(self.node_smallest, self.node_largest)]
+        if (self.equity_largest is None) != (self.equity_smallest is None):
+            raise ValueError("equity bounds must both be given or both be absent")
+        if self.equity_largest is not None and self.equity_smallest is not None:
+            pairs.append((self.equity_smallest, self.equity_largest))
+        if any(lo > hi for lo, hi in pairs):
+            raise ValueError("a smallest value exceeds the largest")
+        return self
+
+
 class RegimeParameters(_Model):
-    """Simulation covariance and tail parameter of one regime.
+    """Simulation covariance of one regime.
 
     Attributes:
         window: Estimation window.
         omega: 9 x 9 covariance of daily innovations in the order of
             ``INNOVATION_COMPONENTS``.
         smallest_eigenvalue: Smallest eigenvalue of ``omega``.
-        nu: Degrees of freedom of the multivariate Student-t on the window.
-        nu_at_bound: Whether ``nu`` lies at a bound of the search interval.
-        nu_estimated_on: Components of the profile likelihood of ``nu``.
-        mixing: Truncation of the mixing variable at ``nu``.
+        window_range: One-day ranges over the window, for tail attribution.
         annual_equity_volatility: ``sqrt(252 omega_ee)``, decimal per annum.
         equity_volatility_multiplier: Declared multiplier of the annual equity volatility,
             present only when the equity block is an assumption.
@@ -146,10 +181,7 @@ class RegimeParameters(_Model):
     window: RegimeWindowSpec
     omega: tuple[tuple[Finite, ...], ...]
     smallest_eigenvalue: Finite = Field(gt=0.0)
-    nu: Finite = Field(gt=2.0)
-    nu_at_bound: bool
-    nu_estimated_on: tuple[str, ...]
-    mixing: MixingParameters
+    window_range: WindowRange
     annual_equity_volatility: Finite = Field(gt=0.0)
     equity_volatility_multiplier: Finite | None = None
 
@@ -210,41 +242,6 @@ class FactorBlock(_Model):
         if len(self.captured_share) != len(self.loadings):
             raise ValueError("captured share must have one entry per node")
         _check_square_symmetric(self.covariance, len(FACTOR_COMPONENTS), "factor covariance")
-        return self
-
-
-class SampleExtremesBlock(_Model):
-    """Largest and smallest one-day change over the full sample.
-
-    Attributes:
-        nodes: Node components, in the order of the node values.
-        node_largest: Largest one-day change at each node, decimal.
-        node_smallest: Smallest one-day change at each node, decimal.
-        equity_largest: Largest one-day equity log return, or ``None`` without an equity
-            return series.
-        equity_smallest: Smallest one-day equity log return, or ``None``.
-    """
-
-    nodes: tuple[str, ...] = NODE_COMPONENTS
-    node_largest: tuple[Finite, ...]
-    node_smallest: tuple[Finite, ...]
-    equity_largest: Finite | None
-    equity_smallest: Finite | None
-
-    @model_validator(mode="after")
-    def _shapes(self) -> Self:
-        if self.nodes != NODE_COMPONENTS:
-            raise ValueError(f"nodes must be {NODE_COMPONENTS}")
-        size = len(NODE_COMPONENTS)
-        if len(self.node_largest) != size or len(self.node_smallest) != size:
-            raise ValueError(f"node extremes must have {size} entries")
-        pairs = list(zip(self.node_smallest, self.node_largest, strict=True))
-        if (self.equity_largest is None) != (self.equity_smallest is None):
-            raise ValueError("equity extremes must both be given or both be absent")
-        if self.equity_largest is not None and self.equity_smallest is not None:
-            pairs.append((self.equity_smallest, self.equity_largest))
-        if any(lo > hi for lo, hi in pairs):
-            raise ValueError("a smallest value exceeds the largest")
         return self
 
 
@@ -342,32 +339,138 @@ class CoverageRuleSummary(_Model):
     student_t_holm_rejections: int = Field(ge=0)
 
 
+class LikelihoodInterval(_Model):
+    """Likelihood-based confidence interval of ``nu``: the values whose profile
+    log-likelihood lies within ``chi2_1^{-1}(confidence) / 2`` of the maximum.
+
+    Attributes:
+        confidence: Confidence level.
+        lower: Lower end.
+        upper: Upper end.
+        lower_at_bound: Whether ``lower`` is the lower bound of the search interval, so
+            the interval is open on that side.
+        upper_at_bound: Whether ``upper`` is the upper bound of the search interval.
+    """
+
+    confidence: Finite = Field(gt=0.0, lt=1.0)
+    lower: Finite = Field(gt=2.0)
+    upper: Finite = Field(gt=2.0)
+    lower_at_bound: bool
+    upper_at_bound: bool
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.lower > self.upper:
+            raise ValueError("interval lower end exceeds the upper end")
+        return self
+
+
+class TailParameter(_Model):
+    """Degrees of freedom of the Student-t, shared by every regime, and the truncated
+    mixing variable at it.
+
+    Attributes:
+        nu: Profile-likelihood estimate.
+        at_bound: Whether ``nu`` lies at a bound of the search interval.
+        basis: Statement of the estimation basis.
+        estimated_on: Test series of the profile likelihood.
+        n_obs: Observations of the fit.
+        log_likelihood: Maximum of the profile log-likelihood, natural-log units.
+        interval: Likelihood-based confidence interval.
+        mixing: Truncation of the mixing variable at ``nu``.
+    """
+
+    nu: Finite = Field(gt=2.0)
+    at_bound: bool
+    basis: str
+    estimated_on: tuple[str, ...]
+    n_obs: int = Field(ge=2)
+    log_likelihood: Finite
+    interval: LikelihoodInterval
+    mixing: MixingParameters
+
+    @model_validator(mode="after")
+    def _inside_interval(self) -> Self:
+        if not self.estimated_on:
+            raise ValueError("the estimation series must be stated")
+        if not self.interval.lower <= self.nu <= self.interval.upper:
+            raise ValueError("nu lies outside its likelihood interval")
+        return self
+
+
+class AdequacySummary(_Model):
+    """Coverage tests of the Student-t at a given ``nu`` (Holm correction on exact
+    binomial p-values); any rejection is recorded as a limitation."""
+
+    nu: Finite = Field(gt=2.0)
+    n_tests: int = Field(ge=1)
+    holm_rejections: int = Field(ge=0)
+    outcome: AdequacyOutcome
+
+    @model_validator(mode="after")
+    def _outcome(self) -> Self:
+        if self.holm_rejections > self.n_tests:
+            raise ValueError("more rejections than tests")
+        expected = "adequate" if self.holm_rejections == 0 else "limitation"
+        if self.outcome != expected:
+            raise ValueError(f"outcome must be {expected!r} with {self.holm_rejections} rejections")
+        return self
+
+
+class RejectedTailAlternative(_Model):
+    """A value of ``nu`` considered and not adopted, with its coverage outcome.
+
+    Attributes:
+        description: How the value was obtained.
+        estimated_on: Components of the profile likelihood.
+        coverage: Coverage tests of the Student-t at this value.
+    """
+
+    description: str
+    estimated_on: tuple[str, ...]
+    coverage: AdequacySummary
+
+
 class DistributionParameters(_Model):
     """Innovation distribution.
 
     Attributes:
         selected: Distribution adopted by the rule in force.
-        rule_in_force: Name of the rule that selects the distribution.
+        rule_in_force: Name of the rule that selects the family.
         nu_bounds: Search interval of every ``nu``.
+        tail: Degrees of freedom used in every regime under the Student-t.
+        adequacy: Coverage tests of the Student-t at ``tail.nu``.
+        rejected_alternative: Nine-series likelihood value of ``nu``, not adopted.
         likelihood_ratio_rule: Test on the full-sample simulated innovations; the rule
-            in force.
+            in force for the family.
         likelihood_ratio_four_dimensional: The same test on the three factors and the
             equity return (on the three factors without an equity series), reported
             beside it.
-        coverage_rule: Outcome of the coverage rule, reported beside it.
+        coverage_rule: Outcome of the coverage rule with the Student-t at ``tail.nu``,
+            reported beside it.
     """
 
     selected: DistributionName
     rule_in_force: Literal["likelihood_ratio"] = "likelihood_ratio"
     nu_bounds: tuple[Finite, Finite]
+    tail: TailParameter
+    adequacy: AdequacySummary
+    rejected_alternative: RejectedTailAlternative
     likelihood_ratio_rule: LikelihoodRatioSummary
     likelihood_ratio_four_dimensional: LikelihoodRatioSummary
     coverage_rule: CoverageRuleSummary
 
     @model_validator(mode="after")
-    def _selected_by_rule(self) -> Self:
+    def _consistent(self) -> Self:
         if self.selected != self.likelihood_ratio_rule.selected:
             raise ValueError("the selected distribution must be that of the rule in force")
+        lo, hi = self.nu_bounds
+        if not lo <= self.tail.nu <= hi:
+            raise ValueError("nu outside the search interval")
+        if self.adequacy.nu != self.tail.nu:
+            raise ValueError("the adequacy record must be at the adopted nu")
+        if self.coverage_rule.student_t_holm_rejections != self.adequacy.holm_rejections:
+            raise ValueError("coverage rule and adequacy record differ")
         return self
 
 
@@ -452,7 +555,7 @@ class ParameterFile(_Model):
     ``synthetic_fixture`` for a hand-set file of round values used in tests.
     """
 
-    schema_version: Literal[3] = SCHEMA_VERSION
+    schema_version: Literal[4] = SCHEMA_VERSION
     provenance: Literal["calibration", "synthetic_fixture"]
     description: str
     sample: SampleDescriptor
@@ -461,7 +564,6 @@ class ParameterFile(_Model):
     innovation_components: tuple[str, ...] = INNOVATION_COMPONENTS
     regimes: Regimes
     factors: FactorBlock
-    sample_extremes: SampleExtremesBlock
     distribution: DistributionParameters
     as_of: AsOfParameters
     swap_spread: SwapSpreadAssumption
@@ -479,18 +581,17 @@ class ParameterFile(_Model):
             raise ValueError(f"loadings must be {n_nodes} x {N_FACTORS}")
         if len(self.as_of.node_values) != n_nodes:
             raise ValueError("as-of node values do not match the node maturities")
-        lo, hi = self.distribution.nu_bounds
+        estimated = self.equity.basis == "estimate"
         for name, regime in self.regimes.by_name().items():
             assumed = regime.equity_volatility_multiplier is not None
             if assumed != (self.equity.basis == "assumption"):
                 raise ValueError(f"regime {name}: multiplier present only for an assumption")
-            if not lo <= regime.nu <= hi:
-                raise ValueError(f"regime {name}: nu outside the search interval")
             if regime.annual_equity_volatility != self.equity.annual_volatility[name]:
                 raise ValueError(f"regime {name}: equity volatility differs from the block")
-        observed = self.sample_extremes.equity_largest is not None
-        if observed != (self.equity.basis == "estimate"):
-            raise ValueError("equity extremes are present exactly for an estimated block")
+            if (regime.window_range.equity_largest is not None) != estimated:
+                raise ValueError(
+                    f"regime {name}: equity range present exactly for an estimated block"
+                )
         return self
 
 

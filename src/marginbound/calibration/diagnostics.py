@@ -3,7 +3,8 @@
 * ratio of empirical to model standard deviation of non-overlapping multi-day sums;
 * excess kurtosis of the test series at several horizons, empirical and model;
 * share of simulated 30-day paths on which any zero-rate node becomes negative, and on
-  which a one-day equity or reference-node move exceeds the sample extremes.
+  which a one-day equity innovation or reference-node change lies outside given bounds
+  (the range of the regime's calibration window).
 """
 
 from dataclasses import dataclass
@@ -83,11 +84,11 @@ def clopper_pearson_upper(successes: int, trials: int, confidence: float) -> flo
 
 @dataclass(frozen=True, slots=True)
 class BeyondCounts:
-    """Paths with a one-day move of one component beyond given sample bounds.
+    """Paths with a one-day move of one component outside given bounds.
 
     Attributes:
-        largest: Sample largest one-day value of the component.
-        smallest: Sample smallest one-day value of the component.
+        largest: Upper bound, the largest one-day value of the component in the window.
+        smallest: Lower bound, the smallest one-day value of the component in the window.
         above: Paths with a one-day value above ``largest``.
         below: Paths with a one-day value below ``smallest``.
         beyond: Paths with either.
@@ -110,8 +111,10 @@ class PathSummary:
         n_paths: Simulated paths.
         horizon_days: Days per path.
         paths_negative: Paths on which some node is below zero on some day.
-        equity: Paths beyond the equity sample extremes, or ``None`` without bounds.
-        node: Paths beyond the sample extremes of the reference node.
+        equity: Paths beyond the equity bounds, or ``None`` without bounds.
+        node: Paths beyond the bounds of the reference node.
+        paths_beyond_any: Paths with some day on which the equity innovation or the
+            reference-node change lies outside its bounds.
     """
 
     n_paths: int
@@ -119,6 +122,7 @@ class PathSummary:
     paths_negative: int
     equity: BeyondCounts | None
     node: BeyondCounts
+    paths_beyond_any: int
 
 
 def simulate_path_summary(
@@ -135,7 +139,7 @@ def simulate_path_summary(
     chunk: int = 10_000,
 ) -> PathSummary:
     """Simulate ``n_paths`` paths of ``horizon_days`` daily innovations and count paths
-    with a negative node and paths beyond the sample extremes.
+    with a negative node and paths with a one-day move outside the bounds.
 
     The innovations are ``x = C g`` under the Gaussian and ``x = C g sqrt(nu / (W k))``
     under the Student-t, with ``C C' = omega``, ``g`` standard normal and ``W``
@@ -162,6 +166,7 @@ def simulate_path_summary(
     normal_rng = keyed_generator(root_seed, "diagnostics.paths.normal")
     chi2_rng = keyed_generator(root_seed, "diagnostics.paths.chi2")
     negative = 0
+    beyond_any = 0
     counts = np.zeros((len(bounds), 3), dtype=np.int64)
     done = 0
     while done < n_paths:
@@ -173,10 +178,13 @@ def simulate_path_summary(
             x = x * scale[:, :, None]
         levels = node_values[None, None, :] + np.cumsum(x[:, :, :n_nodes], axis=1)
         negative += int(np.sum(np.any(levels < 0.0, axis=(1, 2))))
+        any_path = np.zeros(size, dtype=np.bool_)
         for j, (col, (lo, hi)) in enumerate(bounds):
             above = np.any(x[:, :, col] > hi, axis=1)
             below = np.any(x[:, :, col] < lo, axis=1)
             counts[j] += (int(np.sum(above)), int(np.sum(below)), int(np.sum(above | below)))
+            any_path |= above | below
+        beyond_any += int(np.sum(any_path))
         done += size
     beyond = [
         BeyondCounts(
@@ -194,4 +202,5 @@ def simulate_path_summary(
         paths_negative=negative,
         equity=beyond[1] if equity_bounds is not None else None,
         node=beyond[0],
+        paths_beyond_any=beyond_any,
     )

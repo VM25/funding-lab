@@ -38,7 +38,7 @@ DEFAULT_ASSUMPTIONS: Final = Path("config/equity_assumptions.json")
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
-    help="Estimate the regime simulation covariances, tail parameters and rate factors.",
+    help="Estimate the regime simulation covariances, the tail parameter and rate factors.",
 )
 
 DataDir = Annotated[Path, typer.Option("--data-dir", help="Data directory with the manifest.")]
@@ -157,6 +157,28 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
             f"critical {lr.critical_value:.4f}, Gaussian rejected {lr.gaussian_rejected}"
         )
     typer.echo(f"selected {d.selected}")
+    t = d.tail
+    iv = t.interval
+    typer.echo(
+        f"shared nu {t.nu:.4f} on {', '.join(t.estimated_on)} (n={t.n_obs}, at bound "
+        f"{t.at_bound}): profile maximum {t.log_likelihood:.3f}; {iv.confidence:.0%} "
+        f"likelihood interval [{iv.lower:.4f}, {iv.upper:.4f}] (open below {iv.lower_at_bound}, "
+        f"open above {iv.upper_at_bound})"
+    )
+    typer.echo(
+        f"  w_q {t.mixing.truncation_point:.6e} at q {t.mixing.truncation_quantile:.0e}, "
+        f"k {t.mixing.scale_adjustment:.8f}"
+    )
+    a = d.adequacy
+    typer.echo(
+        f"adequacy at nu {a.nu:.4f}: {a.holm_rejections} Holm rejections of {a.n_tests}, "
+        f"{a.outcome}"
+    )
+    r = d.rejected_alternative.coverage
+    typer.echo(
+        f"rejected alternative nu {r.nu:.4f} ({len(d.rejected_alternative.estimated_on)} "
+        f"series): {r.holm_rejections} Holm rejections of {r.n_tests}, {r.outcome}"
+    )
     c = d.coverage_rule
     typer.echo(
         f"original coverage rule: {c.outcome}, would select {c.selected}, limitation "
@@ -166,32 +188,34 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
     typer.echo("coverage tests, model standard deviations from the full-sample omega:")
     _table(diagnostics.gaussian)
     _table(diagnostics.student_t_coverage)
+    typer.echo("rejected alternative (nine-series likelihood nu):")
+    _table(diagnostics.rejected_alternative.coverage)
     typer.echo("regimes (sd ratio against the full sample):")
     regimes = parameters.regimes.by_name()
     for g in diagnostics.regimes:
         rp = regimes[g.regime]
-        mix = rp.mixing
+        wl = g.window_likelihood_ratio
+        wr = rp.window_range
         ratios = " ".join(f"{k}={v:.3f}" for k, v in g.sd_ratio.items())
         typer.echo(
             f"  {g.regime:15} {g.start}..{g.end} n={g.n_obs:4d} rule {g.rule} "
             f"({g.selecting_series}) equity vol {g.annualised_equity_volatility:.4f}"
         )
         typer.echo(
-            f"    nu {rp.nu:.4f} (at bound {rp.nu_at_bound}); smallest eigenvalue "
-            f"{rp.smallest_eigenvalue:.6e}; w_q {mix.truncation_point:.6e} at q "
-            f"{mix.truncation_quantile:.0e}, k {mix.scale_adjustment:.8f}"
+            f"    smallest eigenvalue {rp.smallest_eigenvalue:.6e}; window LR "
+            f"{wl.lr_statistic:.2f} (window nu {wl.nu:.4f}, not used)"
+        )
+        equity = (
+            "-"
+            if wr.equity_largest is None or wr.equity_smallest is None
+            else f"[{wr.equity_smallest:.6f}, {wr.equity_largest:.6f}]"
+        )
+        typer.echo(
+            f"    window range {wr.node} bp [{wr.node_smallest * 1e4:.2f}, "
+            f"{wr.node_largest * 1e4:.2f}]; equity log return {equity}"
         )
         typer.echo(f"    {ratios}")
         typer.echo(f"    captured share by node {_fmt(g.captured_share, '.4f')}")
-    ext = parameters.sample_extremes
-    typer.echo(f"sample extremes, bp ({', '.join(ext.nodes)}):")
-    typer.echo(f"  largest  {_fmt(tuple(v * 1e4 for v in ext.node_largest), '8.2f')}")
-    typer.echo(f"  smallest {_fmt(tuple(v * 1e4 for v in ext.node_smallest), '8.2f')}")
-    if ext.equity_largest is not None and ext.equity_smallest is not None:
-        typer.echo(
-            f"  equity log return largest {ext.equity_largest:.6f}, smallest "
-            f"{ext.equity_smallest:.6f}"
-        )
     t0 = parameters.as_of
     o = t0.overnight
     typer.echo(
@@ -225,7 +249,7 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
             f"  {k.series:19} h={k.horizon_days:2d} n={k.n_blocks:4d} {k.empirical:8.3f} "
             f"{model} truncated {k.student_t_truncated_model:.3f}"
         )
-    typer.echo("simulated paths: negative node; one-day move beyond the sample extremes:")
+    typer.echo("simulated paths: negative node; one-day move beyond the window range:")
     for pr in diagnostics.paths:
         equity = (
             "-"
@@ -235,7 +259,8 @@ def _summary(parameters: ParameterFile, diagnostics: Diagnostics) -> None:
         typer.echo(
             f"  {pr.regime:15} {pr.distribution:9} nu {pr.nu:7.3f} negative "
             f"{pr.paths_negative:6d}/{pr.n_paths} ({pr.share_negative:.6f}); equity {equity}; "
-            f"{pr.node.component} {pr.node.paths_beyond:6d} ({pr.node.share_beyond:.6f})"
+            f"{pr.node.component} {pr.node.paths_beyond:6d} ({pr.node.share_beyond:.6f}); "
+            f"either {pr.paths_beyond_any:6d} ({pr.share_beyond_any:.6f})"
         )
 
 

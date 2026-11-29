@@ -18,6 +18,7 @@ from marginbound.calibration.selection import CandidateTable
 
 Finite = Annotated[float, Field(allow_inf_nan=False)]
 DistributionName = Literal["gaussian", "student_t"]
+AdequacyOutcome = Literal["adequate", "limitation"]
 RegimeName = Literal["full", "equity_stressed", "rate_stressed", "calm"]
 
 
@@ -142,7 +143,7 @@ class FactorRecord(_Model):
 
 
 class MixingRecord(_Model):
-    """Truncated mixing variable of a regime.
+    """Truncated mixing variable at the shared ``nu``.
 
     ``model_excess_kurtosis`` is the one-day excess kurtosis of any linear combination
     of the innovations under the truncated mixing, finite for every ``nu``.
@@ -155,8 +156,46 @@ class MixingRecord(_Model):
     model_excess_kurtosis: Finite
 
 
+class IntervalRecord(_Model):
+    """Likelihood-based confidence interval of ``nu``; an end flagged at the bound is the
+    end of the search interval, where the profile is still above the threshold."""
+
+    confidence: Finite
+    log_likelihood_drop: Finite
+    lower: Finite
+    upper: Finite
+    lower_at_bound: bool
+    upper_at_bound: bool
+
+
+class ExposureTailRecord(_Model):
+    """Fit of the shared ``nu`` on the full-sample exposure series, with their sample
+    covariance (currency units squared), the likelihood interval and the truncated
+    mixing at ``nu``."""
+
+    fit: TailFitRecord
+    covariance: tuple[tuple[Finite, ...], ...]
+    interval: IntervalRecord
+    mixing: MixingRecord
+
+
+class WindowRangeRecord(_Model):
+    """Largest and smallest one-day equity log return and reference-node change over a
+    regime window; equity entries are ``None`` without an equity return series."""
+
+    node: str
+    node_largest: Finite
+    node_smallest: Finite
+    equity_largest: Finite | None
+    equity_smallest: Finite | None
+
+
 class RegimeRecord(_Model):
-    """Window, covariance and tail parameter of one regime.
+    """Window and covariance of one regime.
+
+    ``window_likelihood_ratio`` is the likelihood-ratio test of the Gaussian on the
+    window's simulated innovations, with ``nu`` fitted on the window; that ``nu`` is
+    reported only and does not enter the simulation, which uses the shared ``nu``.
 
     ``sd_ratio`` is the sample standard deviation in the window over that of the full
     sample, for each innovation component and each test series; for an assumed equity
@@ -174,8 +213,8 @@ class RegimeRecord(_Model):
     end: date
     n_obs: int
     smallest_eigenvalue: Finite
-    tail: TailFitRecord
-    mixing: MixingRecord
+    window_likelihood_ratio: TailFitRecord
+    window_range: WindowRangeRecord
     sd_ratio: dict[str, Finite]
     annualised_equity_volatility: Finite
     equity_basis: Literal["estimate", "assumption"]
@@ -198,7 +237,7 @@ class SdRatioRecord(_Model):
 class KurtosisRecord(_Model):
     """Excess kurtosis of non-overlapping sums: empirical, Gaussian, untruncated
     Student-t (``infinite`` when ``nu <= 4``) and Student-t with the truncated mixing,
-    all at the full-sample ``nu``."""
+    all at the shared ``nu``."""
 
     series: str
     horizon_days: int
@@ -210,12 +249,12 @@ class KurtosisRecord(_Model):
 
 
 class BeyondSampleRecord(_Model):
-    """Simulated paths with a one-day move beyond the full-sample extremes of one
-    component."""
+    """Simulated paths with a one-day move of one component outside its range over the
+    regime window."""
 
     component: str
-    sample_largest: Finite
-    sample_smallest: Finite
+    window_largest: Finite
+    window_smallest: Finite
     paths_above: int
     paths_below: int
     paths_beyond: int
@@ -225,8 +264,9 @@ class BeyondSampleRecord(_Model):
 
 class PathRecord(_Model):
     """Simulated 30-day paths of one regime and distribution, with the regime's
-    ``omega``, ``nu`` and truncated mixing; ``equity`` is ``None`` without an equity
-    return series."""
+    ``omega`` and the shared ``nu`` and truncated mixing; ``equity`` is ``None`` without
+    an equity return series. ``paths_beyond_any`` counts paths with some day on which
+    the equity innovation or the reference-node change lies outside the window range."""
 
     regime: RegimeName
     distribution: DistributionName
@@ -238,10 +278,14 @@ class PathRecord(_Model):
     upper_bound_95_negative: Finite
     equity: BeyondSampleRecord | None
     node: BeyondSampleRecord
+    paths_beyond_any: int
+    share_beyond_any: Finite
+    upper_bound_95_beyond_any: Finite
 
 
 class SplitSampleRecord(_Model):
-    """Fit on one half of the sample, coverage tests on the other."""
+    """Fit on one half of the sample, coverage tests on the other; ``nu`` is fitted on
+    the exposure series of the fit half."""
 
     fit_start: date
     fit_end: date
@@ -286,10 +330,29 @@ class OvernightRecord(_Model):
     swap_dv01_per_bp: Finite
 
 
-class Diagnostics(_Model):
-    """Calibration diagnostics."""
+class AdequacyRecord(_Model):
+    """Coverage tests of the Student-t at one ``nu``; a Holm rejection is recorded as a
+    limitation."""
 
-    schema_version: Literal[3] = 3
+    nu: Finite
+    components: tuple[str, ...]
+    outcome: AdequacyOutcome
+    coverage: CandidateRecord
+
+
+def adequacy_outcome(table: CandidateTable) -> AdequacyOutcome:
+    """``adequate`` when Holm rejects no test of ``table``, ``limitation`` otherwise."""
+    return "limitation" if table.any_rejected else "adequate"
+
+
+class Diagnostics(_Model):
+    """Calibration diagnostics.
+
+    ``student_t_coverage`` and ``adequacy`` hold the coverage tests at the shared
+    ``nu``; ``rejected_alternative`` those at the nine-series likelihood value of ``nu``.
+    """
+
+    schema_version: Literal[4] = 4
     equity_basis: Literal["estimate", "assumption"]
     equity_citation: str | None
     test_series: tuple[str, ...]
@@ -298,6 +361,9 @@ class Diagnostics(_Model):
     factors: FactorRecord
     likelihood_ratio: TailFitRecord
     likelihood_ratio_four_dimensional: TailFitRecord
+    tail: ExposureTailRecord
+    adequacy: AdequacyRecord
+    rejected_alternative: AdequacyRecord
     selection: RuleOutcome
     gaussian: CandidateRecord
     student_t_coverage: CandidateRecord

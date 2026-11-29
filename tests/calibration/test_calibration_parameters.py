@@ -35,7 +35,7 @@ def payload() -> dict[str, Any]:
 
 def test_fixture_is_valid_and_labelled_synthetic() -> None:
     p = fixture()
-    assert p.schema_version == 3
+    assert p.schema_version == 4
     assert p.provenance == "synthetic_fixture"
     assert "synthetic" in p.description
     assert p.equity.basis == "assumption"
@@ -44,7 +44,10 @@ def test_fixture_is_valid_and_labelled_synthetic() -> None:
     assert p.sources == {}
     assert tuple(p.regimes.by_name()) == REGIME_NAMES
     assert p.innovation_components == INNOVATION_COMPONENTS
-    assert p.sample_extremes.equity_largest is None
+    for regime in p.regimes.by_name().values():
+        assert regime.window_range.node == "d_y5"
+        assert regime.window_range.equity_largest is None
+    assert p.distribution.tail.estimated_on == ("repo_collateral",)
 
 
 def test_fixture_is_internally_consistent() -> None:
@@ -63,9 +66,14 @@ def test_fixture_is_internally_consistent() -> None:
         assert np.linalg.eigvalsh(omega)[0] == pytest.approx(regime.smallest_eigenvalue)
         vol = np.sqrt(252.0 * omega[8, 8])
         assert p.equity.annual_volatility[name] == pytest.approx(vol)
-        m = truncated_mixing(regime.nu, regime.mixing.truncation_quantile)
-        assert regime.mixing.truncation_point == m.truncation_point
-        assert regime.mixing.scale_adjustment == m.scale_adjustment
+        r = regime.window_range
+        assert r.node_smallest < 0.0 < r.node_largest
+    tail = p.distribution.tail
+    m = truncated_mixing(tail.nu, tail.mixing.truncation_quantile)
+    assert tail.mixing.truncation_point == m.truncation_point
+    assert tail.mixing.scale_adjustment == m.scale_adjustment
+    assert tail.interval.lower <= tail.nu <= tail.interval.upper
+    assert p.distribution.adequacy.nu == tail.nu
     loadings = np.asarray(p.factors.loadings)
     full = np.asarray(p.regimes.full.omega)
     share = np.sum(loadings**2, axis=1) / np.diag(full)[:8]
@@ -103,23 +111,50 @@ def test_rejects_asymmetric_omega() -> None:
         ParameterFile.model_validate(data)
 
 
+def _set_nu(data: dict[str, Any], nu: float) -> None:
+    tail = data["distribution"]["tail"]
+    tail["nu"] = nu
+    tail["interval"].update(lower=min(nu, tail["interval"]["lower"]))
+    tail["interval"].update(upper=max(nu, tail["interval"]["upper"]))
+    data["distribution"]["adequacy"]["nu"] = nu
+
+
 MUTATIONS: dict[str, Callable[[dict[str, Any]], None]] = {
     "short_loadings": lambda d: d["factors"].update(loadings=d["factors"]["loadings"][:7]),
     "omega_8x8": lambda d: d["regimes"]["full"].update(
         omega=[row[:8] for row in d["regimes"]["full"]["omega"][:8]]
     ),
     "short_captured_share": lambda d: d["factors"].update(captured_share=[1.0] * 7),
-    "short_extremes": lambda d: d["sample_extremes"].update(node_largest=[0.003] * 7),
-    "inverted_extremes": lambda d: d["sample_extremes"].update(node_largest=[-0.004] * 8),
-    "equity_extremes_on_assumption": lambda d: d["sample_extremes"].update(
+    "inverted_window_range": lambda d: d["regimes"]["calm"]["window_range"].update(
+        node_largest=-0.004
+    ),
+    "other_range_node": lambda d: d["regimes"]["calm"]["window_range"].update(node="d_y10"),
+    "equity_range_on_assumption": lambda d: d["regimes"]["calm"]["window_range"].update(
         equity_largest=0.1, equity_smallest=-0.1
     ),
-    "one_equity_extreme": lambda d: d["sample_extremes"].update(equity_largest=0.1),
-    "nu_above_bound": lambda d: d["regimes"]["calm"].update(nu=250.0),
-    "nu_at_two": lambda d: d["regimes"]["calm"].update(nu=2.0),
+    "one_equity_bound": lambda d: d["regimes"]["calm"]["window_range"].update(equity_largest=0.1),
+    "regime_nu": lambda d: d["regimes"]["calm"].update(nu=4.0),
+    "all_node_extremes": lambda d: d.update(
+        sample_extremes={"node_largest": [0.003] * 8, "node_smallest": [-0.003] * 8}
+    ),
+    "nu_above_bound": lambda d: _set_nu(d, 250.0),
+    "nu_at_two": lambda d: _set_nu(d, 2.0),
+    "nu_outside_interval": lambda d: d["distribution"]["tail"].update(nu=6.0),
+    "inverted_interval": lambda d: d["distribution"]["tail"]["interval"].update(lower=6.0),
+    "adequacy_at_other_nu": lambda d: d["distribution"]["adequacy"].update(nu=3.0),
+    "adequacy_outcome": lambda d: d["distribution"]["adequacy"].update(outcome="limitation"),
+    "rejected_outcome": lambda d: d["distribution"]["rejected_alternative"]["coverage"].update(
+        outcome="adequate"
+    ),
+    "coverage_rule_mismatch": lambda d: d["distribution"]["coverage_rule"].update(
+        student_t_holm_rejections=2
+    ),
+    "no_basis_series": lambda d: d["distribution"]["tail"].update(estimated_on=[]),
     "volatility_mismatch": lambda d: d["regimes"]["calm"].update(annual_equity_volatility=0.5),
-    "scale_adjustment_one": lambda d: d["regimes"]["calm"]["mixing"].update(scale_adjustment=1.0),
-    "zero_quantile": lambda d: d["regimes"]["calm"]["mixing"].update(truncation_quantile=0.0),
+    "scale_adjustment_one": lambda d: d["distribution"]["tail"]["mixing"].update(
+        scale_adjustment=1.0
+    ),
+    "zero_quantile": lambda d: d["distribution"]["tail"]["mixing"].update(truncation_quantile=0.0),
     "eight_components": lambda d: d.update(innovation_components=list(INNOVATION_COMPONENTS[:8])),
     "residual_block": lambda d: d["regimes"]["full"].update(node_residual_variance=[0.0] * 8),
 }
@@ -170,8 +205,12 @@ def test_estimate_block_needs_citation() -> None:
     )
     for regime in data["regimes"].values():
         regime["equity_volatility_multiplier"] = None
-    data["sample_extremes"].update(equity_largest=0.09, equity_smallest=-0.12)
+        regime["window_range"].update(equity_largest=0.09, equity_smallest=-0.12)
     assert ParameterFile.model_validate(data).equity.basis == "estimate"
+    data["regimes"]["calm"]["window_range"].update(equity_largest=None, equity_smallest=None)
+    with pytest.raises(ValidationError):
+        ParameterFile.model_validate(data)
+    data["regimes"]["calm"]["window_range"].update(equity_largest=0.09, equity_smallest=-0.12)
     equity["citation"] = None
     with pytest.raises(ValidationError):
         ParameterFile.model_validate(data)

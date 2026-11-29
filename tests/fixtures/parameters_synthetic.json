@@ -54,6 +54,12 @@
   },
   "description": "Synthetic parameter file of round values for tests. Not a calibration: every value is a synthetic assumption and no data source was used.",
   "distribution": {
+    "adequacy": {
+      "holm_rejections": 0,
+      "n_tests": 16,
+      "nu": 4.0,
+      "outcome": "adequate"
+    },
     "coverage_rule": {
       "gaussian_holm_rejections": 1,
       "limitation": false,
@@ -98,8 +104,49 @@
       2.5,
       200.0
     ],
+    "rejected_alternative": {
+      "coverage": {
+        "holm_rejections": 2,
+        "n_tests": 16,
+        "nu": 3.0,
+        "outcome": "limitation"
+      },
+      "description": "Synthetic fixture: likelihood value of nu on the eight node series.",
+      "estimated_on": [
+        "d_z3m",
+        "d_z6m",
+        "d_y1",
+        "d_y2",
+        "d_y3",
+        "d_y5",
+        "d_y7",
+        "d_y10"
+      ]
+    },
     "rule_in_force": "likelihood_ratio",
-    "selected": "student_t"
+    "selected": "student_t",
+    "tail": {
+      "at_bound": false,
+      "basis": "Synthetic fixture: round value of nu shared by every regime; no data used.",
+      "estimated_on": [
+        "repo_collateral"
+      ],
+      "interval": {
+        "confidence": 0.95,
+        "lower": 3.5,
+        "lower_at_bound": false,
+        "upper": 5.0,
+        "upper_at_bound": false
+      },
+      "log_likelihood": -5000.0,
+      "mixing": {
+        "scale_adjustment": 1.9991058393887355,
+        "truncation_point": 0.0008945605516693402,
+        "truncation_quantile": 1e-07
+      },
+      "n_obs": 1000,
+      "nu": 4.0
+    }
   },
   "equity": {
     "annual_volatility": {
@@ -273,23 +320,6 @@
     "calm": {
       "annual_equity_volatility": 0.07937253933193772,
       "equity_volatility_multiplier": 0.5,
-      "mixing": {
-        "scale_adjustment": 1.499946871642652,
-        "truncation_point": 0.016904327595320477,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 6.0,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10"
-      ],
       "omega": [
         [
           2.2750000000000002e-08,
@@ -399,28 +429,18 @@
         "rule": "smallest_variance",
         "selecting_series": "swap_margin_outflow",
         "start": "2019-02-22"
+      },
+      "window_range": {
+        "equity_largest": null,
+        "equity_smallest": null,
+        "node": "d_y5",
+        "node_largest": 0.0015,
+        "node_smallest": -0.0015
       }
     },
     "equity_stressed": {
       "annual_equity_volatility": 0.3174901573277509,
       "equity_volatility_multiplier": 2.0,
-      "mixing": {
-        "scale_adjustment": 2.9827238868036132,
-        "truncation_point": 5.2094513550813494e-05,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 3.0,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10"
-      ],
       "omega": [
         [
           9.100000000000001e-08,
@@ -530,28 +550,18 @@
         "rule": "full_sample",
         "selecting_series": null,
         "start": "2018-04-04"
+      },
+      "window_range": {
+        "equity_largest": null,
+        "equity_smallest": null,
+        "node": "d_y5",
+        "node_largest": 0.003,
+        "node_smallest": -0.003
       }
     },
     "full": {
       "annual_equity_volatility": 0.15874507866387544,
       "equity_volatility_multiplier": 1.0,
-      "mixing": {
-        "scale_adjustment": 2.9827238868036132,
-        "truncation_point": 5.2094513550813494e-05,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 3.0,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10"
-      ],
       "omega": [
         [
           9.100000000000001e-08,
@@ -661,28 +671,18 @@
         "rule": "full_sample",
         "selecting_series": null,
         "start": "2018-04-04"
+      },
+      "window_range": {
+        "equity_largest": null,
+        "equity_smallest": null,
+        "node": "d_y5",
+        "node_largest": 0.003,
+        "node_smallest": -0.003
       }
     },
     "rate_stressed": {
       "annual_equity_volatility": 0.15874507866387544,
       "equity_volatility_multiplier": 1.0,
-      "mixing": {
-        "scale_adjustment": 1.9991058393887355,
-        "truncation_point": 0.0008945605516693402,
-        "truncation_quantile": 1e-07
-      },
-      "nu": 4.0,
-      "nu_at_bound": false,
-      "nu_estimated_on": [
-        "d_z3m",
-        "d_z6m",
-        "d_y1",
-        "d_y2",
-        "d_y3",
-        "d_y5",
-        "d_y7",
-        "d_y10"
-      ],
       "omega": [
         [
           2.0475000000000003e-07,
@@ -792,6 +792,13 @@
         "rule": "largest_variance",
         "selecting_series": "repo_collateral",
         "start": "2022-05-04"
+      },
+      "window_range": {
+        "equity_largest": null,
+        "equity_smallest": null,
+        "node": "d_y5",
+        "node_largest": 0.0045,
+        "node_smallest": -0.0045
       }
     }
   },
@@ -804,41 +811,7 @@
     "window_end": "2025-12-31",
     "window_start": "2018-04-03"
   },
-  "sample_extremes": {
-    "equity_largest": null,
-    "equity_smallest": null,
-    "node_largest": [
-      0.003,
-      0.003,
-      0.003,
-      0.003,
-      0.003,
-      0.003,
-      0.003,
-      0.003
-    ],
-    "node_smallest": [
-      -0.003,
-      -0.003,
-      -0.003,
-      -0.003,
-      -0.003,
-      -0.003,
-      -0.003,
-      -0.003
-    ],
-    "nodes": [
-      "d_z3m",
-      "d_z6m",
-      "d_y1",
-      "d_y2",
-      "d_y3",
-      "d_y5",
-      "d_y7",
-      "d_y10"
-    ]
-  },
-  "schema_version": 3,
+  "schema_version": 4,
   "sources": {},
   "swap_spread": {
     "description": "Synthetic SOFR-minus-Treasury zero spread; not an observed swap curve.",
