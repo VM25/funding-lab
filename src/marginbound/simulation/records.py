@@ -44,8 +44,12 @@ class PathStatus(StrEnum):
 class FailureRecord:
     """The liquidity failure of a path: the first obligation not met in full at its deadline.
 
+    An obligation covered by a grace period and not cured within it is the failure at its
+    original deadline: ``day``, ``date`` and ``position`` are those of the missed deadline,
+    and the amounts are measured when the grace period ends, on ``grace_expiry_day``.
+
     Attributes:
-        day: Day index of the failure.
+        day: Day index of the failure: the missed deadline.
         date: Calendar date of the failure.
         position: Settlement position of the obligation.
         obligation: Identifier of the obligation.
@@ -53,10 +57,13 @@ class FailureRecord:
         counterparty: Party owed.
         amount: Amount due.
         unmet_amount: Amount less the free cash, or the value deliverable from free
-            eligible inventory, at that position; strictly positive.
+            eligible inventory, at the position where it was finally judged; strictly
+            positive.
         free_cash: Free cash at that position.
         free_inventory_value: Value of every free quantity at the current mark.
         nav: Net asset value at that position.
+        grace_expiry_day: Day on which the grace period ended uncured; None for a failure
+            without grace.
     """
 
     day: int
@@ -70,6 +77,7 @@ class FailureRecord:
     free_cash: float
     free_inventory_value: float
     nav: float
+    grace_expiry_day: int | None = None
 
     def state_record(self) -> LiquidityFailureRecord:
         """The failure in the form recorded on the institutional state."""
@@ -107,11 +115,14 @@ class DailyRecord:
         obligations_due: Identifiers of the obligations due on the day, settlement order.
         obligations_paid: Those paid or discharged, settlement order.
         obligations_unpaid: Those failed or recorded unpaid, settlement order.
-        failure_day: True on the day of the liquidity failure.
-        post_failure: True on every day after the liquidity failure: marked without cash
-            movement, never pooled with surviving paths.
+        failure_day: True on the day the liquidity failure stops the path: the day of the
+            missed deadline, or the last day of its grace period.
+        post_failure: True on every later day: marked without cash movement, never pooled
+            with surviving paths.
         insolvent: True when NAV at this day's close is at or below the insolvency
             threshold.
+        obligations_overdue: Obligations of any due day overdue within a grace period at the
+            end of the day, by due day in settlement order.
     """
 
     day: int
@@ -128,9 +139,11 @@ class DailyRecord:
     failure_day: bool
     post_failure: bool
     insolvent: bool
+    obligations_overdue: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "attribution", MappingProxyType(dict(self.attribution)))
+        object.__setattr__(self, "obligations_overdue", tuple(self.obligations_overdue))
 
     def as_record(self) -> dict[str, PlainValue]:
         """Plain-data form of the record."""
@@ -259,8 +272,9 @@ class PathRecord:
     Attributes:
         status: Outcome of the path.
         horizon_days: Business days of the horizon.
-        survival_days: Business days to the liquidity failure, or the horizon when the path
-            survives (right-censored); None for a non-financial status.
+        survival_days: Business days to the liquidity failure (its missed deadline), or the
+            horizon when the path survives (right-censored); None for a non-financial
+            status.
         censored: True when survival is censored at the horizon.
         failure: The liquidity failure, if any.
         daily: One record per day reconciled, in order.

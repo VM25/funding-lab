@@ -22,17 +22,33 @@ the obligations due are paid in full in settlement order until the first that ca
 in full: from free cash for a cash obligation, from free eligible inventory through the
 component's handler for a securities obligation. That obligation is the liquidity failure;
 its unmet amount is its amount less the free cash, or the value the handler can deliver, at
-that position. Nothing is part-paid, no unmet obligation is held overdue for a later cure,
-and no receipt at a deadline funds a payment at that deadline. Later obligations at the
-same deadline, and every cash-deadline obligation after a failure in the securities window,
-are recorded unpaid. A failure in the securities window stops the day there: the close and
-the cash deadline do not execute, except that the positions are revalued at today's marks
-for the record.
+that position. Nothing is part-paid. Later obligations at the same deadline, and every
+cash-deadline obligation after a failure in the securities window, are recorded unpaid. A
+failure in the securities window stops the day there: the close and the cash deadline do
+not execute, except that the positions are revalued at today's marks for the record.
 
 Only resources settled at a strictly earlier position fund an obligation: inflows at 6a to
 6b precede the securities window, and cash receipts at the cash deadline follow every
 cash-deadline payment of the day. No inflow occurs from 6c to the close: an entry that
 raises free cash at any of those positions ends the path with a context error.
+
+Two sensitivities of the derivatives agreements change this rule; both are off in the
+reference configuration, and with both off the engine behaves exactly as above.
+
+* Grace. When the agreement with a dealer grants a grace period of ``g`` business days to
+  an obligation class owed to that dealer (variation margin, independent amount, close-out
+  amount), such an obligation not met at its position is marked overdue instead of failed,
+  and later obligations at the deadline are judged as usual. On each of the next ``g``
+  business days it is judged again at the same position, before the obligations of its
+  class due that day, from the resources settled before it: paid in full, it is cured;
+  still unmet on the last of those days, it is the liquidity failure, recorded at its
+  original deadline. Secured-funding obligations have no grace.
+* Same-cutoff netting. When ``margin_settlement.same_cutoff_netting`` is on, cash owed to
+  the fund by the dealers at the cash deadline is received just before the first payment of
+  the variation-margin class or a later class, from every component that implements
+  ``CutoffReceipts``. That cash funds payments to the dealers at the same deadline
+  (variation margin, close-out amounts, collateral interest); it is set aside from every
+  other payment, which is funded only from cash settled at an earlier position.
 
 After a failure no action, transfer or settlement occurs. On every later day the positions
 are revalued at the close with no cash movement, and the day is labelled post-failure. A
@@ -51,8 +67,9 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Protocol, runtime_checkable
 
+from marginbound.config.schema import FundConfig, GraceObligation
 from marginbound.config.timegrid import CalendarError
 from marginbound.institution.accounts import (
     Account,
@@ -147,6 +164,58 @@ _NO_INFLOW_FIRST: Final = EventPosition.SECURED_FUNDING_PAYMENTS
 _NO_INFLOW_LAST: Final = EventPosition.CLOSE
 """Positions 6c to 8, at which no entry may raise free cash."""
 
+GRACE_CLASSES: Final[Mapping[GraceObligation, tuple[ObligationKind, ...]]] = {
+    GraceObligation.VARIATION_MARGIN: (ObligationKind.VARIATION_MARGIN,),
+    GraceObligation.INDEPENDENT_AMOUNT: (
+        ObligationKind.INDEPENDENT_AMOUNT_DELIVERY,
+        ObligationKind.INDEPENDENT_AMOUNT_DEFICIT_CASH,
+    ),
+    GraceObligation.CLOSE_OUT: (ObligationKind.CLOSE_OUT,),
+}
+"""Obligation classes covered by each grace term of a derivatives agreement."""
+
+NETTED_CLASSES: Final = frozenset(
+    {
+        ObligationKind.VARIATION_MARGIN,
+        ObligationKind.CLOSE_OUT,
+        ObligationKind.COLLATERAL_INTEREST,
+    }
+)
+"""Cash-deadline classes owed to a dealer that same-cutoff netting lets dealer receipts
+fund."""
+
+
+def grace_periods(configuration: FundConfig) -> dict[tuple[str, ObligationKind], int]:
+    """Grace period in business days of each (dealer, obligation class) that has one.
+
+    Taken from ``termination.grace_period_days`` and ``termination.grace_obligations`` of
+    each agreement; empty when every grace period is zero, as in the reference.
+    """
+    periods: dict[tuple[str, ObligationKind], int] = {}
+    for agreement in configuration.agreements:
+        days = agreement.termination.grace_period_days
+        if days <= 0:
+            continue
+        for covered in agreement.termination.grace_obligations:
+            for kind in GRACE_CLASSES[covered]:
+                periods[(agreement.dealer_id, kind)] = days
+    return periods
+
+
+@runtime_checkable
+class CutoffReceipts(Protocol):
+    """A component whose receipts from the dealers may be taken early at the cash deadline.
+
+    With same-cutoff netting on, the engine calls ``receive_at_cutoff`` once at the cash
+    deadline, just before the first payment of the variation-margin class or a later class.
+    The component posts, at the context's moment, the cash owed to the fund by the dealers
+    at that deadline and does not post it again among its cash receipts.
+    """
+
+    def receive_at_cutoff(self, context: StepContext) -> None:
+        """Post the dealer receipts due at this cash deadline."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class RunOptions:
@@ -198,6 +267,9 @@ class _PathRun:
         self.securities_handlers: dict[ObligationKind, SecuritiesHandler] = {}
         self.failure: FailureRecord | None = None
         self.failure_moment: Moment | None = None
+        self.grace = grace_periods(state.configuration)
+        self.netting = state.configuration.margin_settlement.same_cutoff_netting
+        self.dealers = frozenset(a.dealer_id for a in state.configuration.agreements)
         self.daily: list[DailyRecord] = []
         self.actions: list[ActionRecord] = []
         self.runs = 0
@@ -500,18 +572,31 @@ class _PathRun:
         self._hooks(context, "securities_inflows")
 
     def _settle(self, context: StepContext) -> None:
-        """Pay the outstanding obligations of the position in settlement order."""
-        for obligation in self.book.outstanding(context.day, context.position):
+        """Pay the obligations judged at the position in order: the outstanding ones due
+        today and, with grace, the overdue ones of the position."""
+        credit: float | None = None
+        for obligation in self.book.judged_at(context.day, context.position):
             if self.failure is not None:
                 self._mark_unpaid(context, obligation)
                 continue
+            if (
+                credit is None
+                and self.netting
+                and context.position is EventPosition.CASH_DEADLINE
+                and obligation.kind.rank >= ObligationKind.VARIATION_MARGIN.rank
+            ):
+                credit = self._receive_at_cutoff(context)
             if obligation.form is ObligationForm.CASH:
-                available = self.state.free_cash()
+                nettable = credit is not None and self._nettable(obligation)
+                reserved = 0.0 if credit is None or nettable else credit
+                available = max(self.state.free_cash() - reserved, 0.0)
                 if obligation.amount - available <= NEGATIVE_TOLERANCE:
-                    self.state.ledger.post_all(obligation.entries())
+                    self.state.ledger.post_all(obligation.entries(context.day))
                     self._mark_paid(context, obligation)
+                    if credit is not None and nettable:
+                        credit = max(credit - obligation.amount, 0.0)
                 else:
-                    self._fail(context, obligation, obligation.amount - available)
+                    self._unmet(context, obligation, obligation.amount - available)
                 continue
             handler = self.securities_handlers.get(obligation.kind)
             if handler is None:
@@ -527,7 +612,42 @@ class _PathRun:
                 handler.deliver(obligation, context)
                 self._mark_paid(context, obligation)
             else:
-                self._fail(context, obligation, obligation.amount - float(deliverable))
+                self._unmet(context, obligation, obligation.amount - float(deliverable))
+
+    def _nettable(self, obligation: Obligation) -> bool:
+        return obligation.kind in NETTED_CLASSES and obligation.counterparty in self.dealers
+
+    def _receive_at_cutoff(self, context: StepContext) -> float:
+        """Take the dealer receipts of the cash deadline; their free cash, USD millions."""
+        before = self.state.free_cash()
+        for component in self.components:
+            if isinstance(component, CutoffReceipts):
+                component.receive_at_cutoff(context)
+        received = self.state.free_cash() - before
+        context.record(ENGINE, "cutoff_receipts", {"amount": received})
+        return max(received, 0.0)
+
+    def _grace_days(self, obligation: Obligation) -> int:
+        return self.grace.get((obligation.counterparty, obligation.kind), 0)
+
+    def _unmet(self, context: StepContext, obligation: Obligation, unmet: float) -> None:
+        """An obligation not met in full: overdue within its grace period, else the
+        failure."""
+        days = self._grace_days(obligation)
+        if days and context.day < obligation.day + days:
+            if self.book.status(obligation.identifier) is ObligationStatus.OUTSTANDING:
+                self.book.mark_overdue(obligation.identifier, context.moment)
+            context.record(
+                ENGINE,
+                "obligation_overdue",
+                {
+                    "obligation": obligation.identifier,
+                    "unmet_amount": unmet,
+                    "cure_deadline_day": obligation.day + days,
+                },
+            )
+            return
+        self._fail(context, obligation, unmet)
 
     def _mark_paid(self, context: StepContext, obligation: Obligation) -> None:
         self.book.mark_paid(obligation.identifier, context.moment)
@@ -546,9 +666,9 @@ class _PathRun:
     def _fail(self, context: StepContext, obligation: Obligation, unmet: float) -> None:
         state = self.state
         record = FailureRecord(
-            day=context.day,
-            date=context.date,
-            position=context.position,
+            day=obligation.day,
+            date=state.grid.date_of(obligation.day),
+            position=obligation.position,
             obligation=obligation.identifier,
             kind=obligation.kind,
             counterparty=obligation.counterparty,
@@ -557,6 +677,7 @@ class _PathRun:
             free_cash=state.free_cash(),
             free_inventory_value=state.free_inventory_value(),
             nav=state.nav(),
+            grace_expiry_day=None if context.day == obligation.day else context.day,
         )
         state.record_liquidity_failure(record.state_record())
         self.book.mark_failed(obligation.identifier, context.moment)
@@ -565,11 +686,17 @@ class _PathRun:
         context.record(ENGINE, "liquidity_failure", record.as_record())
 
     def _record_unpaid_after_failure(self, day: int) -> None:
-        """Record unpaid every obligation of the day not judged before the failure."""
+        """Record unpaid every obligation of the day not judged before the failure, and
+        every obligation still overdue."""
         context = self._context(day, EventPosition.SECURITIES_DEADLINE, None)
         for obligation in self.book.due(day):
             if self.book.status(obligation.identifier) is ObligationStatus.OUTSTANDING:
                 self._mark_unpaid(context, obligation)
+        self._record_overdue_unpaid(context)
+
+    def _record_overdue_unpaid(self, context: StepContext) -> None:
+        for obligation in self.book.overdue():
+            self._mark_unpaid(context, obligation)
 
     # Close and cash deadline ----------------------------------------------------------
 
@@ -582,6 +709,8 @@ class _PathRun:
         self._settle(context)
         if self.failure is None:
             self._hooks(context, "cash_receipts")
+        else:
+            self._record_overdue_unpaid(context)
 
     def _carry_coupons(self, context: StepContext) -> None:
         """Carry the coupons due on a post-failure day as coupon receivables.
@@ -659,7 +788,7 @@ class _PathRun:
         day = context.day
         due = self.book.due(day)
         status = {item.identifier: self.book.status(item.identifier) for item in due}
-        failed = self.failure is not None and self.failure.day == day
+        failed = self.failure_moment is not None and self.failure_moment.day == day
         self.daily.append(
             DailyRecord(
                 day=day,
@@ -683,6 +812,7 @@ class _PathRun:
                 failure_day=failed,
                 post_failure=self.failure is not None and not failed,
                 insolvent=report.insolvent,
+                obligations_overdue=tuple(item.identifier for item in self.book.overdue()),
             )
         )
 

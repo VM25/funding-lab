@@ -41,6 +41,11 @@ created it; its amount is the value to deliver, USD millions after haircut.
 Every obligation due on a day is notified by the decision position of that day. An amount
 due may be reduced, or discharged without cash, only strictly before its settlement
 position; at its position it is paid in full or not at all. Amounts are USD millions.
+
+Grace. An obligation not met at its position may be marked overdue instead of failed when
+a grace period covers it; it is then judged again at the same position on a later business
+day, before the obligations of its class due that day, and is either paid in full (cured)
+or failed there. Overdue obligations never arise unless a grace period is configured.
 """
 
 from __future__ import annotations
@@ -292,16 +297,24 @@ class Obligation:
         """Day and position at which the obligation is paid or fails."""
         return Moment(self.day, self.position)
 
-    def entries(self) -> tuple[Entry, ...]:
-        """Ledger entries that settle a cash obligation at its moment; empty for securities.
+    def entries(self, day: int | None = None) -> tuple[Entry, ...]:
+        """Ledger entries that settle a cash obligation at its position; empty for securities.
+
+        Args:
+            day: Day of settlement; the due day by default, a later day for an overdue
+                obligation cured within its grace period.
 
         Raises:
-            ObligationError: If a leg does not form a valid ledger entry.
+            ObligationError: If a leg does not form a valid ledger entry or the day precedes
+                the due day.
         """
+        settled = self.day if day is None else day
+        if isinstance(settled, bool) or not isinstance(settled, int) or settled < self.day:
+            raise ObligationError(f"{self.identifier} settles on or after day {self.day}")
         try:
             return tuple(
                 Entry(
-                    day=self.day,
+                    day=settled,
                     position=self.position,
                     category=leg.category,
                     debit=leg.debit,
@@ -356,6 +369,9 @@ class ObligationStatus(StrEnum):
     """The liquidity failure of the path: the first obligation not met in full."""
     UNPAID = "unpaid"
     """Due at a deadline at which an earlier obligation failed; not the cause."""
+    OVERDUE = "overdue"
+    """Not met at its position and within a grace period: unpaid past its deadline, to be
+    cured or failed at the same position on a later business day."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,6 +387,8 @@ class ObligationRecord:
         original_amount: Amount at notification, USD millions.
         reductions: Number of reductions before settlement.
         discharged: True when it was settled without cash before its position.
+        overdue: Moment at which it was not met and became overdue within a grace period;
+            None when it never was.
     """
 
     obligation: Obligation
@@ -381,6 +399,7 @@ class ObligationRecord:
     original_amount: float
     reductions: int
     discharged: bool
+    overdue: Moment | None = None
 
     def as_record(self) -> dict[str, PlainValue]:
         """Plain-data form of the record."""
@@ -394,6 +413,7 @@ class ObligationRecord:
                 "original_amount": self.original_amount,
                 "reductions": self.reductions,
                 "discharged": self.discharged,
+                "overdue": to_plain(self.overdue),
             }
         )
         return record
@@ -409,6 +429,7 @@ class _Slot:
     resolved: Moment | None = None
     reductions: int = 0
     discharged: bool = False
+    overdue: Moment | None = None
 
     def record(self) -> ObligationRecord:
         return ObligationRecord(
@@ -420,6 +441,7 @@ class _Slot:
             original_amount=self.original_amount,
             reductions=self.reductions,
             discharged=self.discharged,
+            overdue=self.overdue,
         )
 
 
@@ -434,6 +456,14 @@ def settlement_key(obligation: Obligation, sequence: int) -> tuple[int, int, flo
     amount = -obligation.amount if rule is WithinClassOrder.LARGER_AMOUNT_FIRST else 0.0
     party = obligation.counterparty if rule is not WithinClassOrder.NOTIFICATION else ""
     return (obligation.day, obligation.kind.rank, amount, party, sequence)
+
+
+def judgement_key(obligation: Obligation, sequence: int) -> tuple[int, int, float, str, int]:
+    """Sort key of the obligations judged at one position of one day: class rank, then the
+    due day (an overdue obligation before the class's obligations due that day), then the
+    order within the class and the order of notification."""
+    day, rank, amount, party, order = settlement_key(obligation, sequence)
+    return (rank, day, amount, party, order)
 
 
 def _moment(at: object) -> Moment:
@@ -544,9 +574,24 @@ class ObligationBook:
     def _judge(self, identifier: str, at: Moment, status: ObligationStatus) -> None:
         slot = self._slot(identifier)
         at = _moment(at)
+        moment = slot.obligation.moment
+        if slot.status is ObligationStatus.OVERDUE:
+            if status is ObligationStatus.UNPAID:
+                if not at > moment:
+                    raise ObligationError(
+                        f"{identifier} is overdue since {moment.label()}; it is recorded "
+                        f"unpaid after that, not at {at.label()}"
+                    )
+            elif at.position is not moment.position or at.day <= moment.day:
+                raise ObligationError(
+                    f"{identifier} is overdue; it is judged at {moment.position.name.lower()} "
+                    f"on a later day, not at {at.label()}"
+                )
+            slot.status = status
+            slot.resolved = at
+            return
         if slot.status is not ObligationStatus.OUTSTANDING:
             raise ObligationError(f"{identifier} is {slot.status}, not outstanding")
-        moment = slot.obligation.moment
         if status is ObligationStatus.UNPAID:
             if at.day != moment.day or at > moment:
                 raise ObligationError(
@@ -559,19 +604,42 @@ class ObligationBook:
         slot.resolved = at
 
     def mark_paid(self, identifier: str, at: Moment) -> None:
-        """Record an obligation paid in full at its settlement moment.
+        """Record an obligation paid in full at its settlement moment, or an overdue
+        obligation cured at its position on a later day.
+
+        Raises:
+            ObligationError: If it is unknown, neither outstanding nor overdue, or ``at`` is
+                not a moment at which it is judged.
+        """
+        self._judge(identifier, at, ObligationStatus.PAID)
+
+    def mark_overdue(self, identifier: str, at: Moment) -> None:
+        """Record an outstanding obligation not met at its settlement moment as overdue
+        within a grace period.
 
         Raises:
             ObligationError: If it is unknown, not outstanding, or ``at`` is not its moment.
         """
-        self._judge(identifier, at, ObligationStatus.PAID)
+        slot = self._slot(identifier)
+        at = _moment(at)
+        if slot.status is not ObligationStatus.OUTSTANDING:
+            raise ObligationError(f"{identifier} is {slot.status}, not outstanding")
+        if at != slot.obligation.moment:
+            raise ObligationError(
+                f"{identifier} becomes overdue at {slot.obligation.moment.label()}, not "
+                f"{at.label()}"
+            )
+        slot.status = ObligationStatus.OVERDUE
+        slot.overdue = at
 
     def mark_failed(self, identifier: str, at: Moment) -> None:
-        """Record an obligation as the liquidity failure at its settlement moment.
+        """Record an obligation as the liquidity failure at its settlement moment, or an
+        overdue obligation not cured by the end of its grace period.
 
         Raises:
-            ObligationError: If it is unknown, not outstanding, ``at`` is not its moment, or
-                another obligation has already failed.
+            ObligationError: If it is unknown, neither outstanding nor overdue, ``at`` is
+                not a moment at which it is judged, or another obligation has already
+                failed.
         """
         if any(slot.status is ObligationStatus.FAILED for slot in self._slots.values()):
             raise ObligationError("a liquidity failure is already recorded in the book")
@@ -581,11 +649,11 @@ class ObligationBook:
         """Record an obligation unpaid because an earlier one failed at its deadline.
 
         ``at`` is the moment of the failure: on the obligation's due day, at or before its
-        settlement position.
+        settlement position; for an overdue obligation, any later moment.
 
         Raises:
-            ObligationError: If it is unknown, not outstanding, or ``at`` is another day or
-                after its moment.
+            ObligationError: If it is unknown, neither outstanding nor overdue, or ``at`` is
+                not a permitted moment.
         """
         self._judge(identifier, at, ObligationStatus.UNPAID)
 
@@ -627,6 +695,18 @@ class ObligationBook:
         """
         return self._slot(identifier).record()
 
+    def failure_moment(self) -> Moment | None:
+        """Moment at which the liquidity failure was determined, the last moment of the path
+        at which anything settled; None when no obligation has failed.
+
+        It is the failed obligation's deadline, or, for an obligation that failed at the end
+        of a grace period, the same position on the last day of that period.
+        """
+        for slot in self._slots.values():
+            if slot.status is ObligationStatus.FAILED:
+                return slot.resolved
+        return None
+
     def _ordered(self, slots: list[_Slot]) -> tuple[Obligation, ...]:
         slots.sort(key=lambda slot: settlement_key(slot.obligation, slot.sequence))
         return tuple(slot.obligation for slot in slots)
@@ -659,14 +739,55 @@ class ObligationBook:
             if self._slots[obligation.identifier].status is ObligationStatus.OUTSTANDING
         )
 
+    def overdue(self, position: EventPosition | None = None) -> tuple[Obligation, ...]:
+        """Overdue obligations, at one settlement position or at every position, by due day
+        in settlement order."""
+        return self._ordered(
+            [
+                slot
+                for slot in self._slots.values()
+                if slot.status is ObligationStatus.OVERDUE
+                and (position is None or slot.obligation.position is position)
+            ]
+        )
+
+    def judged_at(self, day: int, position: EventPosition) -> tuple[Obligation, ...]:
+        """Obligations judged at a position of a day: the outstanding ones due then and the
+        overdue ones of that position due earlier, ordered by ``judgement_key``.
+
+        Without overdue obligations this is ``outstanding(day, position)``.
+
+        Raises:
+            ObligationError: If the day or position is invalid.
+        """
+        try:
+            Moment(day, position)
+        except MomentError as error:
+            raise ObligationError(str(error)) from error
+        slots = [
+            slot
+            for slot in self._slots.values()
+            if slot.obligation.position is position
+            and (
+                (slot.status is ObligationStatus.OUTSTANDING and slot.obligation.day == day)
+                or (slot.status is ObligationStatus.OVERDUE and slot.obligation.day < day)
+            )
+        ]
+        slots.sort(key=lambda slot: judgement_key(slot.obligation, slot.sequence))
+        return tuple(slot.obligation for slot in slots)
+
     def notified_on(self, day: int) -> tuple[Obligation, ...]:
         """Obligations notified on a day, in settlement order."""
         return self._ordered([slot for slot in self._slots.values() if slot.notified.day == day])
 
     def known_outstanding(self) -> tuple[Obligation, ...]:
-        """Every outstanding obligation, by due day in settlement order."""
+        """Every outstanding or overdue obligation, by due day in settlement order."""
         return self._ordered(
-            [slot for slot in self._slots.values() if slot.status is ObligationStatus.OUTSTANDING]
+            [
+                slot
+                for slot in self._slots.values()
+                if slot.status in (ObligationStatus.OUTSTANDING, ObligationStatus.OVERDUE)
+            ]
         )
 
     def records(self) -> tuple[ObligationRecord, ...]:
