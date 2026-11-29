@@ -2,17 +2,24 @@
 
 Prices are per 100 face. Coupon dates are generated backwards from maturity in steps of
 six months; when the maturity is the last day of its month every coupon date is a month
-end. Each coupon is ``100 c / 2`` whatever the length of its period. A coupon or the
-redemption falling on a non-business day is paid, and discounted, on the following
-business day; the amount is not changed. The note is treated as having regular coupon
-periods back to before any valuation date.
+end. Each coupon is ``100 c / 2`` whatever the length of its period. The note is treated as
+having regular coupon periods back to before any valuation date.
 
-At the close of valuation date ``t``:
+A coupon or the redemption whose unadjusted date is not a business day is paid, and
+discounted, on the following business day, with no additional interest: the amount is not
+changed. Accrual periods stay on unadjusted dates. The note is ex-coupon from the unadjusted
+coupon date: the coupon belongs to the holder through the close of the last business day
+before that date, leaves the dirty price on that date, and is a receivable at its face
+amount until it is paid.
 
-* dirty price ``= sum (100 c / 2) P_T(t, pay_i) + 100 P_T(t, pay_maturity)`` over
-  payments strictly after ``t``;
-* accrued interest ``= (100 c / 2) (t - previous coupon date) / (next - previous)``,
-  ACT/ACT on unadjusted coupon dates;
+At valuation date ``t``, with ``U_i`` the unadjusted coupon dates and ``pay_i`` their
+payment dates:
+
+* dirty price ``= sum (100 c / 2) P_T(t, pay_i) + 100 P_T(t, pay_maturity)`` over coupons
+  with ``U_i > t``, the redemption while unpaid;
+* coupon receivable ``= sum 100 c / 2`` over coupons with ``U_i <= t < pay_i``;
+* accrued interest ``= (100 c / 2) (t - U_prev) / (U_next - U_prev)``, ACT/ACT on
+  unadjusted coupon dates, zero on a coupon date and from maturity;
 * clean price ``= dirty - accrued``.
 """
 
@@ -142,46 +149,99 @@ class TreasuryNote:
             raise InstrumentError(f"{self.line_id} has matured by {day.isoformat()}")
         return self.coupon_dates_after(day)[0]
 
+    def _periods_to_coupon_on_or_before(self, day: dt.date) -> int:
+        """Periods before maturity of the latest unadjusted coupon date on or before the date."""
+        k = 0
+        while self.coupon_date(k) > day:
+            k += 1
+        return k
+
     @staticmethod
     def payment_date(coupon_date: dt.date, calendar: BusinessCalendar) -> dt.date:
         """Payment date of a coupon: the following business day if it is not one."""
         return calendar.adjust(coupon_date, BusinessDayConvention.FOLLOWING)
 
+    @staticmethod
+    def last_cum_coupon_date(coupon_date: dt.date, calendar: BusinessCalendar) -> dt.date:
+        """Last business day before the unadjusted coupon date.
+
+        The holder of the note through the close of this day receives the coupon; a sale
+        settling after it, on or after the coupon date, leaves the coupon with the seller.
+        """
+        return calendar.previous_business_day(coupon_date)
+
     def maturity_payment_date(self, calendar: BusinessCalendar) -> dt.date:
         """Payment date of the redemption and the final coupon."""
         return self.payment_date(self.maturity, calendar)
 
-    def cash_flows(self, context: ValuationContext) -> tuple[tuple[dt.date, float], ...]:
-        """Payments per 100 face strictly after the valuation date, by payment date.
+    def coupons_unpaid_at(
+        self, day: dt.date, calendar: BusinessCalendar
+    ) -> tuple[tuple[dt.date, dt.date], ...]:
+        """Coupons paid strictly after the date, as (unadjusted date, payment date), ascending.
 
-        The final payment combines the last coupon and the redemption of 100.
+        Includes coupons whose unadjusted date is on or before the date but whose payment
+        date follows it.
+        """
+        if day >= self.maturity_payment_date(calendar):
+            return ()
+        earlier: list[tuple[dt.date, dt.date]] = []
+        k = self._periods_to_coupon_on_or_before(min(day, self.maturity))
+        while (payment := self.payment_date(coupon := self.coupon_date(k), calendar)) > day:
+            earlier.append((coupon, payment))
+            k += 1
+        later = tuple(
+            (coupon, self.payment_date(coupon, calendar))
+            for coupon in (self.coupon_dates_after(day) if day < self.maturity else ())
+        )
+        return (*reversed(earlier), *later)
+
+    def coupon_date_paid_on(self, day: dt.date, calendar: BusinessCalendar) -> dt.date | None:
+        """Unadjusted date of the coupon paid on the date; None if no coupon is paid then."""
+        if day > self.maturity_payment_date(calendar):
+            return None
+        k = self._periods_to_coupon_on_or_before(min(day, self.maturity))
+        while (payment := self.payment_date(coupon := self.coupon_date(k), calendar)) > day:
+            k += 1
+        return coupon if payment == day else None
+
+    def cash_flows(self, context: ValuationContext) -> tuple[tuple[dt.date, float], ...]:
+        """Payments per 100 face in the dirty price at the valuation date, by payment date.
+
+        Every coupon whose unadjusted date is after the valuation date, and the redemption
+        until it is paid; the final payment combines the last coupon and the redemption of
+        100. A coupon past its unadjusted date and not yet paid is excluded: see
+        ``coupon_receivables``.
         """
         t = context.date
         flows: list[tuple[dt.date, float]] = []
-        for coupon in self.coupon_dates_after(t - dt.timedelta(days=7)):
-            payment = self.payment_date(coupon, context.calendar)
-            if payment <= t:
+        for coupon, payment in self.coupons_unpaid_at(t, context.calendar):
+            amount = self.coupon_amount if coupon > t else 0.0
+            if coupon == self.maturity:
+                amount += PRICE_BASIS
+            elif coupon <= t:
                 continue
-            amount = self.coupon_amount + (PRICE_BASIS if coupon == self.maturity else 0.0)
             flows.append((payment, amount))
         return tuple(flows)
 
+    def coupon_receivables(self, context: ValuationContext) -> tuple[tuple[dt.date, float], ...]:
+        """Coupons per 100 face past their unadjusted date and not yet paid, by payment date.
+
+        Each is carried at its face amount ``100 c / 2``; it is outside the dirty price.
+        """
+        t = context.date
+        return tuple(
+            (payment, self.coupon_amount)
+            for coupon, payment in self.coupons_unpaid_at(t, context.calendar)
+            if coupon <= t
+        )
+
     def coupon_on(self, day: dt.date, calendar: BusinessCalendar) -> float:
         """Coupon per 100 face paid on the date; zero if none is paid then."""
-        return self.coupon_amount if self._coupon_paid_on(day, calendar) else 0.0
+        return self.coupon_amount if self.coupon_date_paid_on(day, calendar) is not None else 0.0
 
     def principal_on(self, day: dt.date, calendar: BusinessCalendar) -> float:
         """Redemption per 100 face paid on the date; zero if none is paid then."""
         return PRICE_BASIS if self.maturity_payment_date(calendar) == day else 0.0
-
-    def _coupon_paid_on(self, day: dt.date, calendar: BusinessCalendar) -> bool:
-        if day > self.maturity_payment_date(calendar):
-            return False
-        return any(
-            self.payment_date(coupon, calendar) == day
-            for coupon in self.coupon_dates_after(day - dt.timedelta(days=7))
-            if coupon <= day
-        )
 
     # Valuation ------------------------------------------------------------------------
 
@@ -201,14 +261,21 @@ class TreasuryNote:
             for payment, amount in self.cash_flows(context)
         )
 
-    def accrued_interest(self, context: ValuationContext) -> float:
-        """Accrued interest per 100 face, ACT/ACT within the unadjusted coupon period."""
-        self._require_alive(context)
-        t = context.date
-        if t >= self.maturity:
+    def accrued_interest_at(self, day: dt.date) -> float:
+        """Accrued interest per 100 face at a date, ACT/ACT within the unadjusted period.
+
+        Zero on an unadjusted coupon date and from maturity. The accrued interest paid by
+        the buyer of a sale settling on a date.
+        """
+        if day >= self.maturity:
             return 0.0
-        start, end = self.previous_coupon_date(t), self.next_coupon_date(t)
-        return self.coupon_amount * act_act_period_fraction(start, end, t)
+        start, end = self.previous_coupon_date(day), self.next_coupon_date(day)
+        return self.coupon_amount * act_act_period_fraction(start, end, day)
+
+    def accrued_interest(self, context: ValuationContext) -> float:
+        """Accrued interest per 100 face at the valuation date, ACT/ACT on unadjusted dates."""
+        self._require_alive(context)
+        return self.accrued_interest_at(context.date)
 
     def clean_price(self, context: ValuationContext) -> float:
         """Clean price per 100 face: dirty price less accrued interest."""
@@ -217,24 +284,32 @@ class TreasuryNote:
     def coupon_value(self, context: ValuationContext, payment_date: dt.date) -> float:
         """Value per 100 face at the close of the valuation date of the coupon paid on a date.
 
-        ``(100 c / 2) P_T(t, payment date)``: the coupon receivable of a sale that settles
-        on or after the payment date, at that close.
+        ``(100 c / 2) P_T(t, payment date)`` while the coupon is in the dirty price, that is
+        before its unadjusted date; its face amount ``100 c / 2`` from that date to
+        payment. The coupon receivable of a sale that settles on or after the unadjusted
+        date, at that close.
 
         Raises:
             InstrumentError: If no coupon is paid on the date or it precedes the valuation date.
         """
         if payment_date < context.date:
             raise InstrumentError("the coupon is paid before the valuation date")
-        if not self._coupon_paid_on(payment_date, context.calendar):
+        coupon = self.coupon_date_paid_on(payment_date, context.calendar)
+        if coupon is None:
             raise InstrumentError(f"{self.line_id} pays no coupon on {payment_date.isoformat()}")
+        if coupon <= context.date:
+            return self.coupon_amount
         discount = context.treasury_curve().discount_between(context.date, payment_date)
         return self.coupon_amount * discount
 
-    def ex_coupon_proceeds(self, context: ValuationContext, settlement_date: dt.date) -> float:
-        """Proceeds per 100 face of a sale executed at the close and settling on a date.
+    def coupons_retained_on_sale(
+        self, context: ValuationContext, settlement_date: dt.date
+    ) -> tuple[tuple[dt.date, float], ...]:
+        """Coupons kept by the seller of a sale executed at the close and settling on a date.
 
-        The dirty price less the value at the close of every coupon paid after the
-        valuation date and on or before settlement.
+        Every coupon in the dirty price at the close whose unadjusted date is on or before
+        settlement, as (payment date, value per 100 face at the close). The buyer receives
+        every later coupon.
 
         Raises:
             InstrumentError: If settlement precedes the valuation date or is on or after the
@@ -244,14 +319,27 @@ class TreasuryNote:
             raise InstrumentError("settlement precedes the valuation date")
         if settlement_date >= self.maturity_payment_date(context.calendar):
             raise InstrumentError("settlement on or after the maturity payment date")
-        curve = context.treasury_curve()
         t = context.date
-        excluded = math.fsum(
-            amount * curve.discount_between(t, payment)
-            for payment, amount in self.cash_flows(context)
-            if payment <= settlement_date
+        return tuple(
+            (payment, self.coupon_value(context, payment))
+            for coupon, payment in self.coupons_unpaid_at(t, context.calendar)
+            if t < coupon <= settlement_date
         )
-        return self.dirty_price(context) - excluded
+
+    def ex_coupon_proceeds(self, context: ValuationContext, settlement_date: dt.date) -> float:
+        """Proceeds per 100 face of a sale executed at the close and settling on a date.
+
+        The dirty price less the value at the close of every coupon kept by the seller:
+        those whose unadjusted date is after the valuation date and on or before
+        settlement. The buyer pays accrued interest counted from the last unadjusted
+        coupon date on or before settlement.
+
+        Raises:
+            InstrumentError: If settlement precedes the valuation date or is on or after the
+                maturity payment date.
+        """
+        retained = self.coupons_retained_on_sale(context, settlement_date)
+        return self.dirty_price(context) - math.fsum(value for _, value in retained)
 
     def node_sensitivities(self, context: ValuationContext) -> tuple[float, ...]:
         """Change of the dirty price per 100 face for a 1 bp rise at each curve node."""

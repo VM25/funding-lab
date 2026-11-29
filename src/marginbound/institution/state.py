@@ -88,6 +88,25 @@ class LineMark:
 
 
 @dataclass(frozen=True, slots=True)
+class CouponRecord:
+    """Settlement of one coupon of a note line.
+
+    Attributes:
+        line_id: Security line.
+        coupon_date: Unadjusted coupon date.
+        payment_date: Payment date: the coupon date, or the following business day when the
+            coupon date is not one.
+        per_unit: Coupon paid per unit of the valued quantity, USD millions; zero when no
+            quantity was held.
+    """
+
+    line_id: str
+    coupon_date: dt.date
+    payment_date: dt.date
+    per_unit: float
+
+
+@dataclass(frozen=True, slots=True)
 class LiquidityFailureRecord:
     """The first contractual payment or delivery not met in full at its deadline.
 
@@ -212,7 +231,7 @@ class InstitutionState:
     _liquidity_failure: LiquidityFailureRecord | None = None
     _first_insolvent_day: int | None = None
     _nav_history: dict[int, float] = field(default_factory=dict)
-    _coupons_settled: set[tuple[str, dt.date]] = field(default_factory=set)
+    _coupons_settled: dict[tuple[str, dt.date], CouponRecord] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if set(self._line_marks) != set(self.portfolio.line_ids):
@@ -296,12 +315,13 @@ class InstitutionState:
 
         ``per_unit`` is the coupon paid per unit of the valued quantity, USD millions; zero
         when no quantity was held on the payment date, which records the date without
-        changing the mark. A coupon is settled at most once.
+        changing the mark. A coupon is settled at most once. The record carries the
+        unadjusted coupon date of the coupon paid on the date.
 
         Raises:
-            StateError: If the line is unknown, the coupon is already settled, the amount is
-                not finite and non-negative, or the mark already carries a coupon paid since
-                its close.
+            StateError: If the line is unknown or not a note, pays no coupon on the date, the
+                coupon is already settled, the amount is not finite and non-negative, or the
+                mark already carries a coupon paid since its close.
         """
         if self.coupon_settled(line_id, payment_date):
             raise StateError(
@@ -309,12 +329,27 @@ class InstitutionState:
             )
         if not (math.isfinite(per_unit) and per_unit >= 0.0):
             raise StateError("a coupon per unit is finite and non-negative")
+        if line_id == self.portfolio.equity.line_id:
+            raise StateError(f"{line_id} is not a note line")
+        coupon_date = self.portfolio.note(line_id).coupon_date_paid_on(payment_date, self.calendar)
+        if coupon_date is None:
+            raise StateError(f"{line_id} pays no coupon on {payment_date.isoformat()}")
         mark = self.line_mark(line_id)
         if per_unit > 0.0:
             if mark.coupons_per_unit > 0.0:
                 raise StateError(f"{line_id}: a coupon is already paid since the last close")
             self._line_marks[line_id] = mark.after_coupon(per_unit)
-        self._coupons_settled.add((line_id, payment_date))
+        record = CouponRecord(line_id, coupon_date, payment_date, per_unit)
+        self._coupons_settled[(line_id, payment_date)] = record
+
+    def coupon_records(self) -> tuple[CouponRecord, ...]:
+        """Every coupon settled so far, by payment date, then line."""
+        return tuple(
+            record
+            for _, record in sorted(
+                self._coupons_settled.items(), key=lambda item: (item[0][1], item[0][0])
+            )
+        )
 
     # Flags ----------------------------------------------------------------------------
 

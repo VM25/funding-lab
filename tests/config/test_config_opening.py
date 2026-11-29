@@ -1,7 +1,8 @@
+import datetime as dt
 from typing import Any
 
 import pytest
-from config_testing import CONFIG_DIR, reference_config, scaled, with_inventory
+from config_testing import CONFIG_DIR, FUND_PRESET_PATHS, reference_config, scaled, with_inventory
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -191,15 +192,45 @@ def test_maturity_on_holiday_is_rejected(reference: FundConfig) -> None:
     assert "not a business day" in failed[0].note
 
 
-def test_treasury_maturity_on_holiday_is_rejected(reference: FundConfig) -> None:
+def test_treasury_maturity_on_holiday_pays_on_following_business_day(
+    reference: FundConfig,
+) -> None:
+    """A maturity on the 16 February holiday is paid on Tuesday 17 February; the check
+    passes on that date and notes the unadjusted one. A coupon listed on the holiday
+    itself is still rejected."""
     data = reference.model_dump(mode="json")
     data["treasuries"][0]["maturity"] = "2026-02-16"
     data["treasuries"][0]["coupon_month_days"] = ["02-16", "08-16"]
     data["treasuries"][0]["coupon_payments"] = [{"date": "2026-02-16", "day": 30}]
     report = opening_report(FundConfig.model_validate(data))
+    (maturity,) = [check for check in report.date_checks if check.item == "T2 maturity"]
+    assert maturity.status is Status.PASS
+    assert maturity.date == dt.date(2026, 2, 17)
+    assert maturity.business_day
+    assert maturity.note == "unadjusted 2026-02-16, following"
     assert not report.feasible
     failed = {check.item for check in report.date_checks if check.status is Status.FAIL}
-    assert failed == {"T2 maturity", "T2 coupon"}
+    assert failed == {"T2 coupon"}
+
+
+def test_treasury_weekend_maturity_is_accepted(reference: FundConfig) -> None:
+    """T5 maturing Saturday 2031-01-18 is checked on Monday 2031-01-20, the following
+    business day under the configured holidays, which cover the horizon only; its
+    Sunday 18 January 2026 coupon is paid on Tuesday 20 January, after the holiday."""
+    data = reference.model_dump(mode="json")
+    line = data["treasuries"][1]
+    assert line["line_id"] == "T5"
+    line["maturity"] = "2031-01-18"
+    line["coupon_month_days"] = ["01-18", "07-18"]
+    line["coupon_payments"] = [{"date": "2026-01-20", "day": 12}]
+    report = opening_report(FundConfig.model_validate(data))
+    (maturity,) = [check for check in report.date_checks if check.item == "T5 maturity"]
+    assert maturity.status is Status.PASS
+    assert maturity.business_day
+    assert maturity.date == dt.date(2031, 1, 20)
+    assert maturity.note == "unadjusted 2031-01-18, following"
+    assert report.feasible
+    assert not [check for check in report.date_checks if check.status is Status.FAIL]
 
 
 def test_stated_day_index_mismatch_is_rejected(reference: FundConfig) -> None:
@@ -214,6 +245,51 @@ def test_unlisted_coupon_is_rejected(reference: FundConfig) -> None:
     variant = _with_change(reference, ("treasuries", 1, "coupon_payments"), [])
     failed = [c for c in opening_report(variant).date_checks if c.status is Status.FAIL]
     assert [check.item for check in failed] == ["T5 coupon"]
+
+
+def _t5_saturday_coupon(reference: FundConfig, listed: str, day: int) -> FundConfig:
+    """T5 maturing Friday 2031-01-17: its 2026 coupon date, 17 January, is a Saturday."""
+    data = reference.model_dump(mode="json")
+    line = data["treasuries"][1]
+    assert line["line_id"] == "T5"
+    line["maturity"] = "2031-01-17"
+    line["coupon_month_days"] = ["01-17", "07-17"]
+    line["coupon_payments"] = [{"date": listed, "day": day}]
+    return FundConfig.model_validate(data)
+
+
+def test_weekend_coupon_is_listed_on_its_following_business_day(reference: FundConfig) -> None:
+    """The Saturday 17 January coupon is paid on Tuesday 20 January (day 12), after the
+    Sunday and the 19 January holiday; the listing on that day passes and notes the
+    unadjusted date."""
+    report = opening_report(_t5_saturday_coupon(reference, "2026-01-20", 12))
+    assert report.feasible
+    (coupon,) = [check for check in report.date_checks if check.item == "T5 coupon"]
+    assert coupon.status is Status.PASS
+    assert (coupon.date, coupon.expected_date, coupon.grid_day) == (
+        dt.date(2026, 1, 20),
+        dt.date(2026, 1, 20),
+        12,
+    )
+    assert coupon.business_day
+    assert coupon.note == "unadjusted 2026-01-17, following"
+
+
+@pytest.mark.parametrize(("listed", "day"), [("2026-01-17", 11), ("2026-01-16", 11)])
+def test_weekend_coupon_listed_off_its_payment_date_is_rejected(
+    reference: FundConfig, listed: str, day: int
+) -> None:
+    """Listing the unadjusted Saturday, or the preceding Friday, fails; the 20 January
+    payment is then reported as not listed."""
+    report = opening_report(_t5_saturday_coupon(reference, listed, day))
+    assert not report.feasible
+    failed = [c for c in report.date_checks if c.status is Status.FAIL]
+    assert {check.item for check in failed} == {"T5 coupon"}
+    notes = {check.date: check.note for check in failed}
+    assert notes[dt.date(2026, 1, 20)] == (
+        "coupon payment on the horizon not listed; unadjusted 2026-01-17, following"
+    )
+    assert "not a coupon payment date on the horizon" in notes[dt.date.fromisoformat(listed)]
 
 
 def test_unadjusted_weekend_swap_maturity_is_rejected(reference: FundConfig) -> None:
@@ -235,3 +311,74 @@ def test_common_scaling_preserves_every_status(factor: float) -> None:
     reference = load_fund_config(CONFIG_DIR / "reference.json")
     for config in (reference, _short_independent_amount(reference)):
         assert _statuses(scaled(config, factor)) == _statuses(config)
+
+
+OPENING_ACCRUED = {"overnight": 0.02, "term_1": 0.03, "term_2": 0.05}
+"""Interest accrued on each repo tranche at the as-of close, USD millions; 0.10 in all."""
+
+
+def _with_opening_accrued_interest(config: FundConfig) -> FundConfig:
+    data = config.model_dump(mode="json")
+    for tranche in data["repo"]["tranches"]:
+        tranche["opening_accrued_interest"] = OPENING_ACCRUED[tranche["tranche_id"]]
+    return FundConfig.model_validate(data)
+
+
+def test_opening_accrued_interest_is_a_liability(reference: FundConfig) -> None:
+    """Accrued repo interest of 0.02 + 0.03 + 0.05 = 0.10 at the as-of close: liabilities
+    40 + 0.10 = 40.10, NAV 140 - 40.10 = 99.90, leverage 140 / 99.90 = 1.401401. Repo must
+    cover principal plus accrued interest, 40.10 against 42.75; the standby NAV condition
+    is 0.7 x 99.90 = 69.93 against 99.90."""
+    report = opening_report(_with_opening_accrued_interest(reference))
+    sheet = report.balance_sheet
+    assert sheet.repo == pytest.approx(40.0, abs=1e-12)
+    assert sheet.repo_accrued_interest == pytest.approx(0.10, abs=1e-12)
+    assert sheet.total_assets == pytest.approx(140.0, abs=1e-12)
+    assert sheet.total_liabilities == pytest.approx(40.10, abs=1e-12)
+    assert sheet.nav == pytest.approx(99.90, abs=1e-12)
+    assert sheet.leverage == pytest.approx(140.0 / 99.90, abs=1e-12)
+    assert sheet.nav == pytest.approx(sheet.total_assets - sheet.total_liabilities, abs=1e-12)
+    assert report.check("balance_sheet.nav").surplus == pytest.approx(99.90, abs=1e-12)
+    repo = report.check("repo.coverage")
+    assert (repo.requirement, repo.surplus) == pytest.approx((40.10, 2.65), abs=1e-12)
+    condition = report.check("standby.nav_condition")
+    assert (condition.requirement, condition.provided) == pytest.approx((69.93, 99.90), abs=1e-12)
+    assert condition.surplus == pytest.approx(29.97, abs=1e-12)
+    assert report.feasible
+
+
+def test_reference_opening_figures_are_unchanged(reference: FundConfig) -> None:
+    """Every shipped preset has no opening accrued interest, so its balance sheet is that
+    of principal and drawn borrowing alone, and the reference figures stay: NAV 100.00,
+    leverage 1.40 and each check's requirement, provided amount and surplus."""
+    for path in FUND_PRESET_PATHS:
+        sheet = opening_report(load_fund_config(path)).balance_sheet
+        assert sheet.repo_accrued_interest == 0.0
+        assert sheet.total_liabilities == sheet.repo + sheet.uncommitted + sheet.standby
+        assert sheet.nav == sheet.total_assets - sheet.total_liabilities
+    report = opening_report(reference)
+    sheet = report.balance_sheet
+    assert (sheet.total_assets, sheet.total_liabilities, sheet.nav) == (140.0, 40.0, 100.0)
+    assert sheet.leverage == pytest.approx(1.40, abs=1e-12)
+    expected = {
+        "balance_sheet.nav": (0.0, 100.0, 100.0),
+        "inventory.T2": (30.0, 30.0, 0.0),
+        "inventory.T5": (40.0, 40.0, 0.0),
+        "inventory.T10": (20.0, 20.0, 0.0),
+        "inventory.EQ": (40.0, 40.0, 0.0),
+        "collateral.eligibility": (0.0, 0.0, 0.0),
+        "repo.coverage": (40.0, 42.75, 2.75),
+        "repo.releasable_excess": (40.0 / 0.95, 45.0, 45.0 - 40.0 / 0.95),
+        "independent_amount.dealer_a": (3.60, 3.675, 0.075),
+        "independent_amount.dealer_b": (2.10, 2.205, 0.105),
+        "lender.exposure": (60.0, 40.0, 20.0),
+        "standby.drawn_within_limit": (0.0, 5.0, 5.0),
+        "standby.coverage": (0.0, 0.0, 0.0),
+        "standby.nav_condition": (70.0, 100.0, 30.0),
+        "calendar": (16.0, 16.0, 0.0),
+    }
+    assert [check.name for check in report.checks] == list(expected)
+    for check in report.checks:
+        figures = (check.requirement, check.provided, check.surplus)
+        assert figures == pytest.approx(expected[check.name], abs=1e-12)
+        assert check.status is Status.PASS

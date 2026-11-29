@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict
 from marginbound.config.schedule import independent_amount_requirements
 from marginbound.config.schema import (
     BASIS_POINT,
+    BusinessDayConvention,
     EquityForward,
     FundConfig,
     IndependentAmountTerms,
@@ -96,7 +97,11 @@ class DateCheck(_Model):
 
 
 class BalanceSheet(_Model):
-    """Opening balance sheet at market value. Derivatives are zero-valued at inception."""
+    """Opening balance sheet at market value. Derivatives are zero-valued at inception.
+
+    Liabilities are repo principal, interest already accrued on repo at the as-of close,
+    and incremental and standby borrowing drawn.
+    """
 
     cash: float
     """Free cash."""
@@ -107,6 +112,9 @@ class BalanceSheet(_Model):
     derivatives: float
     total_assets: float
     repo: float
+    """Repo principal, all tranches."""
+    repo_accrued_interest: float
+    """Interest accrued on repo at the as-of close and not yet paid, all tranches."""
     uncommitted: float
     standby: float
     total_liabilities: float
@@ -250,16 +258,21 @@ def _market_value(
 
 
 def balance_sheet(config: FundConfig) -> BalanceSheet:
-    """Opening balance sheet from opening market values and outstanding borrowing."""
+    """Opening balance sheet from opening market values and outstanding borrowing.
+
+    Opening accrued interest on repo is a liability, so NAV is total assets less principal,
+    accrued interest and drawn borrowing.
+    """
     treasuries = sum(line.opening_market_value for line in config.treasuries)
     equity = config.equity.opening_market_value
     derivatives = 0.0
     cash_ia = sum(posting.amount for posting in config.cash_independent_amounts)
     total_assets = config.opening_cash + cash_ia + treasuries + equity + derivatives
     repo = config.repo.principal
+    accrued = sum(tranche.opening_accrued_interest for tranche in config.repo.tranches)
     uncommitted = config.uncommitted.opening_drawn
     standby = config.standby.opening_drawn
-    total_liabilities = repo + uncommitted + standby
+    total_liabilities = repo + accrued + uncommitted + standby
     nav = total_assets - total_liabilities
     return BalanceSheet(
         cash=config.opening_cash,
@@ -269,6 +282,7 @@ def balance_sheet(config: FundConfig) -> BalanceSheet:
         derivatives=derivatives,
         total_assets=total_assets,
         repo=repo,
+        repo_accrued_interest=accrued,
         uncommitted=uncommitted,
         standby=standby,
         total_liabilities=total_liabilities,
@@ -489,17 +503,33 @@ def _plain(item: str, date: dt.date, grid: TimeGrid, note: str = "") -> DateChec
     )
 
 
-def _coupon_checks(line: TreasuryLine, grid: TimeGrid, horizon_end: dt.date) -> list[DateCheck]:
+def _coupon_payment_dates(
+    line: TreasuryLine, grid: TimeGrid, horizon_end: dt.date
+) -> dict[dt.date, dt.date]:
+    """Coupon payment dates on days 1 to the horizon, each mapped to its unadjusted date.
+
+    A coupon whose unadjusted date is not a business day is paid on the following business
+    day with no additional interest.
+    """
     start = grid.date_of(1)
-    expected = sorted(
-        candidate
-        for year in range(start.year, horizon_end.year + 1)
-        for month, day in line.coupon_month_pairs
-        if start <= (candidate := dt.date(year, month, day)) <= min(horizon_end, line.maturity)
-    )
+    payments: dict[dt.date, dt.date] = {}
+    for year in range(start.year - 1, horizon_end.year + 1):
+        for month, day in line.coupon_month_pairs:
+            unadjusted = dt.date(year, month, day)
+            if unadjusted > line.maturity:
+                continue
+            payment = adjust(unadjusted, BusinessDayConvention.FOLLOWING, grid.holidays)
+            if start <= payment <= horizon_end:
+                payments[payment] = unadjusted
+    return dict(sorted(payments.items()))
+
+
+def _coupon_checks(line: TreasuryLine, grid: TimeGrid, horizon_end: dt.date) -> list[DateCheck]:
+    expected = _coupon_payment_dates(line, grid, horizon_end)
     listed = {payment.date: payment for payment in line.coupon_payments}
     results = []
-    for date in expected:
+    for date, unadjusted in expected.items():
+        moved = f"unadjusted {unadjusted.isoformat()}, following" if unadjusted != date else ""
         payment = listed.get(date)
         if payment is None:
             results.append(
@@ -511,11 +541,18 @@ def _coupon_checks(line: TreasuryLine, grid: TimeGrid, horizon_end: dt.date) -> 
                     expected_date=date,
                     business_day=is_business_day(date, grid.holidays),
                     status=Status.FAIL,
-                    note="coupon date on the horizon not listed",
+                    note="; ".join(
+                        filter(None, ["coupon payment on the horizon not listed", moved])
+                    ),
                 )
             )
         else:
-            results.append(_scheduled(f"{line.line_id} coupon", payment, grid, date))
+            check = _scheduled(f"{line.line_id} coupon", payment, grid, date)
+            if moved:
+                check = check.model_copy(
+                    update={"note": "; ".join(filter(None, [check.note, moved]))}
+                )
+            results.append(check)
     for date, payment in sorted(listed.items()):
         if date not in expected:
             check = _scheduled(f"{line.line_id} coupon", payment, grid)
@@ -524,7 +561,7 @@ def _coupon_checks(line: TreasuryLine, grid: TimeGrid, horizon_end: dt.date) -> 
                     update={
                         "status": Status.FAIL,
                         "note": "; ".join(
-                            filter(None, [check.note, "not a coupon date on the horizon"])
+                            filter(None, [check.note, "not a coupon payment date on the horizon"])
                         ),
                     }
                 )
@@ -537,7 +574,11 @@ def date_checks(config: FundConfig, grid: TimeGrid) -> tuple[DateCheck, ...]:
     horizon_end = grid.date_of(config.time.horizon_days)
     results: list[DateCheck] = []
     for line in config.treasuries:
-        results.append(_plain(f"{line.line_id} maturity", line.maturity, grid))
+        paid = adjust(line.maturity, BusinessDayConvention.FOLLOWING, grid.holidays)
+        moved = (
+            f"unadjusted {line.maturity.isoformat()}, following" if paid != line.maturity else ""
+        )
+        results.append(_plain(f"{line.line_id} maturity", paid, grid, moved))
         results.extend(_coupon_checks(line, grid, horizon_end))
     for tranche in config.repo.tranches:
         if tranche.maturity is not None:

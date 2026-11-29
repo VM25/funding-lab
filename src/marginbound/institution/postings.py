@@ -205,7 +205,11 @@ def coupon_received(
     *,
     contract: str | None = None,
 ) -> tuple[Entry, ...]:
-    """Coupon received in cash on a line still held on its coupon date.
+    """Coupon received in cash on a line held through its coupon date.
+
+    The holder is the holder through the close of the last business day before the
+    unadjusted coupon date; the cash arrives on the payment date, the following business day
+    when the coupon date is not one, at the unchanged coupon amount.
 
     Cash rises and the dirty value of the line falls by the coupon, leaving NAV unchanged.
     In NAV attribution the coupon is attributed to coupons, and the matching fall in the
@@ -252,7 +256,8 @@ def book_coupon_receivable(
     """Coupon receivable booked at execution of a sale across a coupon date.
 
     ``value`` is the coupon's value inside the closing dirty mark of the execution day; it
-    moves from the securities line to the coupon receivable, leaving NAV unchanged. The
+    moves from the securities line to the coupon receivable, leaving NAV unchanged. A sale
+    is across a coupon date when it settles on or after the unadjusted coupon date. The
     sale proceeds exclude the coupon, so it is received once, by the fund, through
     ``settle_coupon_receivable``. Nothing is attributed to coupons for a line sold across
     its coupon date: the coupon's value is already in the mark and the only later profit or

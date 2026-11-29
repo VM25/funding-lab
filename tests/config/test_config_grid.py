@@ -177,17 +177,30 @@ def test_rules_reproduce_the_reference_pool_by_the_exact_excess(
 
 
 def test_pool_rule_is_on_principal_not_accrued_interest(reference: FundConfig) -> None:
-    """From 2.4x the pool is principal / 0.95 plus 45 - 40 / 0.95, whatever interest has
-    accrued; at 1.4x the reference encumbrance is kept unchanged."""
+    """Opening accrued interest of 0.5 is a liability, so NAV is 99.50 and the reference
+    leverage 140 / 99.5 = 1.4070. At 2.4x total assets are 2.4 x 99.5 = 238.80, so 98.80 of
+    repo principal is added (138.80 in all), and the pool is principal / 0.95 plus
+    45 - 40 / 0.95, whatever interest has accrued: 146.1053 + 2.8947 = 149.00 (counting the
+    0.5 would give 149.53). At the reference leverage nothing is added and the reference
+    encumbrance is kept unchanged; 1.4x would need total assets of 139.30, below the
+    reference 140.00, and is reported as not constructible."""
     data = reference.model_dump(mode="json")
     data["repo"]["tranches"][1]["opening_accrued_interest"] = 0.5
     accrued = FundConfig.model_validate(data)
     lev24 = build_point(accrued, 2.4, 10.0)
     assert lev24.constructible and lev24.report is not None
-    assert lev24.report.repo_pool == pytest.approx(150.27, abs=1e-9)
+    assert lev24.report.balance_sheet.nav == pytest.approx(99.5, abs=1e-9)
+    assert lev24.report.balance_sheet.leverage == pytest.approx(2.4, abs=1e-9)
+    assert lev24.report.repo_pool == pytest.approx(149.0, abs=1e-9)
+    assert ceil_to(138.8 / 0.95 + 45.0 - 40.0 / 0.95, 0.01) == 149.0
+    own = build_point(accrued, 140.0 / 99.5, 10.0)
+    assert own.config is not None
+    assert _inventory(own.config) == _inventory(accrued)
     lev14 = build_point(accrued, 1.4, 10.0)
-    assert lev14.config is not None
-    assert _inventory(lev14.config) == _inventory(accrued)
+    assert not lev14.constructible
+    assert lev14.reason == (
+        "target total assets 139.300000 are below the reference total assets 140.000000"
+    )
 
 
 def test_point_not_constructible_is_reported_not_fixed(grid: tuple[GridPoint, ...]) -> None:
