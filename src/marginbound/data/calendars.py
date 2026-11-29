@@ -1,4 +1,8 @@
-"""Rule-based US bond-market and equity-market holiday calendars, 2018-2026.
+"""Rule-based US bond-market and equity-market holiday calendars.
+
+The calendars used for the market data cover 2018-2026. An extended bond-market
+calendar applies the same rules, special closures and open exceptions through 2036 for
+contractual dates beyond the data window; after 2026 it contains rule holidays only.
 
 Each calendar is generated from recurring holiday rules with weekend observance, plus
 explicitly listed special closures and explicitly listed rule holidays on which the
@@ -25,7 +29,10 @@ from typing import Final
 from marginbound.data.sources import DateWindow
 
 CALENDAR_COVERAGE: Final = DateWindow(date(2018, 1, 1), date(2026, 12, 31))
-"""Closed interval of dates on which the calendars are defined."""
+"""Closed interval of dates on which the data calendars are defined."""
+
+EXTENDED_COVERAGE: Final = DateWindow(date(2018, 1, 1), date(2036, 12, 31))
+"""Closed interval of dates on which the extended bond-market calendar is defined."""
 
 US_BOND_MARKET: Final = "us_bond_market"
 US_EQUITY_MARKET: Final = "us_equity_market"
@@ -319,6 +326,19 @@ US_BOND_CALENDAR: Final = build_calendar(
     BOND_OPEN_EXCEPTIONS,
 )
 """US bond-market calendar over ``CALENDAR_COVERAGE``."""
+
+US_BOND_CALENDAR_EXTENDED: Final = build_calendar(
+    US_BOND_MARKET,
+    "US Treasury cash market full-day closures, following SIFMA holiday recommendations; "
+    "rule holidays only after 2026",
+    (*_SHARED_RULES, *_BOND_ONLY_RULES),
+    _BOND_RULE_TEXT,
+    BOND_SPECIAL_CLOSURES,
+    BOND_OPEN_EXCEPTIONS,
+    EXTENDED_COVERAGE,
+)
+"""US bond-market calendar over ``EXTENDED_COVERAGE``; equal to ``US_BOND_CALENDAR`` on
+``CALENDAR_COVERAGE``."""
 
 US_EQUITY_CALENDAR: Final = build_calendar(
     US_EQUITY_MARKET,
