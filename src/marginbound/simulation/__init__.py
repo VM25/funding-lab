@@ -2,18 +2,35 @@
 records.
 
 ``run_path`` takes an opened institution, a market path, a policy and contract components
-through the business days of the horizon in the timed event order. Amounts are USD
-millions.
+through the business days of the horizon in the timed event order. ``standard_components``
+builds the contract components of the fund for one funding scenario, ``standard_policy``
+the standard decision policies by name, and ``run_standard`` runs a path with them. Amounts
+are USD millions.
+
+The standard assembly is imported on first use: the contract packages it assembles are
+built on this package.
 """
+
+from typing import TYPE_CHECKING, Any
 
 from marginbound.simulation.components import (
     ActionHandler,
     Component,
     Journal,
+    PendingChange,
+    PendingChanges,
     SecuritiesHandler,
     StepContext,
 )
-from marginbound.simulation.engine import ENGINE, RunOptions, run_path
+from marginbound.simulation.engine import (
+    ENGINE,
+    GRACE_CLASSES,
+    NETTED_CLASSES,
+    CutoffReceipts,
+    RunOptions,
+    grace_periods,
+    run_path,
+)
 from marginbound.simulation.errors import (
     ActionError,
     ComputationalError,
@@ -61,9 +78,43 @@ from marginbound.simulation.records import (
     RecordSink,
 )
 
+if TYPE_CHECKING:
+    from marginbound.simulation.standard import (
+        STANDARD_POLICIES,
+        check_handlers,
+        run_standard,
+        scenario_conditions,
+        standard_components,
+        standard_policy,
+    )
+
+_STANDARD = frozenset(
+    {
+        "STANDARD_POLICIES",
+        "check_handlers",
+        "run_standard",
+        "scenario_conditions",
+        "standard_components",
+        "standard_policy",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    """The names of the standard assembly, imported on first use."""
+    if name in _STANDARD:
+        from marginbound.simulation import standard
+
+        return getattr(standard, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "ENGINE",
+    "GRACE_CLASSES",
+    "NETTED_CLASSES",
     "SECURITIES_WINDOW_POSITIONS",
+    "STANDARD_POLICIES",
     "Action",
     "ActionError",
     "ActionHandler",
@@ -71,6 +122,7 @@ __all__ = [
     "Component",
     "ComputationalError",
     "ContextError",
+    "CutoffReceipts",
     "DailyRecord",
     "DecisionRequirement",
     "ErrorRecord",
@@ -91,6 +143,8 @@ __all__ = [
     "OptimiserError",
     "PathRecord",
     "PathStatus",
+    "PendingChange",
+    "PendingChanges",
     "PlainValue",
     "Policy",
     "PositionCheckError",
@@ -105,8 +159,14 @@ __all__ = [
     "Validation",
     "WithinClassOrder",
     "build_observation",
+    "check_handlers",
     "check_term_value",
+    "grace_periods",
     "run_path",
+    "run_standard",
+    "scenario_conditions",
     "settlement_key",
+    "standard_components",
+    "standard_policy",
     "to_plain",
 ]
