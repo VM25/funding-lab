@@ -19,26 +19,37 @@ from counterparty_testing import (
     DEALER_B,
     conditions,
     config_with,
+    flat,
     open_reference_funding,
     opened,
     plain_config,
+    shifted,
 )
-from margin_default_testing import Drain, account, delivered, run_default, value_a, value_b
+from margin_default_testing import (
+    DefaultPathRun,
+    Drain,
+    account,
+    delivered,
+    run_default,
+    value_a,
+    value_b,
+)
 from margin_testing import walk
 from simulation_testing import RecordingPolicy
 
 from marginbound.counterparty.default import DEALER_DEFAULT, DealerDefaultComponent
-from marginbound.counterparty.types import DefaultSchedule
+from marginbound.counterparty.types import DefaultSchedule, IndependentAmountOutcome
 from marginbound.funding.actions import (
     independent_amount_contract,
     obligation_identifier,
     release,
     variation_margin_contract,
 )
+from marginbound.funding.standby import StandbyFacilityComponent
 from marginbound.institution.accounts import AccountType
 from marginbound.institution.inventory import FREE, custodian
 from marginbound.institution.ledger import EntryCategory
-from marginbound.institution.positions import EventPosition
+from marginbound.institution.positions import EventPosition, Moment
 from marginbound.institution.state import InstitutionState
 from marginbound.instruments.context import ValuationContext
 from marginbound.margin.termination import terminations
@@ -343,7 +354,9 @@ def test_independent_amount_held_by_the_dealer_joins_the_claim() -> None:
     assert state.inventory.at("T2", custodian(DEALER_A)) == 0.0
     delivered_out = [r for r in state.inventory.records if r.source == custodian(DEALER_A)]
     assert [(r.day, r.destination) for r in delivered_out] == [(4, None)]
-    assert (result.ia_free_day, result.ia_trapped_days) == (None, 31 - 4)
+    # Applied to the claim, not trapped: it is reported once, as the claim's first part.
+    assert result.ia_outcome is IndependentAmountOutcome.APPLIED_TO_CLAIM
+    assert (result.ia_free_day, result.ia_trapped_days) == (None, 0)
 
 
 def test_independent_amount_held_by_the_dealer_is_applied_when_the_fund_owes() -> None:
@@ -367,6 +380,8 @@ def test_independent_amount_held_by_the_dealer_is_applied_when_the_fund_owes() -
     (result,) = run.component.close_out_records()
     assert result.credit_loss == 0.0 and result.fund_payable == pytest.approx(-n_prime, abs=TOL)
     assert (result.loss_independent_amount, result.recovery_independent_amount) == (0.0, 0.0)
+    assert result.ia_outcome is IndependentAmountOutcome.APPLIED_TO_CLAIM
+    assert (result.ia_free_day, result.ia_trapped_days) == (None, 0)
 
 
 def test_restricted_received_margin_leaves_restricted_cash_at_t_x() -> None:
@@ -472,31 +487,217 @@ def test_invalid_schedules_and_unsupported_combinations() -> None:
     op = opened("plain")
     run = run_default(op, DefaultSchedule.from_days({"dealer_c": 3}), path=walk(op, [1.0]))
     assert run.record.status is PathStatus.INVALID_INPUT
-    # A default after a NAV-decline termination of the same agreement.
-    config = config_with(
-        plain_config(),
-        {
-            "agreements.0.termination.nav_decline_enabled": True,
-            "agreements.0.termination.nav_decline_fraction": 0.995,
-        },
-    )
-    op = opened("plain", config)
+    # A default between a NAV-decline termination (open of day 2) and the valuation that
+    # fixes its amount (close of day 3, one day later).
+    updates = {**_NAV_DECLINE, "agreements.0.termination.nav_decline_valuation_lag_days": 1}
+    op = opened("plain", config_with(plain_config(), updates))
     run = run_default(op, DefaultSchedule.from_days({DEALER_A: 3}), path=walk(op, [0.90]))
     assert run.record.status is PathStatus.COMPUTATIONAL_ERROR
-    assert run.record.error is not None and "NAV-decline" in run.record.error.message
-
-
-def test_an_obligation_overdue_to_the_dealer_cannot_be_voided() -> None:
-    """Grace on variation margin: the fund misses A's 1.00 call on day 2 and is overdue;
-    the default on day 3 must void it, which the obligation book cannot do."""
-    config = config_with(plain_config(), {"agreements.0.termination.grace_period_days": 1})
-    op = opened("plain", config)
-    drain = Drain(2, 9.2)
-    run = run_default(
-        op, DefaultSchedule.from_days({DEALER_A: 3}), path=walk(op, [1.05]), extra=[drain]
-    )
+    assert run.record.error is not None and "NAV decline" in run.record.error.message
+    # A default after a NAV-decline termination with independent amount held by the dealer.
+    updates = {**_NAV_DECLINE, "agreements.0.independent_amount.custody": "held_by_dealer"}
+    op = opened("plain", config_with(plain_config(), updates))
+    run = run_default(op, DefaultSchedule.from_days({DEALER_A: 3}), path=walk(op, [0.90]))
     assert run.record.status is PathStatus.COMPUTATIONAL_ERROR
-    assert run.record.error is not None and "overdue" in run.record.error.message
+    assert run.record.error is not None and "held by it" in run.record.error.message
+
+
+def _standby(run: DefaultPathRun) -> StandbyFacilityComponent:
+    (component,) = [c for c in run.components if isinstance(c, StandbyFacilityComponent)]
+    return component
+
+
+def test_a_default_voids_the_call_overdue_to_the_dealer() -> None:
+    """Grace on dealer A's agreement: on day 2 a 9.20 payment leaves 0.80 for A's 1.00 call
+    (paid first, larger amount) and B's 0.50: A's call is overdue, B's is paid, 0.30 free.
+
+    Without a default the call is not cured on day 3 and is the liquidity failure of day 2
+    with 0.20 unmet (1.00 against 0.80 at the deadline); the overdue call ends the standby
+    commitment at the day-3 test.
+
+    With A's default at the open of day 3 the call is void: nothing is paid on it, the
+    close-out rests on the last settled Q_A = 0, so N = V_A(11) = -1.00 is owed by the fund
+    on day 12; the standby commitment stays in force. With 0.30 free on day 12 the
+    close-out payment (owed to A under its grace period) is the failure, 0.70 unmet."""
+    config = config_with(plain_config(), {"agreements.0.termination.grace_period_days": 1})
+    call = obligation_identifier("variation_margin", ObligationKind.VARIATION_MARGIN, 2, DEALER_A)
+    runs = {}
+    for name, schedule in (
+        ("none", DefaultSchedule.none()),
+        ("default", DefaultSchedule.from_days({DEALER_A: 3})),
+    ):
+        op = opened("plain", config)
+        runs[name] = run_default(op, schedule, path=walk(op, [1.05]), extra=[Drain(2, 9.2)])
+    control = runs["none"].record
+    assert control.failure is not None
+    assert (control.failure.day, control.failure.kind) == (2, ObligationKind.VARIATION_MARGIN)
+    assert control.failure.unmet_amount == pytest.approx(0.20, abs=TOL)
+    standby = _standby(runs["none"])
+    assert standby.commitment_in_force(2) and not standby.commitment_in_force(3)
+
+    run = runs["default"]
+    record = run.record
+    items = {i.obligation.identifier: i for i in record.obligations}
+    assert items[call].status is ObligationStatus.VOID
+    assert items[call].resolved == Moment(3, EventPosition.DEFAULT_AND_TERMINATION)
+    assert record.day(2).obligations_overdue == (call,)
+    assert record.day(3).obligations_overdue == ()
+    assert not [
+        e
+        for e in run.state.ledger.entries
+        if e.category is EntryCategory.VARIATION_MARGIN_POSTED and e.contract == DEALER_A
+    ]
+    standby = _standby(run)
+    assert all(standby.commitment_in_force(day) for day in (2, 3, 4))
+    (result,) = run.component.close_out_records()
+    assert result.voided_obligations == (call,)
+    assert result.voided_amount == pytest.approx(delivered(-value_a(1.05)), abs=TOL)
+    assert (result.received, result.posted) == (0.0, 0.0)
+    assert result.settlement_amount == pytest.approx(value_a(1.05), abs=TOL)
+    assert record.failure is not None
+    assert (record.failure.day, record.failure.kind, record.failure.counterparty) == (
+        12,
+        ObligationKind.CLOSE_OUT,
+        DEALER_A,
+    )
+    assert record.failure.unmet_amount == pytest.approx(-value_a(1.05) - 0.30, abs=TOL)
+
+
+_NAV_DECLINE: dict[str, object] = {
+    f"agreements.{index}.termination.{key}": value
+    for index in (0, 1)
+    for key, value in (("nav_decline_enabled", True), ("nav_decline_fraction", 0.995))
+}
+"""Both agreements terminate when NAV at a close is at or below 99.5% of opening NAV: an
+index of 0.90 from the close of day 1 terminates them at the open of day 2, fixes the
+amounts at the close of day 2 and settles them on day 4; the independent amount is free
+from day 5."""
+
+
+def _ia_moves(state: InstitutionState, dealer: str) -> list[tuple[int, object]]:
+    return [
+        (r.day, r.destination) for r in state.inventory.records if r.source == custodian(dealer)
+    ]
+
+
+@pytest.mark.parametrize("tau", [3, 4])
+def test_default_before_a_nav_decline_close_out_owed_to_the_fund_settles(tau: int) -> None:
+    """N_A = V_A(2) = +2.00 is fixed at the close of day 2 and due from A on day 4. A
+    defaults on day 3 or 4: the close-out receivable becomes the estate claim 2.00 with
+    allowance (1 - rho) 2.00, nothing is received, and the segregated independent amount is
+    released on max(tau + 5, 2 + 1), not on day 5."""
+    op = opened("plain", config_with(plain_config(), _NAV_DECLINE))
+    base = opened("plain", config_with(plain_config(), _NAV_DECLINE))
+    control = run_default(base, DefaultSchedule.none(), path=walk(base, [0.90]))
+    run = run_default(op, DefaultSchedule.from_days({DEALER_A: tau}), path=walk(op, [0.90]))
+    assert run.record.status is PathStatus.VALID, run.record.error
+    n = value_a(0.90)
+    state = run.state
+    assert account(state, AccountType.CLAIM_ON_ESTATE, DEALER_A) == pytest.approx(n, abs=TOL)
+    assert account(state, AccountType.LOSS_ALLOWANCE, DEALER_A) == pytest.approx(
+        (1 - RHO) * n, abs=TOL
+    )
+    assert account(state, AccountType.CLOSE_OUT_RECEIVABLE, DEALER_A) == 0.0
+    received = [
+        e
+        for e in state.ledger.entries
+        if e.category is EntryCategory.CLOSE_OUT_RECEIVED and e.contract == DEALER_A
+    ]
+    assert not received
+    assert _ia_moves(state, DEALER_A) == [(tau + 5, FREE)]
+    assert _ia_moves(control.state, DEALER_A) == [(5, FREE)]
+    nav_drop = control.record.day(tau).nav - run.record.day(tau).nav
+    assert nav_drop == pytest.approx((1 - RHO) * n, abs=TOL)
+    (result,) = run.component.close_out_records()
+    assert result.terminated_before_default and result.fixed
+    assert (result.dates.valuation_day, result.dates.payment_day) == (2, 4)
+    assert result.settlement_amount == pytest.approx(n, abs=TOL)
+    assert result.credit_loss == pytest.approx((1 - RHO) * n, abs=TOL)
+    assert result.loss_replacement_cost == pytest.approx((1 - RHO) * n, abs=TOL)
+    assert result.recovery_claim == pytest.approx(RHO * n, abs=TOL)
+    assert result.fund_payable == 0.0 and result.settled_in_horizon
+    assert result.ia_outcome is IndependentAmountOutcome.RELEASED
+    assert (result.ia_free_day, result.ia_trapped_days) == (tau + 6, 6)
+
+
+def test_default_before_a_nav_decline_close_out_owed_by_the_fund_settles() -> None:
+    """Index +10% and rates +1% from the close of day 1: NAV 99.42 terminates both
+    agreements; N_A < 0 is fixed at the close of day 2. A defaults on day 3: the fund still
+    pays -N_A in full on day 4, once, and the independent amount is released on day 8."""
+    op = opened("plain", config_with(plain_config(), _NAV_DECLINE))
+    path = shifted(flat(op), 1, equity_factor=1.10, node_shift=(0.01,) * 8)
+    run = run_default(op, DefaultSchedule.from_days({DEALER_A: 3}), path=path)
+    assert run.record.status is PathStatus.VALID, run.record.error
+    (result,) = run.component.close_out_records()
+    assert result.settlement_amount is not None and result.settlement_amount < 0.0
+    payments = [
+        i
+        for i in run.record.obligations
+        if i.obligation.kind is ObligationKind.CLOSE_OUT and i.obligation.counterparty == DEALER_A
+    ]
+    assert [(i.obligation.day, i.status) for i in payments] == [(4, ObligationStatus.PAID)]
+    assert payments[0].obligation.amount == pytest.approx(-result.settlement_amount, abs=TOL)
+    assert result.fund_payable == pytest.approx(-result.settlement_amount, abs=TOL)
+    assert result.payable_paid and result.settled_in_horizon and result.credit_loss == 0.0
+    assert account(run.state, AccountType.CLOSE_OUT_PAYABLE, DEALER_A) == pytest.approx(
+        0.0, abs=TOL
+    )
+    assert _ia_moves(run.state, DEALER_A) == [(8, FREE)]
+    assert result.ia_outcome is IndependentAmountOutcome.RELEASED and result.ia_free_day == 9
+
+
+@pytest.mark.parametrize("tau", [5, 10, 25])
+def test_default_after_a_settled_nav_decline_close_out_has_no_effect(tau: int) -> None:
+    """The close-out settled on day 4 and the independent amount was released on day 5: a
+    default of A on a later day changes no entry, obligation, holding or NAV; its record
+    carries no amount."""
+    traces = []
+    for schedule in (DefaultSchedule.none(), DefaultSchedule.from_days({DEALER_A: tau})):
+        op = opened("plain", config_with(plain_config(), _NAV_DECLINE))
+        run = run_default(op, schedule, path=walk(op, [0.90]))
+        assert run.record.status is PathStatus.VALID, run.record.error
+        traces.append(
+            (
+                run.state.ledger.entries,
+                [(i.obligation, i.status) for i in run.record.obligations],
+                run.state.inventory.holdings(),
+                [d.nav for d in run.record.daily],
+            )
+        )
+    assert traces[0] == traces[1]
+    (result,) = run.component.close_out_records()
+    assert result.terminated_before_default and result.fixed
+    assert result.settlement_amount == 0.0 and result.credit_loss == 0.0
+    assert (result.fund_payable, result.recovery_claim) == (0.0, 0.0)
+    assert result.ia_outcome is IndependentAmountOutcome.NOT_HELD
+    assert (result.ia_free_day, result.ia_trapped_days) == (tau, 0)
+    assert run.component.defaults_determined() == (DEALER_A,)
+
+
+def test_restricted_margin_is_kept_by_set_off_when_the_dealer_defaults_after_termination() -> None:
+    """Received margin restricted. Index 0.97 at close 1: A pays R = 0.60 on day 2, held
+    restricted; index 0.90 at close 2 terminates at the open of day 3 with N_A = V_A(3) -
+    R = 1.40 fixed at the close of day 3, due from A on day 5. A defaults on day 4: the
+    claim is 1.40 and the 0.60 kept by set-off becomes free cash at that day's cash
+    deadline."""
+    updates = {**_NAV_DECLINE, "agreements.0.variation_margin.received_cash_use": "restricted"}
+    op = opened("plain", config_with(plain_config(), updates))
+    run = run_default(op, DefaultSchedule.from_days({DEALER_A: 4}), path=walk(op, [0.97, 0.90]))
+    assert run.record.status is PathStatus.VALID, run.record.error
+    received = delivered(value_a(0.97))
+    n = value_a(0.90) - received
+    assert account(run.state, AccountType.CLAIM_ON_ESTATE, DEALER_A) == pytest.approx(n, abs=TOL)
+    released = [
+        e
+        for e in run.state.ledger.entries
+        if e.category is EntryCategory.RESTRICTED_MARGIN_RELEASED and e.contract == DEALER_A
+    ]
+    assert [(e.day, e.position) for e in released] == [(4, EventPosition.CASH_DEADLINE)]
+    assert released[0].amount == pytest.approx(received, abs=TOL)
+    assert account(run.state, AccountType.RESTRICTED_CASH, DEALER_A) == pytest.approx(0.0, abs=TOL)
+    (result,) = run.component.close_out_records()
+    assert result.received == pytest.approx(received, abs=TOL)
+    assert result.settlement_amount == pytest.approx(n, abs=TOL)
 
 
 def test_a_defaulted_dealer_is_not_terminated_on_nav_decline() -> None:

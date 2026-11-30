@@ -14,9 +14,33 @@ within its pair, are reclassified into one signed account, the
 claim on the estate ``V_k(tau - 1) - R_k + Q_k + U_k``, with a loss allowance of
 ``(1 - rho_R) max(claim, 0)`` against credit loss. The dealer-default notice is given, so
 that from the decision of ``tau`` no margin, independent amount or collateral interest
-moves with the dealer and the policies stop projecting its payments. Unsettled calls are
-void: an obligation to the dealer still overdue within a grace period at ``tau`` cannot be
-voided by the obligation book and ends the path with a computational status.
+moves with the dealer and the policies stop projecting its payments. Calls not yet
+settled are void: every margin, independent-amount or collateral-interest obligation of the
+fund to the dealer still outstanding or overdue within a grace period at ``tau`` is marked
+void in the obligation book, nothing is paid on it, and the close-out rests on the last
+settled ``R_k`` and ``Q_k``; with it end the dealer's suspension of its own payments and
+the block on the standby facility that the overdue obligation caused. The voided
+obligations and their amount are part of the close-out record.
+
+Default after a NAV-decline termination of the same agreement, whose close-out amount
+``N_k`` was fixed before ``tau``:
+
+* settled before ``tau`` (both payments made, received margin held restricted released): the
+  default has no effect and only its record is kept, with every amount zero;
+* fixed and unsettled with ``N_k > 0``: the dealer will not pay, so the close-out
+  receivable becomes the claim on the estate ``N_k`` with allowance ``(1 - rho_R) N_k``;
+  received margin held restricted is kept by set-off and becomes free cash at the cash
+  deadline of ``tau``;
+* fixed and unsettled with ``N_k <= 0``: the fund still pays ``-N_k`` in full on the
+  termination's settlement day.
+
+In both unsettled cases the dealer-default notice carries the termination's valuation and
+settlement days, and segregated independent amount is released on
+``max(tau + 5, t_x + 1)`` with ``t_x`` the termination's valuation day, once nothing the
+fund owes is unpaid. A default between a termination and the valuation that fixes its
+amount, after a close-out amount owed to the dealer is left unpaid past its settlement day,
+or with independent amount still held by the dealer, is not modelled and ends the path with
+a computational status.
 
 Independent amount held by the dealer (sensitivity). At ``tau`` the securities at the
 dealer's custodian, its cash and the interest accrued on that cash are derecognised into
@@ -67,6 +91,7 @@ from marginbound.counterparty.types import (
     CloseOutTiming,
     DefaultComponentFactory,
     DefaultSchedule,
+    IndependentAmountOutcome,
     dealer_default_notice,
 )
 from marginbound.funding.actions import (
@@ -88,7 +113,7 @@ from marginbound.institution.state import (
     NettingSetTermination,
     TerminationBalance,
 )
-from marginbound.margin.termination import residue_entries, terminations
+from marginbound.margin.termination import TerminationSchedule, residue_entries, terminations
 from marginbound.market.state import MarketState
 from marginbound.simulation.components import Component, StepContext
 from marginbound.simulation.errors import ComputationalError, InvalidInputError
@@ -106,6 +131,15 @@ DEALER_DEFAULT: Final = "dealer_default"
 """Name of the dealer-default component and source of its notices and events."""
 _ZERO: Final = 1e-12
 """Balances at or below this are treated as zero, USD millions."""
+_VOIDABLE: Final = frozenset(
+    {
+        ObligationKind.VARIATION_MARGIN,
+        ObligationKind.INDEPENDENT_AMOUNT_DEFICIT_CASH,
+        ObligationKind.INDEPENDENT_AMOUNT_DELIVERY,
+        ObligationKind.COLLATERAL_INTEREST,
+    }
+)
+"""Obligations of the fund to a dealer that its default voids when not yet settled."""
 
 
 def _balance(context: StepContext, kind: AccountType, key: str) -> float:
@@ -142,6 +176,13 @@ class _CloseOut:
     payable: float = 0.0
     ia_released_day: int | None = None
     last_day: int = 0
+    voided: tuple[str, ...] = ()
+    """Obligations to the dealer made void at the default."""
+    voided_amount: float = 0.0
+    by_termination: bool = False
+    """The close-out amount was fixed by a NAV-decline termination before the default."""
+    no_effect: bool = False
+    """That termination had settled before the default: nothing remained with the dealer."""
 
     @property
     def fixed(self) -> bool:
@@ -181,6 +222,10 @@ class _CloseOut:
             "payable": self.payable,
             "ia_released_day": self.ia_released_day,
             "last_day": self.last_day,
+            "voided": list(self.voided),
+            "voided_amount": self.voided_amount,
+            "by_termination": self.by_termination,
+            "no_effect": self.no_effect,
         }
 
 
@@ -272,22 +317,18 @@ class DealerDefaultComponent(Component):
         config = state.configuration
         if dealer in self._close_outs:
             raise ComputationalError(f"{dealer} is already in default")
-        if dealer in state.terminated_netting_sets() or dealer not in state.netting_set_values():
-            raise ComputationalError(
-                f"{dealer} defaults after its netting set was terminated without default; "
-                "a default after a NAV-decline termination is not modelled"
-            )
+        unsettled = self._unsettled(context, dealer)
+        if dealer in state.terminated_netting_sets():
+            self._default_after_termination(context, dealer, unsettled)
+            return
+        if dealer not in state.netting_set_values():
+            raise ComputationalError(f"{dealer} defaults without a netting set")
         if any(schedule.dealer == dealer for schedule in terminations(context.journal.notices)):
             raise ComputationalError(
-                f"{dealer} defaults while its agreement is terminating on NAV decline; the "
-                "combination is not modelled"
+                f"{dealer} defaults after its agreement terminated on NAV decline and before "
+                "the close-out amount was fixed; the combination is not modelled"
             )
-        overdue = [o.identifier for o in context.book.overdue() if o.counterparty == dealer]
-        if overdue:
-            raise ComputationalError(
-                f"{dealer} defaults with obligations overdue to it within a grace period "
-                f"({', '.join(overdue)}); the obligation book cannot void them"
-            )
+        voided, voided_amount = self._void(context, unsettled)
         agreement = config.agreement(dealer)
         dates = self.timing(config, dealer).dates(context.day)
         rate = self.recovery_of(config, dealer)
@@ -317,6 +358,8 @@ class DealerDefaultComponent(Component):
             restricted=(agreement.variation_margin.received_cash_use is ReceivedCashUse.RESTRICTED),
             marked_value=termination.balances.value,
             last_day=context.day,
+            voided=voided,
+            voided_amount=voided_amount,
         )
         self._close_outs[dealer] = item
         if item.held_by_dealer:
@@ -335,17 +378,182 @@ class DealerDefaultComponent(Component):
                 "claim": _balance(context, AccountType.CLAIM_ON_ESTATE, dealer),
                 "allowance": _balance(context, AccountType.LOSS_ALLOWANCE, dealer),
                 "independent_amount": independent_amount,
+                "voided": list(voided),
             },
         )
         if dates.fixed_at_open:
             self._fix(context, item)
+
+    @staticmethod
+    def _unsettled(context: StepContext, dealer: str) -> tuple[Obligation, ...]:
+        """Obligations of the fund to the dealer that its default voids: margin,
+        independent-amount and collateral-interest obligations outstanding or overdue.
+
+        Raises:
+            ComputationalError: If another obligation to the dealer is overdue: a close-out
+                amount owed to a dealer in default is not modelled as void.
+        """
+        found: list[Obligation] = []
+        for obligation in context.book.known_outstanding():
+            if obligation.counterparty != dealer:
+                continue
+            if obligation.kind in _VOIDABLE:
+                found.append(obligation)
+            elif context.book.status(obligation.identifier) is ObligationStatus.OVERDUE:
+                raise ComputationalError(
+                    f"{dealer} defaults with {obligation.identifier} overdue to it; an unpaid "
+                    "close-out amount owed to a dealer in default is not modelled"
+                )
+        return tuple(found)
+
+    def _void(
+        self, context: StepContext, obligations: Sequence[Obligation]
+    ) -> tuple[tuple[str, ...], float]:
+        """Mark the obligations void; returns their identifiers and total amount."""
+        for obligation in obligations:
+            context.void_obligation(obligation.identifier)
+        if obligations:
+            context.record(
+                self.name,
+                "obligations_void",
+                {"obligations": [o.identifier for o in obligations]},
+            )
+        identifiers = tuple(o.identifier for o in obligations)
+        return identifiers, math.fsum(o.transferred for o in obligations)
+
+    def _default_after_termination(
+        self, context: StepContext, dealer: str, unsettled: Sequence[Obligation]
+    ) -> None:
+        """Default of a dealer whose agreement terminated on NAV decline and whose close-out
+        amount was fixed before the default."""
+        state = context.state
+        config = state.configuration
+        termination = state.terminated_netting_sets()[dealer]
+        schedules = [s for s in terminations(context.journal.notices) if s.dealer == dealer]
+        if termination.balance is not TerminationBalance.CLOSE_OUT or len(schedules) != 1:
+            raise ComputationalError(f"{dealer}: its netting set ended without a close-out")
+        schedule = schedules[0]
+        agreement = config.agreement(dealer)
+        held_by_dealer = agreement.independent_amount.custody is Custody.HELD_BY_DEALER
+        independent_amount = _independent_amount_value(context, dealer)
+        if held_by_dealer and independent_amount > _ZERO:
+            raise ComputationalError(
+                f"{dealer} defaults after a NAV-decline termination with independent amount "
+                "still held by it; the combination is not modelled"
+            )
+        receivable = _balance(context, AccountType.CLOSE_OUT_RECEIVABLE, dealer)
+        payable = _balance(context, AccountType.CLOSE_OUT_PAYABLE, dealer)
+        restricted = _balance(context, AccountType.RESTRICTED_CASH, dealer)
+        past_settlement = context.day > schedule.settlement_day
+        settled = past_settlement and max(receivable, payable, restricted) <= _ZERO
+        if past_settlement and not settled:
+            raise ComputationalError(
+                f"{dealer} defaults with its NAV-decline close-out unsettled after its "
+                "settlement day; the combination is not modelled"
+            )
+        voided, voided_amount = self._void(context, unsettled)
+        rate = self.recovery_of(config, dealer)
+        dates = _termination_dates(self.timing(config, dealer), schedule, context.day)
+        balances = termination.balances
+        if settled:
+            item = _CloseOut(
+                dealer=dealer,
+                dates=dates,
+                recovery_rate=rate,
+                termination=termination,
+                independent_amount=independent_amount,
+                held_by_dealer=held_by_dealer,
+                restricted=False,
+                marked_value=0.0,
+                settlement=CloseOutSettlement(0.0, 0.0, 0.0, 0.0, rate),
+                ia_released_day=context.day - 1,
+                last_day=context.day,
+                voided=voided,
+                voided_amount=voided_amount,
+                by_termination=True,
+                no_effect=True,
+            )
+            self._close_outs[dealer] = item
+            context.record(
+                self.name,
+                "dealer_default_after_settled_termination",
+                {"dealer": dealer, "default_day": context.day, "voided": list(voided)},
+            )
+            return
+        settlement = CloseOutSettlement(
+            value=balances.value,
+            unpaid=balances.unpaid,
+            received=balances.received,
+            posted=balances.posted,
+            recovery_rate=rate,
+        )
+        amount = receivable - payable
+        if abs(settlement.branch_amount - amount) > STATE_TOLERANCE:
+            raise ComputationalError(
+                f"{dealer}: the close-out balance {amount!r} differs from the termination's "
+                f"settlement amount {settlement.branch_amount!r}"
+            )
+        item = _CloseOut(
+            dealer=dealer,
+            dates=dates,
+            recovery_rate=rate,
+            termination=termination,
+            independent_amount=independent_amount,
+            held_by_dealer=held_by_dealer,
+            restricted=(agreement.variation_margin.received_cash_use is ReceivedCashUse.RESTRICTED),
+            marked_value=balances.value,
+            settlement=settlement,
+            last_day=context.day,
+            voided=voided,
+            voided_amount=voided_amount,
+            by_termination=True,
+        )
+        self._close_outs[dealer] = item
+        if receivable > _ZERO:
+            context.post(
+                (
+                    Entry(
+                        day=context.day,
+                        position=context.position,
+                        category=EntryCategory.RECLASSIFICATION,
+                        debit=Account(AccountType.CLAIM_ON_ESTATE, dealer),
+                        credit=Account(AccountType.CLOSE_OUT_RECEIVABLE, dealer),
+                        amount=receivable,
+                        contract=dealer,
+                        memo="close-out receivable of the dealer in default becomes a claim on "
+                        "its estate",
+                    ),
+                )
+            )
+            self._remeasure(context, item)
+            if restricted > _ZERO:
+                item.restricted_release = restricted
+                item.release_day = context.day
+        item.payable_due = _balance(context, AccountType.CLOSE_OUT_PAYABLE, dealer)
+        if independent_amount <= _ZERO:
+            item.ia_released_day = context.day - 1
+        context.give_notice(self.name, DEALER_DEFAULT_NOTICE, dealer_default_notice(dealer, dates))
+        context.record(
+            self.name,
+            "dealer_default_after_termination",
+            {
+                "dealer": dealer,
+                **dates.as_record(),
+                "recovery_rate": rate,
+                "settlement_amount": settlement.branch_amount,
+                "claim": _balance(context, AccountType.CLAIM_ON_ESTATE, dealer),
+                "allowance": _balance(context, AccountType.LOSS_ALLOWANCE, dealer),
+                "independent_amount": independent_amount,
+                "voided": list(voided),
+            },
+        )
 
     def notifications(self, context: StepContext) -> None:
         """Notify the close-out payable due at today's cash deadline."""
         for item in self._close_outs.values():
             if item.dates.payment_day != context.day or item.payable_due <= _ZERO:
                 continue
-            if item.obligation is not None:
+            if item.obligation is not None or item.by_termination:
                 continue
             identifier = obligation_identifier(
                 self.name, ObligationKind.CLOSE_OUT, context.day, item.dealer
@@ -532,6 +740,9 @@ class DealerDefaultComponent(Component):
         item.last_day = context.day
         if item.obligation is not None:
             item.payable_paid = context.book.status(item.obligation) is ObligationStatus.PAID
+        elif item.by_termination and item.payable_due > _ZERO:
+            # Paid by the termination's settlement: free cash and restricted margin applied.
+            item.payable_paid = context.day >= item.dates.payment_day and item.payable <= _ZERO
         if (
             item.ia_released_day is None
             and not item.held_by_dealer
@@ -556,12 +767,21 @@ class DealerDefaultComponent(Component):
         balances = item.termination.balances
         settlement = item.settlement
         tau = item.dates.default_day
-        if item.ia_released_day is not None:
+        outcome: IndependentAmountOutcome
+        free_day: int | None
+        if item.no_effect or item.independent_amount <= _ZERO:
+            outcome, free_day, trapped = IndependentAmountOutcome.NOT_HELD, tau, 0
+        elif item.held_by_dealer:
+            outcome, free_day, trapped = IndependentAmountOutcome.APPLIED_TO_CLAIM, None, 0
+        elif item.ia_released_day is not None:
             released = item.ia_released_day + 1
-            free_day: int | None = released
-            trapped = max(released - tau, 0)
+            outcome, free_day, trapped = (
+                IndependentAmountOutcome.RELEASED,
+                released,
+                max(released - tau, 0),
+            )
         else:
-            free_day = None
+            outcome, free_day = IndependentAmountOutcome.TRAPPED, None
             trapped = item.last_day + 1 - tau
         horizon = self._horizon if self._horizon else item.last_day
         failure = self._failure_day
@@ -571,13 +791,14 @@ class DealerDefaultComponent(Component):
             and (settlement.fund_payment <= _ZERO or item.payable_paid)
             and (failure is None or failure >= item.dates.payment_day)
         )
+        kept = not item.no_effect
         return CloseOutRecord(
             dealer=item.dealer,
             dates=item.dates,
-            value_at_default=balances.value,
-            received=balances.received,
-            posted=balances.posted,
-            unpaid=balances.unpaid,
+            value_at_default=balances.value if kept else 0.0,
+            received=balances.received if kept else 0.0,
+            posted=balances.posted if kept else 0.0,
+            unpaid=balances.unpaid if kept else 0.0,
             independent_amount=item.independent_amount,
             fixed=settlement is not None,
             replacement_cost=None if settlement is None else settlement.replacement_cost,
@@ -600,6 +821,10 @@ class DealerDefaultComponent(Component):
             recovery_independent_amount=(
                 0.0 if settlement is None else settlement.recovery_independent_amount
             ),
+            ia_outcome=outcome,
+            voided_obligations=item.voided,
+            voided_amount=item.voided_amount,
+            terminated_before_default=item.by_termination,
         )
 
     def settlements(self) -> Mapping[str, CloseOutSettlement]:
@@ -677,6 +902,30 @@ def default_component_factory(
 
 
 # Helpers ----------------------------------------------------------------------------------
+
+
+def _termination_dates(
+    timing: CloseOutTiming, schedule: TerminationSchedule, default_day: int
+) -> CloseOutDates:
+    """Close-out dates of a default after a NAV-decline termination whose amount was fixed
+    before it: the termination's valuation and settlement days, collateral last settled
+    before the termination, and segregated independent amount released on
+    ``max(tau + 5, t_x + 1)``."""
+    valuation = schedule.valuation_day
+    release = max(
+        default_day + timing.ia_return_lag, valuation + timing.ia_return_after_valuation_lag
+    )
+    return CloseOutDates(
+        default_day=default_day,
+        collateral_day=max(
+            schedule.termination_day - timing.collateral_lag, timing.collateral_floor_day
+        ),
+        valuation_day=valuation,
+        payment_day=schedule.settlement_day,
+        ia_release_day=release,
+        ia_free_day=release + timing.ia_free_lag,
+        margin_period=timing.margin_period,
+    )
 
 
 def _independent_amount_value(context: StepContext, dealer: str) -> float:

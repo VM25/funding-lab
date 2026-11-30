@@ -28,8 +28,12 @@ independent amount is neither tested nor released on request; the close-out amou
 fixed at the cash deadline of the valuation day, after every payment of that deadline, on
 the value of the valuation close; the payment of the settlement day is an obligation of the
 fund or a receipt; the independent amount and its interest are returned after the payment,
-free from the release day. Received margin held restricted is applied to an amount the fund
-pays, and the rest becomes free cash, at the settlement.
+free from the release day. If the dealer defaults after the amount is fixed and before the
+settlement, a dealer in default pays nothing (its amount becomes a claim on its estate,
+posted by the dealer-default component), the fund still pays an amount it owes, and the
+independent amount is released under the dealer-default rule below. Received margin held
+restricted is applied to an amount the fund pays, and the rest becomes free cash, at the
+settlement.
 
 Dealer default. From the open of the default day ``tau`` (the dealer-default notice) the
 dealer's independent amount is neither tested nor pledged nor released on request, its cash
@@ -386,12 +390,13 @@ class IndependentAmountComponent(Component):
     def scheduled_flows(self, context: StepContext) -> None:
         """Release the independent amount of a settled close-out, free from its release day
         or the day after the settlement, whichever is later; its cash and interest are paid
-        at the securities window of that day."""
+        at the securities window of that day. Once the dealer is in default the release
+        follows the dealer-default rule instead."""
         self._sync(context)
         for dealer, close_out in self._close_outs.items():
             if close_out.released_day is not None or not close_out.settled:
                 continue
-            if context.day < close_out.schedule.release_day:
+            if context.day < close_out.schedule.release_day or dealer in self._defaults:
                 continue
             location = custodian(dealer)
             held = tuple(context.state.inventory.holdings().items())
@@ -671,6 +676,8 @@ class IndependentAmountComponent(Component):
         for dealer, close_out in self._close_outs.items():
             amount = close_out.amount
             if amount is None or amount <= 0.0 or close_out.received or close_out.settled:
+                continue
+            if dealer in self._defaults:
                 continue
             if context.day < close_out.schedule.settlement_day:
                 continue

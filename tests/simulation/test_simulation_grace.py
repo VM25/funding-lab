@@ -366,3 +366,40 @@ def test_book_rules_for_overdue_obligations() -> None:
     assert book.overdue() == ()
     with pytest.raises(ObligationError):
         obligation.entries(1)
+
+
+def test_book_rules_for_void_obligations() -> None:
+    """An overdue call is void after it became overdue; an outstanding one only strictly
+    before its position; a void obligation is neither due, overdue nor outstanding."""
+    book = ObligationBook()
+    overdue = variation_margin("vm_b", 2, DEALER_B, 1.00)
+    later = variation_margin("vm_a", 3, DEALER_A, 0.50)
+    book.add(overdue, Moment(2, EventPosition.NOTIFICATIONS))
+    book.mark_overdue("vm_b", Moment(2, CASH_DEADLINE))
+    with pytest.raises(ObligationError):
+        book.void("vm_b", Moment(2, CASH_DEADLINE))
+    book.void("vm_b", Moment(3, EventPosition.DEFAULT_AND_TERMINATION))
+    book.add(later, Moment(3, EventPosition.NOTIFICATIONS))
+    with pytest.raises(ObligationError):
+        book.void("vm_a", Moment(3, CASH_DEADLINE))
+    book.void("vm_a", Moment(3, EventPosition.CLOSE))
+    for identifier in ("vm_b", "vm_a"):
+        assert book.status(identifier) is ObligationStatus.VOID
+        with pytest.raises(ObligationError):
+            book.void(identifier, Moment(4, EventPosition.OPEN))
+        with pytest.raises(ObligationError):
+            book.mark_paid(identifier, Moment(3, CASH_DEADLINE))
+    assert book.overdue() == () and book.known_outstanding() == ()
+    assert book.judged_at(3, CASH_DEADLINE) == ()
+    record = book.record("vm_b")
+    assert (record.status, record.overdue, record.resolved) == (
+        ObligationStatus.VOID,
+        Moment(2, CASH_DEADLINE),
+        Moment(3, EventPosition.DEFAULT_AND_TERMINATION),
+    )
+    assert record.as_record()["status"] == "void"
+    paid = variation_margin("vm_paid", 4, DEALER_B, 1.00)
+    book.add(paid, Moment(4, EventPosition.NOTIFICATIONS))
+    book.mark_paid("vm_paid", Moment(4, CASH_DEADLINE))
+    with pytest.raises(ObligationError):
+        book.void("vm_paid", Moment(5, EventPosition.OPEN))

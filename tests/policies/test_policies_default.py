@@ -17,7 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "margin"))
 
 import pytest
 from margin_default_testing import Drain, account, delivered, run_default, value_a
-from margin_testing import DEALER_A, DEALER_B, TOLERANCE, RecordingPolicy, open_plain_funding, walk
+from margin_testing import (
+    DEALER_A,
+    DEALER_B,
+    TOLERANCE,
+    RecordingPolicy,
+    config_with,
+    open_plain_funding,
+    plain_config,
+    walk,
+)
 
 from marginbound.counterparty.types import (
     DEALER_DEFAULT_NOTICE,
@@ -28,6 +37,7 @@ from marginbound.counterparty.types import (
 from marginbound.funding.actions import pledge, release
 from marginbound.institution.accounts import AccountType
 from marginbound.institution.inventory import custodian
+from marginbound.institution.ledger import EntryCategory
 from marginbound.institution.positions import EventPosition
 from marginbound.policies.rules import DecisionDraft, WaterfallPolicy, margin_receipts
 from marginbound.policies.validator import ActionValidator
@@ -163,3 +173,45 @@ def test_no_release_is_requested_from_the_custodian_of_a_dealer_in_default() -> 
     later = [a for a in run.record.actions if a.day >= TAU]
     assert not [a for a in later if not a.accepted]
     assert not [a for a in later if a.action.get("location") == custodian(DEALER_A).label()]
+
+
+def test_no_variation_margin_is_projected_from_an_agreement_terminated_on_nav_decline() -> None:
+    """NAV decline enabled at 99.5% for both dealers. Index 0.95 at close 1: NAV 99.50
+    terminates both agreements at the open of day 2, so the 1.00 and 0.50 the dealers would
+    owe on day 2 never move. The day-2 projection counts no receipt from them; the
+    termination's own entries reclassify nothing at the open (the amount is fixed at the
+    close of day 2: N_A = 1.00, N_B = 0.50, received on day 4)."""
+    updates: dict[str, object] = {}
+    for index in (0, 1):
+        updates[f"agreements.{index}.termination.nav_decline_enabled"] = True
+        updates[f"agreements.{index}.termination.nav_decline_fraction"] = 0.995
+    opened = open_plain_funding(config_with(plain_config(), updates))
+    policy = RecordingPolicy()
+    run = run_default(opened, DefaultSchedule.none(), path=walk(opened, [0.95]), policy=policy)
+    assert run.record.status is PathStatus.VALID
+    observation = policy.observations[1]
+    assert observation.day == 2
+    view = ActionValidator(opened.state.configuration).view(observation)
+    assert view.closed_dealers == {DEALER_A, DEALER_B}
+    assert margin_receipts(view) == 0.0
+    entries = opened.state.ledger.entries
+    assert not [e for e in entries if e.category is EntryCategory.VARIATION_MARGIN_RECEIVED]
+    reclassified = [
+        (e.day, e.position, e.debit.kind, e.credit.kind, round(e.amount, 12))
+        for e in entries
+        if e.category is EntryCategory.RECLASSIFICATION and e.contract == DEALER_A
+    ]
+    assert reclassified == [
+        (
+            2,
+            EventPosition.CASH_DEADLINE,
+            AccountType.CLOSE_OUT_RECEIVABLE,
+            AccountType.DERIVATIVE_RECEIVABLE,
+            round(value_a(0.95), 12),
+        )
+    ]
+    receipts = [e for e in entries if e.category is EntryCategory.CLOSE_OUT_RECEIVED]
+    assert [(e.day, e.contract) for e in receipts] == [(4, DEALER_A), (4, DEALER_B)]
+    assert [e.amount for e in receipts] == pytest.approx(
+        [value_a(0.95), value_a(0.95) / 2], abs=TOLERANCE
+    )

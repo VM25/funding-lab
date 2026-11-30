@@ -219,7 +219,8 @@ def close_out_payments_next(view: DecisionView) -> float:
     * Dealer default valued at today's close (payment on ``t_x + 1`` = tomorrow): the
       negative part of the estate claim, re-marked at the previous close.
     * NAV-decline termination settling tomorrow: the negative part of the amount fixed, or
-      of ``V_k + U_k - R_k + Q_k`` at the previous close before the valuation.
+      of ``V_k + U_k - R_k + Q_k`` at the previous close before the valuation; for a dealer
+      that has since defaulted the amount is counted once, as a dealer default.
     """
     tomorrow = view.day + 1
     known = {o.counterparty for o in view.obligations_next if o.kind is ObligationKind.CLOSE_OUT}
@@ -233,7 +234,9 @@ def close_out_payments_next(view: DecisionView) -> float:
     fixed = fixed_close_outs(view.observation.notices)
     for schedule in terminations(view.observation.notices):
         dealer = schedule.dealer
-        if dealer in known or schedule.settlement_day != tomorrow:
+        if dealer in known or dealer in view.dealer_defaults:
+            continue
+        if schedule.settlement_day != tomorrow:
             continue
         if dealer in fixed:
             amount = fixed[dealer]

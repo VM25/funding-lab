@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import itertools
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 
 import numpy as np
 import pytest
-from scipy import stats
+from scipy import special, stats
 
 from marginbound.market.streams import (
     CALIBRATION_SET_COUNT,
@@ -113,9 +114,18 @@ def test_purposes_and_seeds_give_different_numbers() -> None:
 
 
 def test_uniforms_lie_strictly_inside_the_unit_interval() -> None:
-    extremes = to_uniform(np.array([0, np.iinfo(np.uint64).max], dtype=np.uint64))
-    assert extremes[0] == 2.0**-54
-    assert extremes[1] == 1.0 - 2.0**-54
+    top = np.iinfo(np.uint64).max
+    words = np.array([0, top, top >> 1, (top >> 1) + 1, (2**53 - 1) << 11], dtype=np.uint64)
+    extremes = to_uniform(words)
+    assert extremes[0] == 2.0**-53
+    assert extremes[1] == 1.0 - 2.0**-53
+    assert extremes[1] < 1.0 and extremes[4] < 1.0
+    # Each value is the exact centre of its 52-bit cell, and the grid is symmetric.
+    for word, value in zip(words.tolist(), extremes.tolist(), strict=True):
+        assert Fraction(value) == (Fraction(word >> 12) + Fraction(1, 2)) / 2**52
+    assert extremes[2] + extremes[3] == 1.0 and extremes[0] + extremes[1] == 1.0
+    assert np.all(np.isfinite(special.ndtri(extremes)))
+    assert np.all(-np.log(extremes) > 0.0)
     values = market_uniforms(ROOT_SEED, Source.MARKET_RATES, PathBlock(PRODUCTION, 0, 500), 40)
     assert values.min() > 0.0 and values.max() < 1.0
 

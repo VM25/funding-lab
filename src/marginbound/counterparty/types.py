@@ -882,6 +882,24 @@ def close_out_exposure(
     )
 
 
+class IndependentAmountOutcome(StrEnum):
+    """What a dealer default does to the independent amount the fund posted to the
+    dealer."""
+
+    TRAPPED = "trapped"
+    """Segregated at the custodian and still held there at the last day of the path."""
+    RELEASED = "released"
+    """Segregated, held at the custodian from the default and released; free from the
+    record's ``ia_free_day``."""
+    APPLIED_TO_CLAIM = "applied_to_claim"
+    """Held by the dealer: derecognised at the default and applied in the close-out, as
+    the first part of the estate claim or against the amount the fund pays; never trapped
+    and never free."""
+    NOT_HELD = "not_held"
+    """The default holds none of it: nothing was at the dealer's custodian, or the
+    agreement had terminated and settled before the default."""
+
+
 @dataclass(frozen=True, slots=True)
 class CloseOutRecord:
     """Liquidity and credit consequences of one dealer default on one path, as recorded
@@ -909,15 +927,25 @@ class CloseOutRecord:
             allowance.
         claim_outstanding: Claim net of allowance carried at the last day when not fixed;
             None when fixed.
-        ia_free_day: First day the independent amount is free; None when it is still
-            trapped at the last day.
+        ia_free_day: First day the independent amount is free; ``tau`` when the default
+            holds none of it; None when it is still trapped at the last day or was applied
+            to the claim.
         ia_trapped_days: Business days from ``tau`` to the day it is free, or to the day
-            after the last day when still trapped.
+            after the last day when still trapped; 0 when the default holds none of it or
+            it was applied to the claim.
         settled_in_horizon: True when the close-out settled inside the horizon.
         loss_independent_amount: Credit loss on the independent-amount part when the
             dealer holds the independent amount and the close-out is fixed with
             ``N'_k > 0``; 0 otherwise.
         recovery_independent_amount: Recovery claim on that part, likewise.
+        ia_outcome: What the default did to the independent amount.
+        voided_obligations: Obligations of the fund to the dealer not settled at the open
+            of ``tau`` (calls overdue within a grace period) and void from then.
+        voided_amount: Amount of those obligations, cash and securities value, USD
+            millions.
+        terminated_before_default: True when the agreement had terminated on NAV decline
+            and its close-out amount was fixed before the default; the settlement amount is
+            then that close-out amount.
     """
 
     dealer: str
@@ -942,10 +970,30 @@ class CloseOutRecord:
     settled_in_horizon: bool
     loss_independent_amount: float = 0.0
     recovery_independent_amount: float = 0.0
+    ia_outcome: IndependentAmountOutcome = IndependentAmountOutcome.TRAPPED
+    voided_obligations: tuple[str, ...] = ()
+    voided_amount: float = 0.0
+    terminated_before_default: bool = False
 
     def __post_init__(self) -> None:
         if self.fixed != (self.settlement_amount is not None):
             raise CounterpartyError("a fixed close-out carries its settlement amount")
+        if not isinstance(self.ia_outcome, IndependentAmountOutcome):
+            raise CounterpartyError(f"unknown independent-amount outcome {self.ia_outcome!r}")
+        free, days = self.ia_free_day, self.ia_trapped_days
+        consistent = {
+            IndependentAmountOutcome.TRAPPED: free is None and days > 0,
+            IndependentAmountOutcome.RELEASED: free is not None,
+            IndependentAmountOutcome.APPLIED_TO_CLAIM: free is None and days == 0,
+            IndependentAmountOutcome.NOT_HELD: free is not None and days == 0,
+        }[self.ia_outcome]
+        if not consistent:
+            raise CounterpartyError(
+                f"independent amount {self.ia_outcome}: free day {free!r} and {days} days "
+                "trapped disagree"
+            )
+        if (self.voided_amount > 0.0) != bool(self.voided_obligations):
+            raise CounterpartyError("a voided amount belongs to voided obligations")
 
 
 @runtime_checkable

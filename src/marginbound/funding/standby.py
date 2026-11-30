@@ -263,15 +263,18 @@ def _grace_counts(config: FundConfig, counterparty: str) -> bool:
 def _past_deadline(
     book: ObligationBook, moment: Moment, counterparty: str | None, config: FundConfig
 ) -> tuple[str, ...]:
-    """Obligations whose settlement moment precedes ``moment`` and that were not paid:
-    failed, recorded unpaid, or overdue within a grace period of an agreement whose grace
-    blocks the facility."""
+    """Obligations whose settlement moment precedes ``moment`` and that were neither paid
+    nor made void: failed, recorded unpaid, or overdue within a grace period of an agreement
+    whose grace blocks the facility."""
     found: list[str] = []
     for record in book.records():
         obligation = record.obligation
         if counterparty is not None and obligation.counterparty != counterparty:
             continue
-        if not obligation.moment < moment or record.status is ObligationStatus.PAID:
+        if not obligation.moment < moment or record.status in (
+            ObligationStatus.PAID,
+            ObligationStatus.VOID,
+        ):
             continue
         if record.status is ObligationStatus.OVERDUE and not _grace_counts(
             config, obligation.counterparty

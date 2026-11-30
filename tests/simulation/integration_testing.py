@@ -4,6 +4,8 @@
 (funding conditions, variation margin, independent amount, standby facility, repo, sales)
 and a policy: a standard policy by name, any policy, or a rule from observations to
 actions. The policy is wrapped so that every observation and decision is kept.
+``scaled_config`` multiplies every contractual amount and threshold of a configuration by
+one factor, for the scaling property.
 
 Settings are those of ``funding_testing``: the plain setting (zero rates, spreads, coupons,
 carry, commitment fee and liquidation costs; independent-amount requirements 3.60 and 2.10)
@@ -80,6 +82,7 @@ __all__ = [
     "plain_parameters",
     "reference_config",
     "reference_parameters",
+    "scaled_config",
     "scripted",
     "shifted",
 ]
@@ -228,3 +231,39 @@ def integrated(
         RunOptions(event_log=event_log),
     )
     return Integrated(record, opened, recorder)
+
+
+def scaled_config(base: FundConfig, factor: float) -> FundConfig:
+    """Every contractual amount and threshold of a configuration times ``factor``."""
+    data: dict[str, object] = {"opening_cash": base.opening_cash * factor}
+    for i, line in enumerate(base.treasuries):
+        data[f"treasuries.{i}.opening_market_value"] = line.opening_market_value * factor
+    data["equity.opening_market_value"] = base.equity.opening_market_value * factor
+    for i, trade in enumerate(base.trades):
+        data[f"trades.{i}.notional"] = trade.notional * factor
+    for i, agreement in enumerate(base.agreements):
+        vm = agreement.variation_margin
+        data[f"agreements.{i}.variation_margin.threshold"] = vm.threshold * factor
+        data[f"agreements.{i}.variation_margin.minimum_transfer_amount"] = (
+            vm.minimum_transfer_amount * factor
+        )
+        data[f"agreements.{i}.variation_margin.rounding"] = vm.rounding * factor
+        data[f"agreements.{i}.independent_amount.call_threshold"] = (
+            agreement.independent_amount.call_threshold * factor
+        )
+    for i, tranche in enumerate(base.repo.tranches):
+        data[f"repo.tranches.{i}.principal"] = tranche.principal * factor
+        data[f"repo.tranches.{i}.opening_accrued_interest"] = (
+            tranche.opening_accrued_interest * factor
+        )
+    data["repo.call_threshold"] = base.repo.call_threshold * factor
+    data["uncommitted.cap_headroom"] = base.uncommitted.cap_headroom * factor
+    data["uncommitted.opening_drawn"] = base.uncommitted.opening_drawn * factor
+    data["standby.limit"] = base.standby.limit * factor
+    data["standby.limit_sensitivities"] = [x * factor for x in base.standby.limit_sensitivities]
+    data["standby.opening_drawn"] = base.standby.opening_drawn * factor
+    data["standby.call_threshold"] = base.standby.call_threshold * factor
+    data["failure.insolvency_nav_threshold"] = base.failure.insolvency_nav_threshold * factor
+    for i, holding in enumerate(base.inventory):
+        data[f"inventory.{i}.market_value"] = holding.market_value * factor
+    return config_with(base, data)

@@ -52,6 +52,11 @@ Grace. An obligation not met at its position may be marked overdue instead of fa
 a grace period covers it; it is then judged again at the same position on a later business
 day, before the obligations of its class due that day, and is either paid in full (cured)
 or failed there. Overdue obligations never arise unless a grace period is configured.
+
+Void. A margin call or other amount owed to a dealer that defaults before it is settled is
+void at the open of the default day: an outstanding obligation strictly before its
+position, or an overdue one, is marked void and nothing is paid on it. A void obligation is
+neither due, overdue nor unpaid past its deadline.
 """
 
 from __future__ import annotations
@@ -444,6 +449,8 @@ class ObligationStatus(StrEnum):
     OVERDUE = "overdue"
     """Not met at its position and within a grace period: unpaid past its deadline, to be
     cured or failed at the same position on a later business day."""
+    VOID = "void"
+    """Owed to a dealer that defaulted before it was settled: void, nothing is paid."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,7 +462,8 @@ class ObligationRecord:
         sequence: Order of notification on the path, from 0.
         notified: Moment at which it was notified.
         status: Status in the book.
-        resolved: Moment at which it was paid, discharged, failed or recorded unpaid.
+        resolved: Moment at which it was paid, discharged, failed, recorded unpaid or
+            made void.
         original_amount: Amount at notification, USD millions.
         reductions: Number of reductions before settlement.
         discharged: True when it was settled without cash before its position.
@@ -642,6 +650,25 @@ class ObligationBook:
         slot.status = ObligationStatus.PAID
         slot.resolved = at
         slot.discharged = True
+
+    def void(self, identifier: str, at: Moment) -> None:
+        """Mark void an obligation not yet settled: outstanding and strictly before its
+        settlement position, or overdue within a grace period.
+
+        Raises:
+            ObligationError: If the obligation is unknown, neither outstanding nor overdue,
+                outstanding at or after its position, or overdue at or before the moment it
+                became overdue.
+        """
+        slot = self._slot(identifier)
+        at = _moment(at)
+        if slot.status is ObligationStatus.OVERDUE:
+            if slot.overdue is None or not at > slot.overdue:
+                raise ObligationError(f"{identifier} is overdue; it is void only after that")
+        else:
+            slot = self._outstanding_before(identifier, at)
+        slot.status = ObligationStatus.VOID
+        slot.resolved = at
 
     def _judge(self, identifier: str, at: Moment, status: ObligationStatus) -> None:
         slot = self._slot(identifier)

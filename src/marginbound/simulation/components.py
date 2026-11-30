@@ -359,6 +359,19 @@ class StepContext:
             self.day, self.position, "engine", "obligation_discharged", {"obligation": identifier}
         )
 
+    def void_obligation(self, identifier: str) -> None:
+        """Mark void an obligation owed to a dealer in default and not yet settled.
+
+        Raises:
+            ContextError: After a liquidity failure.
+            ObligationError: If the book refuses it.
+        """
+        self._settling("no obligation is made void")
+        self.book.void(identifier, self.moment)
+        self.sink.emit(
+            self.day, self.position, "engine", "obligation_void", {"obligation": identifier}
+        )
+
     def give_notice(self, source: str, subject: str, value: TermValue) -> Notice:
         """Give a notice at the context's moment; it is observed from the next decision.
 

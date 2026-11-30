@@ -15,9 +15,12 @@ root seed, a source and a purpose, read at the block of counters reserved for on
   never by the number of paths or days requested, so a path's numbers are the same for
   any path count, starting path, chunking, worker count or order of evaluation.
 
-Uniforms are the top 53 bits of each 64-bit word, centred in their cell:
-``(k + 0.5) / 2**53``, strictly inside (0, 1). A unit-exponential threshold is
-``-ln U`` of the first word of the path's threshold block.
+Uniforms are the top 52 bits ``k`` of each 64-bit word, centred in their cell:
+``(k + 0.5) / 2**52``. Every value is exact in double precision and lies in
+``[2**-53, 1 - 2**-53]``, strictly inside (0, 1), and the grid is symmetric under
+``u -> 1 - u``. With 53 bits the centre of a cell in [0.5, 1) is not representable and the
+top cell rounds to 1.0. A unit-exponential threshold is ``-ln U`` of the first word of the
+path's threshold block.
 """
 
 from __future__ import annotations
@@ -51,7 +54,10 @@ RATE_WORDS_PER_DAY: Final = 8
 """Rate source: one normal per zero-rate node."""
 THRESHOLD_WORDS: Final = WORDS_PER_COUNTER
 """Threshold source: one counter per path; its first word is used."""
-_UNIFORM_SCALE: Final = 2.0**-53
+UNIFORM_BITS: Final = 52
+"""Bits of each word used for a uniform; the cell centres are exact in double precision."""
+_UNIFORM_SHIFT: Final = np.uint64(64 - UNIFORM_BITS)
+_UNIFORM_SCALE: Final = 2.0**-UNIFORM_BITS
 _KEY_PREFIX: Final = "marginbound"
 
 
@@ -301,8 +307,9 @@ def raw_words(
 
 
 def to_uniform(words: WordArray) -> FloatArray:
-    """Uniforms strictly inside (0, 1) from the top 53 bits of each word."""
-    top = (words >> np.uint64(11)).astype(np.float64)
+    """Uniforms in ``[2**-53, 1 - 2**-53]`` from the top 52 bits of each word, each the
+    exact centre of its cell."""
+    top = (words >> _UNIFORM_SHIFT).astype(np.float64)
     uniform: FloatArray = (top + 0.5) * _UNIFORM_SCALE
     return uniform
 

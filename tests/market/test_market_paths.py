@@ -228,7 +228,7 @@ def test_tail_attribution_flags_use_the_regime_window() -> None:
     assert paths.beyond_range.any()
 
 
-@pytest.mark.parametrize("regime", ("full", "equity_stressed", "rate_stressed"))
+@pytest.mark.parametrize("regime", ("full", "equity_stressed", "rate_stressed", "calm"))
 def test_gaussian_innovations_have_the_regime_covariance(regime: str) -> None:
     model = reference_model(regime, "gaussian")
     checks = innovation_checks(model, innovation_draws(model, PathBlock(PRODUCTION, 0, 2500)))
@@ -238,7 +238,7 @@ def test_gaussian_innovations_have_the_regime_covariance(regime: str) -> None:
     assert checks.passed
 
 
-@pytest.mark.parametrize("regime", ("full", "rate_stressed"))
+@pytest.mark.parametrize("regime", ("full", "equity_stressed", "rate_stressed", "calm"))
 def test_student_t_normals_and_mixing_variable_follow_their_laws(regime: str) -> None:
     model = reference_model(regime, "student_t")
     checks = innovation_checks(model, innovation_draws(model, PathBlock(PRODUCTION, 0, 2500)))
