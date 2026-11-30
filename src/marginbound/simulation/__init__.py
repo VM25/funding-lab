@@ -3,9 +3,11 @@ records.
 
 ``run_path`` takes an opened institution, a market path, a policy and contract components
 through the business days of the horizon in the timed event order. ``standard_components``
-builds the contract components of the fund for one funding scenario, ``standard_policy``
-the standard decision policies by name, and ``run_standard`` runs a path with them. Amounts
-are USD millions.
+builds the contract components of the fund for one funding scenario, with the
+dealer-default component when a default schedule is given, ``standard_policy`` the standard
+decision policies by name, and ``run_standard`` runs a path with them. ``run_with_defaults``
+runs a path with a default schedule and ``run_with_thresholds`` with the dealers' default
+thresholds and cumulative intensities. Amounts are USD millions.
 
 The standard assembly is imported on first use: the contract packages it assembles are
 built on this package.
@@ -82,9 +84,14 @@ from marginbound.simulation.records import (
 
 if TYPE_CHECKING:
     from marginbound.simulation.standard import (
+        DEFAULT_COMPONENT_INDEX,
         STANDARD_POLICIES,
+        DefaultPathRun,
         check_handlers,
+        default_schedule,
         run_standard,
+        run_with_defaults,
+        run_with_thresholds,
         scenario_conditions,
         standard_components,
         standard_policy,
@@ -92,9 +99,14 @@ if TYPE_CHECKING:
 
 _STANDARD = frozenset(
     {
+        "DEFAULT_COMPONENT_INDEX",
         "STANDARD_POLICIES",
+        "DefaultPathRun",
         "check_handlers",
+        "default_schedule",
         "run_standard",
+        "run_with_defaults",
+        "run_with_thresholds",
         "scenario_conditions",
         "standard_components",
         "standard_policy",
@@ -112,6 +124,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "DEFAULT_COMPONENT_INDEX",
     "ENGINE",
     "GRACE_CLASSES",
     "NETTED_CLASSES",
@@ -127,6 +140,7 @@ __all__ = [
     "CutoffReceipts",
     "DailyRecord",
     "DecisionRequirement",
+    "DefaultPathRun",
     "ErrorRecord",
     "EventRecord",
     "FailureRecord",
@@ -165,9 +179,12 @@ __all__ = [
     "build_observation",
     "check_handlers",
     "check_term_value",
+    "default_schedule",
     "grace_periods",
     "run_path",
     "run_standard",
+    "run_with_defaults",
+    "run_with_thresholds",
     "scenario_conditions",
     "settlement_key",
     "standard_components",
