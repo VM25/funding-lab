@@ -5,9 +5,11 @@ records.
 through the business days of the horizon in the timed event order. ``standard_components``
 builds the contract components of the fund for one funding scenario, with the
 dealer-default component when a default schedule is given, ``standard_policy`` the standard
-decision policies by name, and ``run_standard`` runs a path with them. ``run_with_defaults``
-runs a path with a default schedule and ``run_with_thresholds`` with the dealers' default
-thresholds and cumulative intensities. Amounts are USD millions.
+decision policies by name (the rule policies and the rolling-horizon program), and
+``run_standard`` runs a path with them. ``run_with_defaults`` runs a path with a default
+schedule and ``run_with_thresholds`` with the dealers' default thresholds and cumulative
+intensities. ``compare_policies`` runs several standard policies side by side on the same
+market path, funding scenario and default schedule. Amounts are USD millions.
 
 The standard assembly is imported on first use: the contract packages it assembles are
 built on this package.
@@ -85,9 +87,13 @@ from marginbound.simulation.records import (
 if TYPE_CHECKING:
     from marginbound.simulation.standard import (
         DEFAULT_COMPONENT_INDEX,
+        POLICY_NAMES,
         STANDARD_POLICIES,
         DefaultPathRun,
+        PolicyComparison,
+        PolicyRun,
         check_handlers,
+        compare_policies,
         default_schedule,
         run_standard,
         run_with_defaults,
@@ -100,9 +106,13 @@ if TYPE_CHECKING:
 _STANDARD = frozenset(
     {
         "DEFAULT_COMPONENT_INDEX",
+        "POLICY_NAMES",
         "STANDARD_POLICIES",
         "DefaultPathRun",
+        "PolicyComparison",
+        "PolicyRun",
         "check_handlers",
+        "compare_policies",
         "default_schedule",
         "run_standard",
         "run_with_defaults",
@@ -128,6 +138,7 @@ __all__ = [
     "ENGINE",
     "GRACE_CLASSES",
     "NETTED_CLASSES",
+    "POLICY_NAMES",
     "SECURITIES_WINDOW_POSITIONS",
     "STANDARD_POLICIES",
     "Action",
@@ -164,6 +175,8 @@ __all__ = [
     "PendingMark",
     "PlainValue",
     "Policy",
+    "PolicyComparison",
+    "PolicyRun",
     "PositionCheckError",
     "RecordSink",
     "ResourceClaim",
@@ -179,6 +192,7 @@ __all__ = [
     "build_observation",
     "check_handlers",
     "check_term_value",
+    "compare_policies",
     "default_schedule",
     "grace_periods",
     "run_path",

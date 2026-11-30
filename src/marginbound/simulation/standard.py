@@ -19,8 +19,15 @@ the event engine takes from the obligation classes. Every action kind of the fun
 vocabulary has exactly one handler and every securities-form obligation class exactly one
 delivery handler; the assembly refuses a set of components for which that does not hold.
 
-The standard policies are the rule policies: no sales, waterfall, buffer and borrowed
-buffer. ``standard_policy`` returns a fresh policy of a name for a configuration.
+The standard policies are the rule policies (no sales, waterfall, buffer and borrowed
+buffer, ``STANDARD_POLICIES``) and the rolling-horizon linear program (``ROLLING_HORIZON``);
+``POLICY_NAMES`` lists all five. ``standard_policy`` returns a fresh policy of a name for a
+configuration; the rolling-horizon policy also needs the parameter file, from which its
+margin forecast is built. ``compare_policies`` runs any set of them on the same market path,
+funding scenario and default schedule, each from a freshly opened institution, and returns
+their records side by side: every policy receives the observation the engine builds from
+its own state, forecasts with the shared forecasting rules and the same declared choices,
+and passes every proposal through the same common validator.
 
 Dealer default. Given a default schedule, the assembly also contains the dealer-default and
 close-out component, placed right after the funding conditions so that the defaults of a
@@ -39,14 +46,17 @@ components alone.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
 import numpy as np
 import numpy.typing as npt
 
+from marginbound.calibration.parameters import ParameterFile
 from marginbound.config.lattice import FundingLattice
 from marginbound.config.schema import FundConfig, RegimeSet
 from marginbound.counterparty.closeout import CloseOutSettlement
@@ -72,21 +82,29 @@ from marginbound.funding.regimes import (
 from marginbound.funding.repo import RepoComponent
 from marginbound.funding.sales import SalesComponent
 from marginbound.funding.standby import StandbyFacilityComponent
-from marginbound.institution.opening import OpenedInstitution
+from marginbound.institution.opening import OpenedInstitution, open_institution
 from marginbound.margin.independent import IndependentAmountComponent
 from marginbound.margin.variation import VariationMarginComponent
 from marginbound.market.state import MarketState
 from marginbound.policies.buffer import RULE_POLICIES, rule_policy
+from marginbound.policies.optimised import (
+    ROLLING_HORIZON,
+    RollingHorizonPolicy,
+    RollingHorizonSettings,
+)
 from marginbound.policies.rules import PolicyName, UncommittedForecast, WaterfallPolicy
 from marginbound.simulation.components import Component
 from marginbound.simulation.engine import RunOptions, run_path
-from marginbound.simulation.errors import InvalidInputError
+from marginbound.simulation.errors import ActionError, InvalidInputError
 from marginbound.simulation.obligations import ObligationForm, ObligationKind
 from marginbound.simulation.policy import Policy
 from marginbound.simulation.records import PathRecord
 
 STANDARD_POLICIES: Final[tuple[str, ...]] = tuple(str(name) for name in RULE_POLICIES)
-"""Names of the standard decision policies, in the order of the sizing model."""
+"""Names of the standard rule policies, in the order of the sizing model."""
+POLICY_NAMES: Final[tuple[str, ...]] = (*STANDARD_POLICIES, ROLLING_HORIZON)
+"""Names of every standard decision policy: the rule policies, then the rolling-horizon
+linear program."""
 
 SECURITIES_CLASSES: Final = frozenset(
     kind for kind in ObligationKind if kind.form is ObligationForm.SECURITIES
@@ -254,15 +272,40 @@ def standard_policy(
     config: FundConfig,
     *,
     uncommitted_forecast: UncommittedForecast | str = UncommittedForecast.AS_TODAY,
-) -> WaterfallPolicy:
-    """A fresh standard policy of a name: ``no_sales``, ``waterfall``, ``buffer`` or
-    ``borrowed_buffer``, with the common validator of ``config``. ``uncommitted_forecast``
-    selects the declared forecasting sensitivity of no uncommitted rollover beyond today.
+    parameters: ParameterFile | None = None,
+    planning: RollingHorizonSettings | None = None,
+) -> WaterfallPolicy | RollingHorizonPolicy:
+    """A fresh standard policy of a name: ``no_sales``, ``waterfall``, ``buffer``,
+    ``borrowed_buffer`` or ``rolling_horizon``, with the common validator of ``config``.
+
+    Args:
+        name: Name of the policy.
+        config: The fund configuration.
+        uncommitted_forecast: Forecast of uncommitted funding after today, for every
+            policy: as notified today, or the declared sensitivity of no uncommitted
+            rollover beyond today.
+        parameters: Parameter file of the rolling-horizon policy's margin forecast;
+            unused by the rule policies.
+        planning: Declared choices of the rolling-horizon policy (planning length, margin
+            quantile, covariance regime, solver options); its forecast of uncommitted
+            funding is replaced by ``uncommitted_forecast``. Unused by the rule policies.
 
     Raises:
-        ActionError: If no standard policy has that name or the forecast is unknown.
+        ActionError: If no standard policy has that name, the forecast is unknown, or the
+            rolling-horizon policy is asked for without a parameter file.
+        PlanningInputError: If the rolling-horizon policy's choices are invalid.
     """
-    return rule_policy(name, config, uncommitted_forecast=uncommitted_forecast)
+    if str(name) != ROLLING_HORIZON:
+        return rule_policy(name, config, uncommitted_forecast=uncommitted_forecast)
+    if parameters is None:
+        raise ActionError("the rolling-horizon policy needs the parameter file of its forecast")
+    try:
+        forecast = UncommittedForecast(uncommitted_forecast)
+    except ValueError:
+        raise ActionError(f"no uncommitted forecast {uncommitted_forecast!r}") from None
+    chosen = RollingHorizonSettings() if planning is None else planning
+    settings = dataclasses.replace(chosen, uncommitted_forecast=forecast)
+    return RollingHorizonPolicy.from_parameters(config, parameters, settings)
 
 
 def run_standard(
@@ -493,3 +536,126 @@ def run_with_thresholds(
         default_move=default_move,
         options=options,
     )
+
+
+# Policy comparison -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyRun:
+    """One policy's run in a comparison.
+
+    Attributes:
+        name: Name of the policy.
+        policy: The policy instance used, with any record it keeps of its decisions.
+        record: Path record.
+        close_outs: Close-out record of every default determined on the path; empty
+            without a default schedule.
+    """
+
+    name: str
+    policy: WaterfallPolicy | RollingHorizonPolicy
+    record: PathRecord
+    close_outs: tuple[CloseOutRecord, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyComparison:
+    """Standard policies run on the same market path, funding scenario and defaults.
+
+    Attributes:
+        market_path: Market state of every close, without any default-contingent move.
+        conditions: Funding conditions of the scenario.
+        schedule: Default schedule of the path; None when no dealer default is modelled.
+        runs: Run of each policy, in the order requested.
+    """
+
+    market_path: tuple[MarketState, ...]
+    conditions: FundingConditions
+    schedule: DefaultSchedule | None
+    runs: Mapping[str, PolicyRun]
+
+    @property
+    def records(self) -> Mapping[str, PathRecord]:
+        """Path record of each policy, in the order requested."""
+        return MappingProxyType({name: run.record for name, run in self.runs.items()})
+
+
+def compare_policies(
+    config: FundConfig,
+    parameters: ParameterFile,
+    market_path: Sequence[MarketState],
+    conditions: FundingConditions,
+    policies: Sequence[str] = POLICY_NAMES,
+    *,
+    schedule: DefaultSchedule | None = None,
+    uncommitted_forecast: UncommittedForecast | str = UncommittedForecast.AS_TODAY,
+    planning: RollingHorizonSettings | None = None,
+    margin_period: int | None = None,
+    recovery_rate: float | None = None,
+    default_move: float | DefaultContingentMove = 0.0,
+    require_duration_buckets: bool = True,
+    options: RunOptions | None = None,
+) -> PolicyComparison:
+    """Run standard policies side by side on one market path, one funding scenario and one
+    default schedule.
+
+    Each policy is built fresh by ``standard_policy`` with the same forecasting choices and
+    run from a freshly opened institution with fresh standard components, so the policies
+    differ only in their decisions.
+
+    Args:
+        config: The fund configuration.
+        parameters: The parameter file the fund is opened at.
+        market_path: Market state of every close from day 0, without any move.
+        conditions: Funding conditions of the scenario, built for ``config``.
+        policies: Names of the standard policies to run, distinct.
+        schedule: Dealer defaults of the path; none when omitted.
+        uncommitted_forecast: Forecast of uncommitted funding after today, for every policy.
+        planning: Declared choices of the rolling-horizon policy.
+        margin_period: Close-out period replacing the agreements' (with ``schedule``).
+        recovery_rate: Recovery rate replacing the agreements' (with ``schedule``).
+        default_move: Default-contingent equity move (with ``schedule``).
+        require_duration_buckets: Whether the opening applies the duration-bucket check.
+        options: Run options.
+
+    Raises:
+        InvalidInputError: If a name repeats, the schedule or a close-out override is
+            invalid, or the market path is not a run of consecutive days from day 0.
+        ActionError: If a name is not a standard policy.
+    """
+    names = tuple(str(name) for name in policies)
+    if not names or len(set(names)) != len(names):
+        raise InvalidInputError("compare distinct policies, at least one")
+    path = tuple(market_path)
+    runs: dict[str, PolicyRun] = {}
+    for name in names:
+        opened = open_institution(
+            config, parameters, require_duration_buckets=require_duration_buckets
+        )
+        policy = standard_policy(
+            name,
+            config,
+            uncommitted_forecast=uncommitted_forecast,
+            parameters=parameters,
+            planning=planning,
+        )
+        if schedule is None:
+            if margin_period is not None or recovery_rate is not None or _move(default_move).move:
+                raise InvalidInputError("close-out terms are given only with a default schedule")
+            record = run_standard(opened, path, conditions, policy, options)
+            runs[name] = PolicyRun(name, policy, record)
+            continue
+        result = run_with_defaults(
+            opened,
+            path,
+            conditions,
+            policy,
+            schedule,
+            margin_period=margin_period,
+            recovery_rate=recovery_rate,
+            default_move=default_move,
+            options=options,
+        )
+        runs[name] = PolicyRun(name, policy, result.record, result.close_outs)
+    return PolicyComparison(path, conditions, schedule, MappingProxyType(runs))
