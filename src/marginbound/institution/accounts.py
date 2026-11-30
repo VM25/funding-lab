@@ -89,6 +89,9 @@ class AccountType(StrEnum):
     """Coupon on a security sold across a coupon date, by line."""
     CLAIM_ON_ESTATE = "claim_on_estate"
     """Claim on the estate of a defaulted dealer; signed, positive when owed to the fund."""
+    CLOSE_OUT_RECEIVABLE = "close_out_receivable"
+    """Close-out amount owed to the fund by a dealer that terminated without defaulting
+    (NAV-decline termination), fixed at the valuation and not yet received."""
     # Contra-asset
     LOSS_ALLOWANCE = "loss_allowance"
     """Loss allowance against the claim on the estate of a dealer."""
@@ -166,6 +169,7 @@ _ASSETS: Final = (
     AccountType.SALE_RECEIVABLE,
     AccountType.COUPON_RECEIVABLE,
     AccountType.CLAIM_ON_ESTATE,
+    AccountType.CLOSE_OUT_RECEIVABLE,
 )
 _LIABILITIES: Final = (
     AccountType.REPO_PRINCIPAL,
@@ -209,6 +213,7 @@ _KEY_KINDS: Final[dict[AccountType, KeyKind]] = {
     AccountType.SALE_RECEIVABLE: KeyKind.SECURITY_LINE,
     AccountType.COUPON_RECEIVABLE: KeyKind.SECURITY_LINE,
     AccountType.CLAIM_ON_ESTATE: KeyKind.DEALER,
+    AccountType.CLOSE_OUT_RECEIVABLE: KeyKind.DEALER,
     AccountType.LOSS_ALLOWANCE: KeyKind.DEALER,
     AccountType.REPO_PRINCIPAL: KeyKind.TRANCHE,
     AccountType.INCREMENTAL_BORROWING: KeyKind.NONE,

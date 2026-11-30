@@ -8,6 +8,8 @@ Each business day executes the positions of the timed event order:
 4. notifications: obligations due today are notified, notices given, decisions required;
 5. decision: the observation is built, the policy proposes, each action is validated by its
    handler and the set jointly against free cash and inventory, the accepted ones execute;
+   the pending changes and running totals of an action rejected on either check are
+   rolled back, so that no later validation counts them;
 6a. securities-window inflows: the coupons of the day, then the components;
 6a'. unwinds; 6b. draws;
 6c-6e. secured-funding payments, securities top-ups and independent-amount deliveries;
@@ -42,7 +44,9 @@ reference configuration, and with both off the engine behaves exactly as above.
   business days it is judged again at the same position, before the obligations of its
   class due that day, from the resources settled before it: paid in full, it is cured;
   still unmet on the last of those days, it is the liquidity failure, recorded at its
-  original deadline. Secured-funding obligations have no grace.
+  original deadline with the unmet amount and resources measured there, and those
+  measured at the end of the grace period beside them. Secured-funding obligations have
+  no grace.
 * Same-cutoff netting. When ``margin_settlement.same_cutoff_netting`` is on, cash owed to
   the fund by the dealers at the cash deadline is received just before the first payment of
   the variation-margin class or a later class, from every component that implements
@@ -267,6 +271,8 @@ class _PathRun:
         self.securities_handlers: dict[ObligationKind, SecuritiesHandler] = {}
         self.failure: FailureRecord | None = None
         self.failure_moment: Moment | None = None
+        self.missed: dict[str, tuple[float, float, float, float]] = {}
+        """Measurements of each overdue obligation at the deadline it first missed."""
         self.grace = grace_periods(state.configuration)
         self.netting = state.configuration.margin_settlement.same_cutoff_netting
         self.dealers = frozenset(a.dealer_id for a in state.configuration.agreements)
@@ -294,6 +300,9 @@ class _PathRun:
             raise InvalidInputError("the policy must provide decide(observation)")
         self._check_path()
         self._register()
+        closes = self.path[: self.horizon + 1]
+        for component in self.components:
+            component.check_inputs(state.configuration, closes)
 
     def _check_path(self) -> None:
         state, path = self.state, self.path
@@ -510,6 +519,7 @@ class _PathRun:
                 raise OptimiserError(f"proposal {sequence} is not an Action: {action!r}")
             handler = self.action_handlers.get(action.kind)
             reason = ""
+            mark = context.pending.mark()
             if handler is None:
                 reason = f"no component executes {action.kind} actions"
             else:
@@ -543,6 +553,8 @@ class _PathRun:
                         cash_used = cash_after
                         quantities_used = quantities
                         accepted.append((action, handler))
+            if reason:
+                context.pending.rollback(mark)
             self.actions.append(
                 ActionRecord(
                     context.day, sequence, action.kind, action.as_record(), not reason, reason
@@ -636,6 +648,7 @@ class _PathRun:
         days = self._grace_days(obligation)
         if days and context.day < obligation.day + days:
             if self.book.status(obligation.identifier) is ObligationStatus.OUTSTANDING:
+                self.missed[obligation.identifier] = self._measure(unmet)
                 self.book.mark_overdue(obligation.identifier, context.moment)
             context.record(
                 ENGINE,
@@ -663,8 +676,18 @@ class _PathRun:
         self.book.mark_unpaid(obligation.identifier, self.failure_moment)
         context.record(ENGINE, "obligation_unpaid", {"obligation": obligation.identifier})
 
-    def _fail(self, context: StepContext, obligation: Obligation, unmet: float) -> None:
+    def _measure(self, unmet: float) -> tuple[float, float, float, float]:
+        """Unmet amount, free cash, free inventory value and NAV at the current position."""
         state = self.state
+        return (unmet, state.free_cash(), state.free_inventory_value(), state.nav())
+
+    def _fail(self, context: StepContext, obligation: Obligation, unmet: float) -> None:
+        """Record the liquidity failure: measured at the missed deadline, and also at the
+        end of the grace period for an obligation that was overdue."""
+        state = self.state
+        now = self._measure(unmet)
+        expired = context.day != obligation.day
+        missed = self.missed.get(obligation.identifier, now) if expired else now
         record = FailureRecord(
             day=obligation.day,
             date=state.grid.date_of(obligation.day),
@@ -673,11 +696,15 @@ class _PathRun:
             kind=obligation.kind,
             counterparty=obligation.counterparty,
             amount=obligation.amount,
-            unmet_amount=unmet,
-            free_cash=state.free_cash(),
-            free_inventory_value=state.free_inventory_value(),
-            nav=state.nav(),
-            grace_expiry_day=None if context.day == obligation.day else context.day,
+            unmet_amount=missed[0],
+            free_cash=missed[1],
+            free_inventory_value=missed[2],
+            nav=missed[3],
+            grace_expiry_day=context.day if expired else None,
+            expiry_unmet_amount=now[0] if expired else None,
+            expiry_free_cash=now[1] if expired else None,
+            expiry_free_inventory_value=now[2] if expired else None,
+            expiry_nav=now[3] if expired else None,
         )
         state.record_liquidity_failure(record.state_record())
         self.book.mark_failed(obligation.identifier, context.moment)

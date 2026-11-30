@@ -150,8 +150,10 @@ def test_overdue_payment_is_cured_on_the_next_business_day() -> None:
 
 def test_uncured_payment_is_the_failure_at_its_original_deadline() -> None:
     """Without the inflow the 4.00 is still unmet on day 3 against 1.00: the failure is
-    recorded at the day-2 cash deadline, its grace ending on day 3; unmet 3.00 measured at
-    the end of the grace period; survival 2 days; day 3 stops at the cash deadline."""
+    recorded at the day-2 cash deadline, its grace ending on day 3. It is measured there:
+    2.00 unmet against the 2.00 of free cash left after A's 8.00; at the end of the grace
+    period 3.00 unmet against 1.00 is kept beside it. Survival 2 days; day 3 stops at the
+    cash deadline."""
     opened = _open()
     injector = InjectingComponent(
         [
@@ -167,8 +169,11 @@ def test_uncured_payment_is_the_failure_at_its_original_deadline() -> None:
     assert failure is not None
     assert (failure.day, failure.position, failure.obligation) == (2, CASH_DEADLINE, "vm_b")
     assert failure.grace_expiry_day == 3
-    assert failure.unmet_amount == pytest.approx(3.00, abs=TOLERANCE)
-    assert failure.free_cash == pytest.approx(1.00, abs=TOLERANCE)
+    assert failure.unmet_amount == pytest.approx(2.00, abs=TOLERANCE)
+    assert failure.free_cash == pytest.approx(2.00, abs=TOLERANCE)
+    assert failure.expiry_unmet_amount == pytest.approx(3.00, abs=TOLERANCE)
+    assert failure.expiry_free_cash == pytest.approx(1.00, abs=TOLERANCE)
+    assert failure.nav == pytest.approx(failure.expiry_nav, abs=TOLERANCE)
     assert record.survival_days == 2
     assert opened.state.liquidity_failure is not None
     assert opened.state.liquidity_failure.day == 2

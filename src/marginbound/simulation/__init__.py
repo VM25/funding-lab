@@ -19,6 +19,7 @@ from marginbound.simulation.components import (
     Journal,
     PendingChange,
     PendingChanges,
+    PendingMark,
     SecuritiesHandler,
     StepContext,
 )
@@ -50,6 +51,7 @@ from marginbound.simulation.obligations import (
     ObligationRecord,
     ObligationStatus,
     SettlementLeg,
+    TransferLeg,
     WithinClassOrder,
     settlement_key,
 )
@@ -145,6 +147,7 @@ __all__ = [
     "PathStatus",
     "PendingChange",
     "PendingChanges",
+    "PendingMark",
     "PlainValue",
     "Policy",
     "PositionCheckError",
@@ -156,6 +159,7 @@ __all__ = [
     "SimulationError",
     "StepContext",
     "TermValue",
+    "TransferLeg",
     "Validation",
     "WithinClassOrder",
     "build_observation",

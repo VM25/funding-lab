@@ -29,6 +29,7 @@ from integration_testing import (
     open_plain_funding,
     open_reference_funding,
     plain_config,
+    reference_config,
     scripted,
     shifted,
 )
@@ -793,8 +794,9 @@ def test_standby_draw_refused_while_an_obligation_is_overdue() -> None:
 
 def test_uncured_grace_failure_recorded_at_the_original_deadline() -> None:
     """The same with only 5.00 of T2 sold: on day 3, 9.50 of cash against 11.00; the failure
-    is recorded on day 2 at the cash deadline with 11 - 9.5 = 1.50 unmet, measured when
-    grace ends on day 3; the sale settled before the failure was determined."""
+    is recorded on day 2 at the cash deadline with 11 - 10 = 1.00 unmet against the 10.00 of
+    free cash there, and 11 - 9.5 = 1.50 unmet when grace ends on day 3 beside it; the sale
+    settled before the failure was determined."""
     updates = {f"agreements.{i}.termination.grace_period_days": 1 for i in (0, 1)}
     config = config_with(plain_config(), updates)
     opened = open_plain_funding(config)
@@ -813,7 +815,9 @@ def test_uncured_grace_failure_recorded_at_the_original_deadline() -> None:
         EventPosition.CASH_DEADLINE,
         3,
     )
-    assert failure.unmet_amount == pytest.approx(11.0 - (10.0 - 5.5 + 5.0), abs=TOLERANCE)
+    assert failure.unmet_amount == pytest.approx(11.0 - 10.0, abs=TOLERANCE)
+    assert failure.free_cash == pytest.approx(10.0, abs=TOLERANCE)
+    assert failure.expiry_unmet_amount == pytest.approx(11.0 - (10.0 - 5.5 + 5.0), abs=TOLERANCE)
     assert _balance(run, AccountType.SALE_RECEIVABLE, "T2") == pytest.approx(0.0, abs=TOLERANCE)
     assert run.record.reconciliation_violations == 0
 
@@ -958,3 +962,34 @@ def test_nav_decline_termination_with_every_component() -> None:
     assert run.day(3).free_cash == pytest.approx(10.0, abs=TOLERANCE)
     assert run.day(4).free_cash == pytest.approx(10.0 + 2.0 + 1.0, abs=TOLERANCE)
     assert run.day(4).nav == pytest.approx(run.day(3).nav, abs=TOLERANCE)
+
+
+def test_restricted_margin_shock_path_is_a_liquidity_failure() -> None:
+    """Reference setting with received margin restricted, severe funding, waterfall. Rates
+    +200 bp and equity -10% from the close of day 4, then rates -300 bp and equity +15% from
+    the close of day 12. On day 13 dealer A's transfer crosses zero: the 4.58 held
+    restricted is returned with the call and 2.10 is delivered from free cash; dealer B's
+    1.77 then fails. The path is a liquidity failure, and at most one of R_k and Q_k is
+    non-zero for each dealer."""
+    updates = {f"agreements.{i}.variation_margin.received_cash_use": "restricted" for i in (0, 1)}
+    config = config_with(reference_config(), updates)
+    opened = open_reference_funding(config)
+    nodes = len(opened.state.market_state.node_rates)
+    path = shifted(flat(opened), 4, equity_factor=0.9, node_shift=(0.02,) * nodes)
+    path = shifted(path, 12, equity_factor=1.15, node_shift=(-0.03,) * nodes)
+    run = integrated(opened, conditions("severe", config), "waterfall", path=path)
+    assert run.record.status is PathStatus.LIQUIDITY_FAILURE
+    failure = run.record.failure
+    assert failure is not None
+    assert (failure.day, failure.counterparty) == (13, DEALER_B)
+    assert failure.unmet_amount == pytest.approx(0.1694225579, abs=1e-9)
+    state = opened.state
+    for dealer in (DEALER_A, DEALER_B):
+        received = state.ledger.balance(Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer))
+        posted = state.ledger.balance(Account(AccountType.VARIATION_MARGIN_POSTED, dealer))
+        assert received * posted == 0.0
+        assert state.ledger.balance(Account(AccountType.RESTRICTED_CASH, dealer)) == received
+    assert state.ledger.balance(
+        Account(AccountType.VARIATION_MARGIN_POSTED, DEALER_A)
+    ) == pytest.approx(2.10, abs=TOLERANCE)
+    assert run.record.reconciliation_violations == 0

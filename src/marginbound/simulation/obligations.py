@@ -34,7 +34,13 @@ Cash deadline:
 ====  =====================================  ========  =======================================
 
 A cash obligation carries the ledger entries that settle it: one or more legs, each a cash
-outflow category crediting free cash, whose amounts sum to the obligation. A securities
+outflow category crediting free cash, whose amounts sum to the obligation. It may also carry
+transfer legs, posted atomically with its cash legs, that move no free cash: the return of
+received variation margin held restricted, which settles with the call it belongs to. An
+obligation made of transfer legs alone has a cash amount of zero; it needs no free cash and
+is settled at its rank unless an earlier obligation at the deadline has failed. Within the
+variation-margin class the order is by the amount transferred to the dealer, the cash
+amount plus the transfer legs. A securities
 obligation is settled from free eligible inventory by the handler of the component that
 created it; its amount is the value to deliver, USD millions after haircut.
 
@@ -233,6 +239,40 @@ class SettlementLeg:
 
 
 @dataclass(frozen=True, slots=True)
+class TransferLeg:
+    """One ledger entry posted with the settlement of an obligation that moves no free cash.
+
+    Attributes:
+        category: A non-cash category with a fixed pair of accounts, the return of received
+            margin held restricted (``RESTRICTED_MARGIN_RETURNED``).
+        debit: Account debited.
+        credit: Account credited.
+        amount: Amount of the leg, USD millions, strictly positive.
+
+    Raises:
+        ObligationError: If the category moves free cash or is not the return of restricted
+            margin, or the amount is not finite and positive.
+    """
+
+    category: EntryCategory
+    debit: Account
+    credit: Account
+    amount: float
+
+    def __post_init__(self) -> None:
+        if self.category is not EntryCategory.RESTRICTED_MARGIN_RETURNED:
+            raise ObligationError(
+                f"a transfer leg returns restricted margin, not {self.category!r}"
+            )
+        for name in ("debit", "credit"):
+            if not isinstance(getattr(self, name), Account):
+                raise ObligationError(f"{name} must be an Account, got {getattr(self, name)!r}")
+        if FREE_CASH in (self.debit, self.credit):
+            raise ObligationError("a transfer leg moves no free cash")
+        _amount(self.amount, "transfer amount")
+
+
+@dataclass(frozen=True, slots=True)
 class Obligation:
     """A contractual payment or delivery owed by the fund.
 
@@ -247,10 +287,14 @@ class Obligation:
         contract: Reference of the contract that creates the obligation.
         settlement: Ledger legs of a cash obligation, summing to the amount; empty for a
             securities obligation.
+        transfers: Ledger legs posted with the cash legs that move no free cash; empty
+            unless the obligation returns received margin held restricted.
 
     Raises:
         ObligationError: If a field is invalid, the form differs from the class, the legs
-            do not sum to the amount, or a leg does not form a valid ledger entry.
+            do not sum to the amount, or a leg does not form a valid ledger entry. The
+            amount is strictly positive, except that a cash obligation made of transfer
+            legs alone has an amount of zero.
     """
 
     identifier: str
@@ -261,6 +305,7 @@ class Obligation:
     form: ObligationForm
     contract: str
     settlement: tuple[SettlementLeg, ...] = ()
+    transfers: tuple[TransferLeg, ...] = ()
 
     def __post_init__(self) -> None:
         _text(self.identifier, "identifier")
@@ -272,16 +317,34 @@ class Obligation:
             raise ObligationError(f"kind must be an ObligationKind, got {self.kind!r}")
         if self.form is not self.kind.form:
             raise ObligationError(f"{self.kind} is met in {self.kind.form}, not {self.form}")
-        amount = _amount(self.amount, "amount")
         object.__setattr__(self, "settlement", tuple(self.settlement))
+        object.__setattr__(self, "transfers", tuple(self.transfers))
         if not all(isinstance(leg, SettlementLeg) for leg in self.settlement):
             raise ObligationError("settlement legs must be SettlementLeg values")
+        if not all(isinstance(leg, TransferLeg) for leg in self.transfers):
+            raise ObligationError("transfer legs must be TransferLeg values")
         if self.form is ObligationForm.SECURITIES:
-            if self.settlement:
-                raise ObligationError("a securities obligation has no cash settlement legs")
+            _amount(self.amount, "amount")
+            if self.settlement or self.transfers:
+                raise ObligationError(
+                    "a securities obligation has no cash settlement or transfer legs"
+                )
             return
         if not self.settlement:
-            raise ObligationError("a cash obligation names the ledger entries that settle it")
+            if not self.transfers:
+                raise ObligationError("a cash obligation names the ledger entries that settle it")
+            if (
+                isinstance(self.amount, bool)
+                or not isinstance(self.amount, int | float)
+                or self.amount != 0.0
+            ):
+                raise ObligationError(
+                    f"an obligation of transfer legs alone has a cash amount of zero, not "
+                    f"{self.amount!r}"
+                )
+            self.entries()
+            return
+        amount = _amount(self.amount, "amount")
         total = math.fsum(leg.amount for leg in self.settlement)
         if abs(total - amount) > AMOUNT_TOLERANCE * max(1.0, amount):
             raise ObligationError(f"settlement legs sum to {total!r}, not the amount {amount!r}")
@@ -291,6 +354,12 @@ class Obligation:
     def position(self) -> EventPosition:
         """Settlement position of the obligation."""
         return self.kind.position
+
+    @property
+    def transferred(self) -> float:
+        """Amount transferred to the counterparty: the cash amount plus the transfer legs,
+        USD millions."""
+        return math.fsum((self.amount, *(leg.amount for leg in self.transfers)))
 
     @property
     def moment(self) -> Moment:
@@ -311,6 +380,7 @@ class Obligation:
         settled = self.day if day is None else day
         if isinstance(settled, bool) or not isinstance(settled, int) or settled < self.day:
             raise ObligationError(f"{self.identifier} settles on or after day {self.day}")
+        legs: tuple[SettlementLeg | TransferLeg, ...] = (*self.settlement, *self.transfers)
         try:
             return tuple(
                 Entry(
@@ -323,7 +393,7 @@ class Obligation:
                     contract=self.contract,
                     memo=f"{self.kind} {self.identifier}",
                 )
-                for leg in self.settlement
+                for leg in legs
             )
         except LedgerError as error:
             raise ObligationError(f"{self.identifier}: {error}") from error
@@ -339,6 +409,7 @@ class Obligation:
             form=self.form,
             contract=self.contract,
             settlement=settlement,
+            transfers=self.transfers,
         )
 
     def as_record(self) -> dict[str, PlainValue]:
@@ -355,6 +426,7 @@ class Obligation:
             "form": str(self.form),
             "contract": self.contract,
             "settlement": [to_plain(leg) for leg in self.settlement],
+            "transfers": [to_plain(leg) for leg in self.transfers],
         }
 
 
@@ -448,12 +520,12 @@ class _Slot:
 def settlement_key(obligation: Obligation, sequence: int) -> tuple[int, int, float, str, int]:
     """Sort key placing an obligation in the settlement order of its day.
 
-    Day, class rank, then the order within the class: the amount (larger first) for
-    variation margin, the counterparty identifier for the dealer-keyed classes and for
+    Day, class rank, then the order within the class: the amount transferred (larger first)
+    for variation margin, the counterparty identifier for the dealer-keyed classes and for
     equal variation-margin amounts, and the order of notification last.
     """
     rule = obligation.kind.within_class_order
-    amount = -obligation.amount if rule is WithinClassOrder.LARGER_AMOUNT_FIRST else 0.0
+    amount = -obligation.transferred if rule is WithinClassOrder.LARGER_AMOUNT_FIRST else 0.0
     party = obligation.counterparty if rule is not WithinClassOrder.NOTIFICATION else ""
     return (obligation.day, obligation.kind.rank, amount, party, sequence)
 

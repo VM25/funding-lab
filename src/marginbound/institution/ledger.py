@@ -191,7 +191,7 @@ _CASH_RULES: Final[dict[EntryCategory, tuple[CashDirection, frozenset[AccountTyp
     ),
     EntryCategory.CLOSE_OUT_RECEIVED: (
         CashDirection.INFLOW,
-        frozenset({AccountType.CLAIM_ON_ESTATE}),
+        frozenset({AccountType.CLAIM_ON_ESTATE, AccountType.CLOSE_OUT_RECEIVABLE}),
     ),
     EntryCategory.RESTRICTED_MARGIN_RELEASED: (
         CashDirection.INFLOW,

@@ -48,7 +48,7 @@ from marginbound.margin.independent import IndependentAmountComponent
 from marginbound.margin.variation import VariationMarginComponent
 from marginbound.market.state import MarketState
 from marginbound.policies.buffer import RULE_POLICIES, rule_policy
-from marginbound.policies.rules import PolicyName, WaterfallPolicy
+from marginbound.policies.rules import PolicyName, UncommittedForecast, WaterfallPolicy
 from marginbound.simulation.components import Component
 from marginbound.simulation.engine import RunOptions, run_path
 from marginbound.simulation.errors import InvalidInputError
@@ -166,14 +166,20 @@ def standard_components(config: FundConfig, conditions: FundingConditions) -> tu
     return _components(conditions)
 
 
-def standard_policy(name: PolicyName | str, config: FundConfig) -> WaterfallPolicy:
+def standard_policy(
+    name: PolicyName | str,
+    config: FundConfig,
+    *,
+    uncommitted_forecast: UncommittedForecast | str = UncommittedForecast.AS_TODAY,
+) -> WaterfallPolicy:
     """A fresh standard policy of a name: ``no_sales``, ``waterfall``, ``buffer`` or
-    ``borrowed_buffer``, with the common validator of ``config``.
+    ``borrowed_buffer``, with the common validator of ``config``. ``uncommitted_forecast``
+    selects the declared forecasting sensitivity of no uncommitted rollover beyond today.
 
     Raises:
-        ActionError: If no standard policy has that name.
+        ActionError: If no standard policy has that name or the forecast is unknown.
     """
-    return rule_policy(name, config)
+    return rule_policy(name, config, uncommitted_forecast=uncommitted_forecast)
 
 
 def run_standard(

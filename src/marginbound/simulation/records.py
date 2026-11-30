@@ -46,7 +46,10 @@ class FailureRecord:
 
     An obligation covered by a grace period and not cured within it is the failure at its
     original deadline: ``day``, ``date`` and ``position`` are those of the missed deadline,
-    and the amounts are measured when the grace period ends, on ``grace_expiry_day``.
+    and the unmet amount, free cash, free inventory and NAV are measured there, when the
+    obligation was first missed. The same quantities measured when the grace period ended
+    uncured, on ``grace_expiry_day``, are kept beside them, so that a failure under grace is
+    compared with one without grace on the measurements at the missed deadline.
 
     Attributes:
         day: Day index of the failure: the missed deadline.
@@ -57,13 +60,16 @@ class FailureRecord:
         counterparty: Party owed.
         amount: Amount due.
         unmet_amount: Amount less the free cash, or the value deliverable from free
-            eligible inventory, at the position where it was finally judged; strictly
-            positive.
-        free_cash: Free cash at that position.
-        free_inventory_value: Value of every free quantity at the current mark.
-        nav: Net asset value at that position.
+            eligible inventory, at the missed deadline; strictly positive.
+        free_cash: Free cash at the missed deadline.
+        free_inventory_value: Value of every free quantity at the mark then current.
+        nav: Net asset value at the missed deadline.
         grace_expiry_day: Day on which the grace period ended uncured; None for a failure
             without grace.
+        expiry_unmet_amount: Unmet amount when the grace period ended; None without grace.
+        expiry_free_cash: Free cash then; None without grace.
+        expiry_free_inventory_value: Value of every free quantity then; None without grace.
+        expiry_nav: Net asset value then; None without grace.
     """
 
     day: int
@@ -78,6 +84,10 @@ class FailureRecord:
     free_inventory_value: float
     nav: float
     grace_expiry_day: int | None = None
+    expiry_unmet_amount: float | None = None
+    expiry_free_cash: float | None = None
+    expiry_free_inventory_value: float | None = None
+    expiry_nav: float | None = None
 
     def state_record(self) -> LiquidityFailureRecord:
         """The failure in the form recorded on the institutional state."""

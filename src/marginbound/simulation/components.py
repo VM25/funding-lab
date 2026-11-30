@@ -5,6 +5,10 @@ positions of the day through hooks. Each hook receives one ``StepContext`` and d
 unless overridden. The engine calls the components in the order they are given, which it
 never changes.
 
+Before day 1 the engine calls ``check_inputs`` of each component with the configuration
+and the market path, so that terms the component cannot honour on that path give the path
+status ``invalid_input`` before anything settles.
+
 Hooks, in the order of the day:
 
 * ``open``: accruals for the calendar days since the previous business day;
@@ -25,8 +29,9 @@ Hooks, in the order of the day:
 At the decision position the engine asks each component for its terms in force, and
 executes accepted actions through the action handlers the components register. Handlers
 whose actions change the collateral or the amount secured at a pool or custodian record
-those changes in the context's ``pending`` changes as they accept, so that later
-validations at the same decision see them. Payments of
+those changes in the context's ``pending`` changes as they validate, so that later
+validations at the same decision see them; the engine rolls back the changes of an
+action it then rejects on the joint check of free cash and quantity. Payments of
 cash obligations are posted by the engine from their settlement legs; securities obligations
 are delivered through the securities handlers the components register.
 
@@ -44,6 +49,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
+from marginbound.config.schema import FundConfig
 from marginbound.config.timegrid import TimeGrid
 from marginbound.institution.inventory import Location
 from marginbound.institution.ledger import Entry
@@ -131,21 +137,43 @@ class PendingChange:
                 raise InvalidInputError(f"{name} must be finite, got {value!r}")
 
 
-class PendingChanges:
-    """Changes recorded by the handlers at one decision, in the order accepted.
+@dataclass(frozen=True, slots=True)
+class PendingMark:
+    """Point in the record of a decision's changes and running totals, for ``rollback``.
 
-    A handler that accepts an action changing the collateral or the amount secured at a
-    location records the change when its validation accepts; every later validation of
-    that location's coverage at the same decision includes the changes recorded before
-    it, so that the set of actions is validated jointly against the contract terms. A
-    change recorded for an action the engine then rejects for lack of free cash or
-    quantity stays recorded: the joint validation is then conservative.
+    Attributes:
+        changes: Number of changes recorded at the mark.
+        totals: Number of running-total additions made at the mark.
     """
 
-    __slots__ = ("_changes",)
+    changes: int
+    totals: int
+
+
+class PendingChanges:
+    """Changes recorded by the handlers at one decision, in the order accepted, and the
+    running totals they keep for that decision.
+
+    A handler that accepts an action changing the collateral or the amount secured at a
+    location records the change while it validates the action; every later validation of
+    that location's coverage at the same decision includes the changes recorded before
+    it, so that the set of actions is validated jointly against the contract terms. Other
+    quantities a handler validates later actions against, such as the equity quantity sold
+    or the value elected against a deficit called today, are kept as running totals with
+    ``add`` and read with ``total``.
+
+    The changes and totals of an action are provisional until the action is accepted
+    jointly: the validator takes a ``mark`` before validating an action and, if the action
+    is rejected by its handler or by the joint check of free cash and quantity, calls
+    ``rollback`` to that mark. No later validation then counts collateral that will not be
+    delivered or a reduction of the amount secured that will not be made.
+    """
+
+    __slots__ = ("_changes", "_totals")
 
     def __init__(self) -> None:
         self._changes: list[PendingChange] = []
+        self._totals: list[tuple[str, str, float]] = []
 
     def record(self, change: PendingChange) -> None:
         """Record a change.
@@ -156,6 +184,44 @@ class PendingChanges:
         if not isinstance(change, PendingChange):
             raise InvalidInputError(f"expected a PendingChange, got {change!r}")
         self._changes.append(change)
+
+    def add(self, source: str, name: str, amount: float) -> None:
+        """Add to a running total of the decision, kept by the component ``source`` under
+        ``name``.
+
+        Raises:
+            InvalidInputError: If the source or name is empty or the amount is not a finite
+                number.
+        """
+        for label, value in (("source", source), ("name", name)):
+            if not (isinstance(value, str) and value.strip()):
+                raise InvalidInputError(f"a running total names its {label}")
+        if isinstance(amount, bool) or not isinstance(amount, int | float):
+            raise InvalidInputError(f"a running total adds a number, got {amount!r}")
+        if not math.isfinite(amount):
+            raise InvalidInputError(f"a running total adds a finite number, got {amount!r}")
+        self._totals.append((source, name, float(amount)))
+
+    def total(self, source: str, name: str) -> float:
+        """Running total kept by ``source`` under ``name``; zero when nothing was added."""
+        return math.fsum(a for o, n, a in self._totals if o == source and n == name)
+
+    def mark(self) -> PendingMark:
+        """The current point of the record, to roll back to."""
+        return PendingMark(len(self._changes), len(self._totals))
+
+    def rollback(self, mark: PendingMark) -> None:
+        """Discard every change and running-total addition made after ``mark``.
+
+        Raises:
+            InvalidInputError: If ``mark`` is not a point of this record.
+        """
+        if not isinstance(mark, PendingMark) or not (
+            0 <= mark.changes <= len(self._changes) and 0 <= mark.totals <= len(self._totals)
+        ):
+            raise InvalidInputError(f"{mark!r} is not a point of this record")
+        del self._changes[mark.changes :]
+        del self._totals[mark.totals :]
 
     def at(self, location: Location) -> tuple[PendingChange, ...]:
         """Changes recorded at a location, in order."""
@@ -371,6 +437,15 @@ class Component:
         if not isinstance(name, str) or not name.strip():
             raise InvalidInputError("a component has a non-empty name")
         self.name = name
+
+    def check_inputs(self, configuration: FundConfig, market_path: Sequence[MarketState]) -> None:
+        """Refuse, before day 1, terms the component cannot honour on the market path.
+
+        ``market_path`` holds the closes from day 0 to the last day of the horizon.
+
+        Raises:
+            InvalidInputError: If the component cannot honour the terms on the path.
+        """
 
     def open(self, context: StepContext) -> None:
         """Accrue interest and fees for the calendar days since the previous business day."""

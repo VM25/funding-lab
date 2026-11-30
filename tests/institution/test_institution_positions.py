@@ -53,7 +53,7 @@ def test_every_account_type_has_a_class_and_key_kind() -> None:
         assert isinstance(kind.account_class, AccountClass)
         assert isinstance(kind.key_kind, KeyKind)
     assert account_types(AccountClass.CONTRA_ASSET) == (AccountType.LOSS_ALLOWANCE,)
-    assert len(account_types(AccountClass.ASSET)) == 12
+    assert len(account_types(AccountClass.ASSET)) == 13
     assert len(account_types(AccountClass.LIABILITY)) == 9
     assert len(account_types(AccountClass.EQUITY)) == 9
     assert AccountType.FREE_CASH.normal_side is NormalSide.DEBIT
