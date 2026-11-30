@@ -34,6 +34,12 @@ balance that counts an overdue variation-margin payment of the fund is not made 
 that payment is cured; the next day's call is made afresh. After a NAV-decline termination
 no margin or collateral interest moves with the dealer.
 
+Dealer default. Collateral interest accrues to the open of the default day ``tau`` and then
+stops; from the dealer-default notice at the default-and-termination position of ``tau`` no
+call is made with the dealer, no payment of the dealer is received and no collateral
+interest is paid either way: the margin balances and the interest accrued and unpaid are
+reclassified into the claim on the estate by the termination of the netting set.
+
 Amounts are USD millions.
 """
 
@@ -60,10 +66,11 @@ from marginbound.institution.postings import accrue_collateral_interest
 from marginbound.institution.reconciliation import ReconciliationItem
 from marginbound.institution.state import STATE_TOLERANCE
 from marginbound.margin.termination import (
+    closed_dealers,
+    dealer_defaults,
     fixed_close_outs,
     overdue_to,
     suspends_payments,
-    terminated_dealers,
 )
 from marginbound.simulation.components import Component, StepContext
 from marginbound.simulation.errors import ComputationalError
@@ -482,7 +489,8 @@ class VariationMarginComponent(Component):
     Terms in force, by dealer: ``value``, ``required_balance``, ``balance`` (``C_k`` as if
     every overdue payment were made), ``call`` (signed, positive when the dealer pays),
     ``payment``, ``receipt``, ``minimum_transfer_amount``, ``rounding``,
-    ``received_cash_restricted`` and ``terminated``.
+    ``received_cash_restricted``, ``terminated`` (on NAV decline or default) and
+    ``in_default``.
     """
 
     def __init__(self, *, name: str = VARIATION_MARGIN) -> None:
@@ -505,17 +513,24 @@ class VariationMarginComponent(Component):
 
     def _sync(self, context: StepContext) -> None:
         """Bring the private state up to the shared state: interest payments made, and
-        close-outs whose balances have been reclassified."""
+        close-outs and dealer defaults whose balances have been reclassified."""
         for identifier, (dealer, through) in tuple(self._interest_payments.items()):
             status = context.book.status(identifier)
             if status is ObligationStatus.PAID:
                 self._account(dealer).settle_owed_by_fund(through)
                 del self._interest_payments[identifier]
-        for dealer in fixed_close_outs(context.journal.notices):
+        notices = context.journal.notices
+        defaulted = (
+            dealer
+            for dealer, dates in dealer_defaults(notices).items()
+            if dates.default_day <= context.day
+        )
+        for dealer in (*fixed_close_outs(notices), *defaulted):
             if dealer not in self._closed:
                 self._closed.add(dealer)
                 self._account(dealer).clear()
                 self._receipts.pop(dealer, None)
+                self._calls.pop(dealer, None)
                 self._interest_receipts = [r for r in self._interest_receipts if r.dealer != dealer]
 
     def _pro_forma(self, context: StepContext, dealer: str) -> tuple[float, float]:
@@ -539,10 +554,11 @@ class VariationMarginComponent(Component):
 
     def open(self, context: StepContext) -> None:
         """Accrue collateral interest on ``Q_k`` (owed to the fund) and ``R_k`` (owed by
-        it) for every agreement not terminated before today."""
+        it) for every agreement not terminated, and with no dealer in default, before
+        today."""
         self._sync(context)
         config = context.state.configuration
-        ended = terminated_dealers(context.journal.notices, context.day - 1)
+        ended = closed_dealers(context.journal.notices, context.day - 1)
         for agreement in config.agreements:
             dealer = agreement.dealer_id
             if dealer in ended:
@@ -557,7 +573,7 @@ class VariationMarginComponent(Component):
         self._sync(context)
         config = context.state.configuration
         day = context.day
-        ended = terminated_dealers(context.journal.notices, day)
+        ended = closed_dealers(context.journal.notices, day)
         values = context.state.netting_set_values()
         self._calls = {}
         self._receipts = {}
@@ -665,7 +681,7 @@ class VariationMarginComponent(Component):
 
     def _receive(self, context: StepContext, *, final: bool) -> None:
         config = context.state.configuration
-        ended = terminated_dealers(context.journal.notices, context.day)
+        ended = closed_dealers(context.journal.notices, context.day)
         entries: list[Entry] = []
         for dealer, transfer in tuple(self._receipts.items()):
             agreement = config.agreement(dealer)
@@ -740,13 +756,19 @@ class VariationMarginComponent(Component):
     def terms_in_force(self, context: StepContext) -> Mapping[str, TermValue]:
         """The day's calls and the agreement terms, by dealer."""
         config = context.state.configuration
-        ended = terminated_dealers(context.journal.notices, context.day)
+        ended = closed_dealers(context.journal.notices, context.day)
+        defaulted = {
+            dealer
+            for dealer, dates in dealer_defaults(context.journal.notices).items()
+            if dates.default_day <= context.day
+        }
         terms: dict[str, TermValue] = {}
         for agreement in config.agreements:
             dealer = agreement.dealer_id
             vm = agreement.variation_margin
             transfer = self._calls.get(dealer)
             terms[f"terminated.{dealer}"] = dealer in ended
+            terms[f"in_default.{dealer}"] = dealer in defaulted
             terms[f"minimum_transfer_amount.{dealer}"] = vm.minimum_transfer_amount
             terms[f"rounding.{dealer}"] = vm.rounding
             terms[f"received_cash_restricted.{dealer}"] = _restricted(agreement)

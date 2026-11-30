@@ -22,25 +22,48 @@ asset, received once in cash, and not a claim on an estate. The trades leave the
 and are no longer revalued. Either party pays its amount at the cash deadline on
 ``t + nav_decline_settlement_lag_days``; non-payment by the fund is a liquidity failure. The
 independent amount is released after the payment and is free from
-``t + nav_decline_ia_free_lag_days``.
+``t + nav_decline_ia_free_lag_days``. The reclassification is the institution's
+termination of a netting set into a close-out balance (``terminate_netting_set``).
+
+Representation residue. Repeated revaluation can leave a balance of a netting set a few
+units of the last place below zero. Before a termination such a balance, within the
+ledger's negative tolerance, is moved to the opposite account of its pair (derivative
+receivable and payable, margin posted and received, collateral interest receivable and
+payable), which leaves every net amount and NAV unchanged (``residue_entries``).
+
+Dealer default. The dealer-default notice, given at the default-and-termination position
+of the default day, carries the close-out dates; ``dealer_defaults`` reads them. From the
+open of the default day no variation margin, independent amount or collateral interest
+moves with the dealer, and ``closed_dealers`` names every dealer whose agreement has ended
+by a day, by termination or by default.
 
 Amounts are USD millions.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
 from marginbound.config.schema import TerminationTerms
+from marginbound.counterparty.types import (
+    DEALER_DEFAULT_NOTICE,
+    CloseOutDates,
+    CounterpartyError,
+    parse_dealer_default_notice,
+)
 from marginbound.funding.actions import variation_margin_contract
 from marginbound.institution.accounts import Account, AccountType
-from marginbound.institution.ledger import Entry, EntryCategory
+from marginbound.institution.ledger import NEGATIVE_TOLERANCE, Entry, EntryCategory, LedgerError
 from marginbound.institution.positions import EventPosition
-from marginbound.institution.state import InstitutionState
+from marginbound.institution.state import (
+    InstitutionState,
+    NettingSetTermination,
+    StateError,
+    TerminationBalance,
+)
 from marginbound.simulation.errors import ComputationalError, InvalidInputError
 from marginbound.simulation.obligations import Obligation, ObligationBook
 from marginbound.simulation.plain import PlainValue
@@ -376,27 +399,124 @@ def close_out_entries(
     return (*raising, *lowering)
 
 
-def terminate_netting_set(state: InstitutionState, dealer: str) -> None:
-    """Remove a terminated dealer's trades from the portfolio and its value from the marks.
+def residue_entries(
+    state: InstitutionState,
+    dealer: str,
+    interest_contract: str,
+    *,
+    day: int,
+    position: EventPosition,
+) -> tuple[Entry, ...]:
+    """Entries moving each balance of a dealer's netting set that lies below zero by no more
+    than the ledger's negative tolerance to the opposite account of its pair.
 
-    Called once the netting set's derivative balances have been reclassified into the
-    close-out balance at the valuation close: the trades no longer exist, so later
+    The pairs are the derivative receivable and payable, margin posted (an asset) and
+    received (a liability), and collateral interest receivable and payable under
+    ``interest_contract``. Each entry debits the asset of the pair and credits the
+    liability by the residue, so the net of the pair, every other balance and NAV are
+    unchanged. A balance further below zero is left for the termination to refuse.
+    """
+    pairs = (
+        (
+            Account(AccountType.DERIVATIVE_RECEIVABLE, dealer),
+            Account(AccountType.DERIVATIVE_PAYABLE, dealer),
+        ),
+        (
+            Account(AccountType.VARIATION_MARGIN_POSTED, dealer),
+            Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer),
+        ),
+        (
+            Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, interest_contract),
+            Account(AccountType.COLLATERAL_INTEREST_PAYABLE, interest_contract),
+        ),
+    )
+    entries: list[Entry] = []
+    for asset, liability in pairs:
+        for account in (asset, liability):
+            balance = state.ledger.balance(account)
+            if not -NEGATIVE_TOLERANCE <= balance < 0.0:
+                continue
+            entries.append(
+                Entry(
+                    day=day,
+                    position=position,
+                    category=EntryCategory.RECLASSIFICATION,
+                    debit=asset,
+                    credit=liability,
+                    amount=-balance,
+                    contract=dealer,
+                    memo=f"rounding residue of {account.label()} moved within its pair",
+                )
+            )
+    return tuple(entries)
+
+
+def terminate_netting_set(
+    state: InstitutionState, dealer: str, *, day: int, position: EventPosition
+) -> NettingSetTermination:
+    """Terminate a dealer's netting set without default at its close-out valuation.
+
+    The institution reclassifies the derivative balances, ``R_k``, ``Q_k`` and the
+    collateral-interest balances into the close-out payable ``-N_k`` when ``N_k <= 0``, the
+    close-out receivable ``N_k`` otherwise, with the entries of ``close_out_entries``; NAV
+    is unchanged and no credit loss arises. The trades leave the portfolio, so later
     revaluations and reconciliations leave the dealer out.
 
+    Representation residue below zero is first moved within its pair
+    (``residue_entries``).
+
     Raises:
-        TerminationError: If the dealer has no netting set or its derivative balances are
-            not zero.
+        TerminationError: If the dealer has no netting set, was terminated before, or the
+            institution refuses the termination; the state is then unchanged.
     """
-    portfolio = state.portfolio
-    if dealer not in portfolio.netting_sets:
-        raise TerminationError(f"{dealer} has no netting set to terminate")
-    for kind in (AccountType.DERIVATIVE_RECEIVABLE, AccountType.DERIVATIVE_PAYABLE):
-        if abs(state.ledger.balance(Account(kind, dealer))) > 1e-12:
-            raise TerminationError(f"{dealer}: {kind} must be reclassified before termination")
-    state.portfolio = dataclasses.replace(
-        portfolio,
-        forwards=tuple(trade for trade in portfolio.forwards if trade.dealer != dealer),
-        swaps=tuple(trade for trade in portfolio.swaps if trade.dealer != dealer),
+    contract = variation_margin_contract(dealer)
+    try:
+        residue = residue_entries(state, dealer, contract, day=day, position=position)
+        if residue:
+            state.ledger.post_all(residue)
+        return state.terminate_netting_set(
+            dealer,
+            day=day,
+            position=position,
+            interest_contract=contract,
+            into=TerminationBalance.CLOSE_OUT,
+        )
+    except (StateError, LedgerError) as error:
+        raise TerminationError(f"{dealer}: {error}") from error
+
+
+# Dealer default -------------------------------------------------------------------------
+
+
+def dealer_defaults(notices: Iterable[Notice]) -> Mapping[str, CloseOutDates]:
+    """Close-out dates of every dealer in default, by dealer, in the order notified.
+
+    Raises:
+        TerminationError: If a dealer-default notice is malformed or names a dealer twice.
+    """
+    defaults: dict[str, CloseOutDates] = {}
+    for notice in notices:
+        if notice.subject != DEALER_DEFAULT_NOTICE:
+            continue
+        try:
+            dealer, dates = parse_dealer_default_notice(notice.value)
+        except CounterpartyError as error:
+            raise TerminationError(str(error)) from error
+        if dealer in defaults:
+            raise TerminationError(f"{dealer} is notified in default twice")
+        defaults[dealer] = dates
+    return defaults
+
+
+def defaulted_dealers(notices: Iterable[Notice], day: int) -> frozenset[str]:
+    """Dealers in default at the open of ``day``: default determined on ``day`` or before."""
+    return frozenset(
+        dealer for dealer, dates in dealer_defaults(notices).items() if dates.default_day <= day
     )
-    values = {name: value for name, value in state.netting_set_values().items() if name != dealer}
-    state.apply_valuation(state.market_state, state.fixings, state.line_marks(), values)
+
+
+def closed_dealers(notices: Iterable[Notice], day: int) -> frozenset[str]:
+    """Dealers with which nothing moves from the open of ``day``: their agreement has
+    terminated on NAV decline, or they are in default."""
+    given = tuple(notices)
+    return terminated_dealers(given, day) | defaulted_dealers(given, day)

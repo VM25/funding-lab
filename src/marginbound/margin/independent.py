@@ -31,6 +31,18 @@ fund or a receipt; the independent amount and its interest are returned after th
 free from the release day. Received margin held restricted is applied to an amount the fund
 pays, and the rest becomes free cash, at the settlement.
 
+Dealer default. From the open of the default day ``tau`` (the dealer-default notice) the
+dealer's independent amount is neither tested nor pledged nor released on request, its cash
+earns no further interest, and releases requested before ``tau`` and not yet completed are
+void: everything stays at the custodian. Segregated independent amount is released on
+``max(tau + 5, t_x + 1)``, whatever the sign of the settlement amount, once nothing the
+fund owes on the close-out is unpaid: the securities leave the custodian and its cash and
+accrued interest are paid at the cash deadline of that day, after every payment, so they are
+free from the next business day. If the fund has not paid, everything stays at the
+custodian; it never offsets the estate's debt to the fund. Independent amount held by the
+dealer joins the claim on the estate at ``tau`` (posted by the dealer-default component);
+its accrued interest is then part of that claim.
+
 Amounts are USD millions.
 """
 
@@ -42,7 +54,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from marginbound.config.schedule import independent_amount_requirements
-from marginbound.config.schema import DerivativesAgreement, FundConfig
+from marginbound.config.schema import Custody, DerivativesAgreement, FundConfig
+from marginbound.counterparty.types import CloseOutDates
 from marginbound.funding.actions import (
     INDEPENDENT_AMOUNT,
     PLEDGE_INDEPENDENT_AMOUNT,
@@ -77,12 +90,11 @@ from marginbound.margin.termination import (
     TERMINATION,
     TerminationSchedule,
     close_out_account,
-    close_out_balances,
-    close_out_entries,
+    closed_dealers,
+    dealer_defaults,
     nav_decline_triggered,
     suspends_payments,
     terminate_netting_set,
-    terminated_dealers,
 )
 from marginbound.margin.variation import CollateralInterest, month_key, payment_through
 from marginbound.simulation.components import (
@@ -174,6 +186,22 @@ class _CloseOut:
 
 
 @dataclass(slots=True)
+class _DefaultHold:
+    """Independent amount of a dealer in default, held until its release."""
+
+    dates: CloseOutDates
+    segregated: bool
+    released_day: int | None = None
+
+    def as_record(self) -> dict[str, PlainValue]:
+        return {
+            "dates": dict(self.dates.as_record()),
+            "segregated": self.segregated,
+            "released_day": self.released_day,
+        }
+
+
+@dataclass(slots=True)
 class _Day:
     """Requests of the current day, executed at the later positions of the day."""
 
@@ -219,6 +247,7 @@ class IndependentAmountComponent(Component):
         self._interest_receipts: list[tuple[str, str]] = []
         self._interest_payments: dict[str, tuple[str, str]] = {}
         self._close_outs: dict[str, _CloseOut] = {}
+        self._defaults: dict[str, _DefaultHold] = {}
         self._handlers = (_Pledge(self), _Release(self), _Delivery(self))
 
     # Shared reads -------------------------------------------------------------------------
@@ -236,7 +265,9 @@ class IndependentAmountComponent(Component):
         return account
 
     def _terminated(self, context: StepContext, day: int) -> frozenset[str]:
-        return terminated_dealers(context.journal.notices, day)
+        """Dealers whose agreement has ended by the open of ``day``: terminated on NAV
+        decline or in default."""
+        return closed_dealers(context.journal.notices, day)
 
     def requirement(self, context: StepContext, dealer: str) -> float:
         """Requirement of a dealer on the context's day."""
@@ -332,7 +363,9 @@ class IndependentAmountComponent(Component):
             self._account(dealer).accrue(context, cash, 0.0, rate)
 
     def default_and_termination(self, context: StepContext) -> None:
-        """Test the NAV-decline termination on the previous close."""
+        """Test the NAV-decline termination on the previous close; a dealer in default is
+        not tested."""
+        self._sync(context)
         history = context.state.nav_history()
         prior, opening = history.get(context.day - 1), history.get(0)
         if prior is None or opening is None:
@@ -341,6 +374,8 @@ class IndependentAmountComponent(Component):
             terms = agreement.termination
             dealer = agreement.dealer_id
             if not terms.nav_decline_enabled or dealer in self._close_outs:
+                continue
+            if dealer in self._defaults:
                 continue
             if not nav_decline_triggered(prior, opening, terms.nav_decline_fraction):
                 continue
@@ -352,6 +387,7 @@ class IndependentAmountComponent(Component):
         """Release the independent amount of a settled close-out, free from its release day
         or the day after the settlement, whichever is later; its cash and interest are paid
         at the securities window of that day."""
+        self._sync(context)
         for dealer, close_out in self._close_outs.items():
             if close_out.released_day is not None or not close_out.settled:
                 continue
@@ -476,6 +512,7 @@ class IndependentAmountComponent(Component):
     def securities_inflows(self, context: StepContext) -> None:
         """Pay the cash released on request yesterday and the cash of a released
         close-out, with its interest."""
+        self._sync(context)
         entries: list[Entry] = []
         kept: list[_CashRelease] = []
         for release in self._cash_releases:
@@ -512,6 +549,7 @@ class IndependentAmountComponent(Component):
 
     def draws(self, context: StepContext) -> None:
         """Deliver today's pledges made without a called deficit."""
+        self._sync(context)
         today = self._day(context)
         for dealer, securities in today.deliveries:
             for item in securities:
@@ -529,6 +567,7 @@ class IndependentAmountComponent(Component):
     def securities_deadline(self, context: StepContext) -> None:
         """Complete the releases of securities due today: free from the next business
         day."""
+        self._sync(context)
         for release in self._releases:
             if release.move_day == context.day:
                 self._move_released(context, release.dealer, release.securities)
@@ -555,7 +594,8 @@ class IndependentAmountComponent(Component):
         self._receive(context)
 
     def cash_receipts(self, context: StepContext) -> None:
-        """Fix close-outs valued today, settle close-outs due today and receive interest."""
+        """Fix close-outs valued today, settle close-outs due today, receive interest and
+        release the independent amount of a dealer in default when it is due."""
         self._sync(context)
         self._receive(context)
         for dealer, close_out in self._close_outs.items():
@@ -564,6 +604,55 @@ class IndependentAmountComponent(Component):
             due = context.day >= close_out.schedule.settlement_day
             if close_out.amount is not None and not close_out.settled and due:
                 self._settle_close_out(context, dealer, close_out)
+        for dealer, hold in self._defaults.items():
+            if self._default_release_due(context, dealer, hold):
+                self._release_on_default(context, dealer, hold)
+
+    @staticmethod
+    def _default_release_due(context: StepContext, dealer: str, hold: _DefaultHold) -> bool:
+        """True when a segregated independent amount of a dealer in default is released
+        today: on or after its release day, the close-out fixed, and nothing the fund owes
+        on it unpaid."""
+        if not hold.segregated or hold.released_day is not None:
+            return False
+        dates = hold.dates
+        if context.day < dates.ia_release_day or context.day <= dates.valuation_day:
+            return False
+        payable = context.state.ledger.balance(Account(AccountType.CLOSE_OUT_PAYABLE, dealer))
+        return payable <= QUANTITY_TOLERANCE
+
+    def _release_on_default(self, context: StepContext, dealer: str, hold: _DefaultHold) -> None:
+        """Release a defaulted dealer's segregated independent amount: securities to free,
+        cash and its accrued interest paid; free from the next business day."""
+        location = custodian(dealer)
+        held = tuple(context.state.inventory.holdings().items())
+        for (line, held_at), quantity in held:
+            if held_at == location and quantity > 0.0:
+                context.state.inventory.move(
+                    context.day,
+                    context.position,
+                    line,
+                    quantity,
+                    location,
+                    FREE,
+                    "independent amount released after a dealer default",
+                )
+        entries: list[Entry] = []
+        cash = context.state.ledger.balance(Account(AccountType.CASH_INDEPENDENT_AMOUNT, dealer))
+        if cash > 0.0:
+            entries.append(self._cash_returned(context, dealer, cash))
+        through = month_key(context.date)
+        account = self._account(dealer)
+        entries.extend(account.receipt_entries(context, through))
+        context.post(entries)
+        account.settle_owed_to_fund(through)
+        self._interest_receipts = [r for r in self._interest_receipts if r[0] != dealer]
+        hold.released_day = context.day
+        context.record(
+            INDEPENDENT_AMOUNT,
+            "independent_amount_released_after_default",
+            {"dealer": dealer, "cash": cash},
+        )
 
     def _receive(self, context: StepContext) -> None:
         config = context.state.configuration
@@ -601,9 +690,10 @@ class IndependentAmountComponent(Component):
         context.post(entries)
 
     def _fix(self, context: StepContext, dealer: str, close_out: _CloseOut) -> None:
-        balances = close_out_balances(context.state, dealer)
-        context.post(close_out_entries(context.day, context.position, balances))
-        terminate_netting_set(context.state, dealer)
+        termination = terminate_netting_set(
+            context.state, dealer, day=context.day, position=context.position
+        )
+        balances = termination.balances
         close_out.amount = balances.amount
         schedule = close_out.schedule
         context.give_notice(
@@ -658,10 +748,29 @@ class IndependentAmountComponent(Component):
         )
 
     def _sync(self, context: StepContext) -> None:
+        """Bring the private state up to the shared state: interest payments made, and
+        dealers notified in default."""
         for identifier, (dealer, through) in tuple(self._interest_payments.items()):
             if context.book.status(identifier) is ObligationStatus.PAID:
                 self._account(dealer).settle_owed_by_fund(through)
                 del self._interest_payments[identifier]
+        config = context.state.configuration
+        for dealer, dates in dealer_defaults(context.journal.notices).items():
+            if dealer in self._defaults or dates.default_day > context.day:
+                continue
+            custody = config.agreement(dealer).independent_amount.custody
+            segregated = custody is Custody.SEGREGATED_CUSTODIAN
+            self._defaults[dealer] = _DefaultHold(dates, segregated)
+            self._cash_releases = [r for r in self._cash_releases if r.dealer != dealer]
+            self._releases = [r for r in self._releases if r.dealer != dealer]
+            if not segregated:
+                self._account(dealer).clear()
+                self._interest_receipts = [r for r in self._interest_receipts if r[0] != dealer]
+            context.record(
+                INDEPENDENT_AMOUNT,
+                "independent_amount_held_on_default",
+                {"dealer": dealer, "segregated": segregated},
+            )
 
     # Decision -----------------------------------------------------------------------------
 
@@ -673,6 +782,7 @@ class IndependentAmountComponent(Component):
         for agreement in config.agreements:
             dealer = agreement.dealer_id
             terms[f"terminated.{dealer}"] = dealer in ended
+            terms[f"in_default.{dealer}"] = dealer in self._defaults
             terms[f"custody.{dealer}"] = str(agreement.independent_amount.custody)
             close_out = self._close_outs.get(dealer)
             terms[f"close_out_amount.{dealer}"] = None if close_out is None else close_out.amount
@@ -742,6 +852,7 @@ class IndependentAmountComponent(Component):
             ],
             "interest": [account.export() for _, account in sorted(self._interest.items())],
             "close_outs": {dealer: c.as_record() for dealer, c in sorted(self._close_outs.items())},
+            "defaults": {dealer: h.as_record() for dealer, h in sorted(self._defaults.items())},
         }
 
     # Handlers' access -----------------------------------------------------------------------
@@ -751,6 +862,8 @@ class IndependentAmountComponent(Component):
         config = context.state.configuration
         if dealer not in {agreement.dealer_id for agreement in config.agreements}:
             return f"no agreement with {dealer!r}"
+        if dealer in self._defaults:
+            return f"{dealer} is in default"
         if dealer in self._terminated(context, context.day):
             return f"the agreement with {dealer} has terminated"
         return ""

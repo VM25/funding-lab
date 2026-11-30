@@ -30,8 +30,13 @@ Steps of a decision, in order:
    collateral interest on their payment days; and the cash part of the coverage calls
    implied at prior-close marks by a haircut or independent-amount multiplier change
    notified for tomorrow (the part free eligible securities can meet is set aside for
-   that delivery). Tomorrow's projected free cash is today's free cash after today's
-   payments, plus the variation margin called today from the dealers. Prices are those of
+   that delivery); and a close-out amount the fund pays at tomorrow's cash deadline, less
+   received margin held restricted that is applied to it: on a dealer default valued at
+   today's close, the negative of the estate claim at the previous close; on a NAV-decline
+   termination, the amount fixed or, before its valuation, the netting set's balances at
+   the previous close. Tomorrow's projected free cash is today's free cash after today's
+   payments, plus the variation margin called today from the dealers whose agreement is
+   open (not in default, not terminated). Prices are those of
    the last close; funding terms not yet notified stay as they are today, tomorrow's
    rollover of the overnight tranche and of incremental borrowing among them (the declared
    sensitivity ``UncommittedForecast.NO_ROLLOVER`` assumes instead that no uncommitted
@@ -43,7 +48,8 @@ Steps of a decision, in order:
    equities within the daily sale limit.
 4. Release of excess above 2% of a location's requirement, with the excess computed at the
    more conservative of today's terms and any haircut or multiplier change notified for
-   tomorrow. At the standby pool equity above the concentration limit goes first; then cash
+   tomorrow; no release is requested from the custodian of a dealer whose agreement is
+   closed. At the standby pool equity above the concentration limit goes first; then cash
    collateral held (net of cash released and not yet paid), the most liquid form; then
    securities in the pledge order.
 
@@ -87,6 +93,7 @@ from marginbound.funding.collateral import (
 from marginbound.funding.saleterms import LENDER_DUE_KINDS
 from marginbound.institution.accounts import Account, AccountType
 from marginbound.institution.inventory import FREE, REPO_POOL, STANDBY_POOL, Location, custodian
+from marginbound.margin.termination import fixed_close_outs, terminations
 from marginbound.policies.validator import (
     ActionValidator,
     DecisionView,
@@ -168,8 +175,9 @@ def margin_receipts(view: DecisionView) -> float:
     """Variation margin the dealers transfer to the fund at today's cash deadline, called on
     the previous close's values, that is free cash from the next business day.
 
-    For each dealer with no variation-margin obligation of the fund today, and none overdue
-    (the dealer suspends its payments while the fund is overdue to it): the transfer
+    For each dealer whose agreement is open (not in default and not terminated), with no
+    variation-margin obligation of the fund today, and none overdue (the dealer suspends
+    its payments while the fund is overdue to it): the transfer
     ``V - C`` with ``C = R - Q`` (the required balance net of the threshold), made when at
     least the minimum transfer amount, split into the return of margin posted (rounded
     by the return rounding) and a new delivery (rounded by the delivery rounding); a new
@@ -184,7 +192,7 @@ def margin_receipts(view: DecisionView) -> float:
     total = 0.0
     for agreement in view.config.agreements:
         dealer = agreement.dealer_id
-        if dealer in owed:
+        if dealer in owed or dealer in view.closed_dealers:
             continue
         terms = agreement.variation_margin
         value = observation.netting_set_values.get(dealer, 0.0)
@@ -204,6 +212,48 @@ def margin_receipts(view: DecisionView) -> float:
     return total
 
 
+def close_out_payments_next(view: DecisionView) -> float:
+    """Close-out amounts the fund pays at tomorrow's cash deadline and not yet notified,
+    less received margin held restricted that is applied to them.
+
+    * Dealer default valued at today's close (payment on ``t_x + 1`` = tomorrow): the
+      negative part of the estate claim, re-marked at the previous close.
+    * NAV-decline termination settling tomorrow: the negative part of the amount fixed, or
+      of ``V_k + U_k - R_k + Q_k`` at the previous close before the valuation.
+    """
+    tomorrow = view.day + 1
+    known = {o.counterparty for o in view.obligations_next if o.kind is ObligationKind.CLOSE_OUT}
+    total = 0.0
+    for dealer, dates in view.dealer_defaults.items():
+        if dealer in known or dates.payment_day != tomorrow:
+            continue
+        claim = view.balance(Account(AccountType.CLAIM_ON_ESTATE, dealer))
+        owed = max(-claim, 0.0) + view.balance(Account(AccountType.CLOSE_OUT_PAYABLE, dealer))
+        total += max(owed - view.balance(Account(AccountType.RESTRICTED_CASH, dealer)), 0.0)
+    fixed = fixed_close_outs(view.observation.notices)
+    for schedule in terminations(view.observation.notices):
+        dealer = schedule.dealer
+        if dealer in known or schedule.settlement_day != tomorrow:
+            continue
+        if dealer in fixed:
+            amount = fixed[dealer]
+        else:
+            contract = variation_margin_contract(dealer)
+            amount = math.fsum(
+                (
+                    view.balance(Account(AccountType.DERIVATIVE_RECEIVABLE, dealer)),
+                    -view.balance(Account(AccountType.DERIVATIVE_PAYABLE, dealer)),
+                    view.balance(Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, contract)),
+                    -view.balance(Account(AccountType.COLLATERAL_INTEREST_PAYABLE, contract)),
+                    -view.balance(Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer)),
+                    view.balance(Account(AccountType.VARIATION_MARGIN_POSTED, dealer)),
+                )
+            )
+        restricted = view.balance(Account(AccountType.RESTRICTED_CASH, dealer))
+        total += max(max(-amount, 0.0) - restricted, 0.0)
+    return total
+
+
 @dataclass(frozen=True, slots=True)
 class Forecast:
     """Tomorrow's known obligations and projected free cash, at today's decision.
@@ -213,6 +263,7 @@ class Forecast:
         lender_dues: Of which principal and interest due to the lender in tomorrow's
             securities window, which unwind proceeds pay.
         coverage_calls: Of which the cash part of projected coverage calls.
+        close_out_payments: Of which close-out amounts the fund pays tomorrow.
         projected_cash: Free cash projected for tomorrow before its payments.
         margin_receipts: Of which variation margin received at today's cash deadline.
     """
@@ -222,6 +273,7 @@ class Forecast:
     coverage_calls: float
     projected_cash: float
     margin_receipts: float
+    close_out_payments: float = 0.0
 
     @property
     def shortfall(self) -> float:
@@ -488,13 +540,15 @@ class WaterfallPolicy:
         )
         scheduled = self._scheduled_next(view, known)
         calls = self._projected_calls(draft, dues, rolled_short)
+        close_outs = close_out_payments_next(view)
         receipts = margin_receipts(view)
         return Forecast(
-            obligations=lender + other + scheduled + calls,
+            obligations=lender + other + scheduled + calls + close_outs,
             lender_dues=lender,
             coverage_calls=calls,
             projected_cash=draft.end_cash + receipts,
             margin_receipts=receipts,
+            close_out_payments=close_outs,
         )
 
     def rollover_forecast(self, view: DecisionView) -> float:
@@ -541,6 +595,8 @@ class WaterfallPolicy:
                 ):
                     continue
                 dealer = agreement.dealer_id
+                if dealer in view.closed_dealers:
+                    continue
                 payable = view.pro_forma_balance(
                     Account(
                         AccountType.COLLATERAL_INTEREST_PAYABLE, variation_margin_contract(dealer)
@@ -568,7 +624,7 @@ class WaterfallPolicy:
                 config.repo.call_threshold,
                 repo_haircuts(config, haircut),
             )
-        for dealer in view.dealers:
+        for dealer in view.open_dealers:
             if view.notified.ia_multiplier(dealer, n) == view.notified.ia_multiplier(
                 dealer, view.day
             ):
@@ -684,7 +740,7 @@ class WaterfallPolicy:
         haircut = max(view.repo_haircut, view.repo_haircut_next)
         self._release(draft, REPO_POOL, view.repo_coverage(haircut), repo_haircuts(config, haircut))
         self._release(draft, STANDBY_POOL, view.standby_coverage(), standby_haircuts(config))
-        for dealer in view.dealers:
+        for dealer in view.open_dealers:
             requirement = max(view.ia_requirement(dealer), view.ia_requirement(dealer, n))
             self._release(
                 draft,

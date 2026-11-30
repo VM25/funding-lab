@@ -25,6 +25,10 @@ part of a coverage deficit due today is therefore counted as delivered, and the 
 elected at the decision are counted through the changes recorded. Coverage is valued at the
 dirty marks of the previous close (``funding.collateral.close_unit_value``).
 
+An agreement whose dealer is in default (the dealer-default notice) or which has terminated
+on NAV decline is closed from the open of that day: no independent amount is pledged to or
+released by its dealer, and the view's ``open_dealers`` leave it out.
+
 ``contract_rules`` gives the rule of every action kind of the funding vocabulary. A rule
 can be replaced, or added for another kind, with ``ActionValidator.with_rules``.
 
@@ -120,6 +124,7 @@ from marginbound.institution.inventory import (
     custodian,
 )
 from marginbound.institution.ledger import NEGATIVE_TOLERANCE
+from marginbound.margin.termination import TerminationError, closed_dealers, dealer_defaults
 from marginbound.simulation.components import PendingChange, PendingChanges
 from marginbound.simulation.errors import ActionError
 from marginbound.simulation.obligations import ObligationForm, ObligationKind
@@ -414,6 +419,18 @@ class DecisionView:
             {line.line_id: line for line in config.treasuries}
         )
         self.dealers = tuple(agreement.dealer_id for agreement in config.agreements)
+        try:
+            self.closed_dealers = closed_dealers(observation.notices, self.day)
+            self.dealer_defaults = MappingProxyType(
+                {
+                    dealer: dates
+                    for dealer, dates in dealer_defaults(observation.notices).items()
+                    if dates.default_day <= self.day
+                }
+            )
+        except TerminationError as error:
+            raise ActionError(str(error)) from error
+        self.open_dealers = tuple(d for d in self.dealers if d not in self.closed_dealers)
         self.unwind_order: tuple[UnwindApplication, ...] = tuple(
             config.repo.unwind_application_order
         )
@@ -1132,6 +1149,15 @@ def _clipped(proposed: Action, current: Action, bound: Bound) -> tuple[Action, C
     return clipped, Clip(bound.name, bound.field, bound.line, original, limit)
 
 
+def _closed_agreement(view: DecisionView, dealer: str) -> str | None:
+    """Reason no independent amount moves with a dealer today, or None."""
+    if dealer in view.dealer_defaults:
+        return f"{dealer} is in default"
+    if dealer in view.closed_dealers:
+        return f"the agreement with {dealer} has terminated"
+    return None
+
+
 def _covered(cov: Coverage) -> bool:
     return cov.surplus >= -VALIDATION_TOLERANCE
 
@@ -1484,6 +1510,9 @@ class ContractRules:
         line = _ineligible(action.securities, haircuts)
         if line is not None:
             return RuleResult.reject(f"{line} is not eligible as independent amount")
+        closed = _closed_agreement(view, action.dealer)
+        if closed is not None:
+            return RuleResult.reject(closed)
         location = custodian(action.dealer)
         pledged = _quantity_map(action.securities)
         before = view.ia_coverage(action.dealer)
@@ -1501,6 +1530,9 @@ class ContractRules:
             return RuleResult.reject("not an independent-amount release")
         if action.dealer not in view.dealers:
             return RuleResult.reject(f"no agreement with {action.dealer!r}")
+        closed = _closed_agreement(view, action.dealer)
+        if closed is not None:
+            return RuleResult.reject(closed)
         location = custodian(action.dealer)
         held = view.cash_held(location)
         if action.cash > held + VALIDATION_TOLERANCE:
