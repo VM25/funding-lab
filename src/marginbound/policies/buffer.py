@@ -11,7 +11,8 @@ does.
   known obligations) is borrowed first, against free Treasuries at today's haircut; what
   borrowing cannot cover, and the shortfall against tomorrow's known obligations, are
   raised by selling. The part of the new borrowing the lender is not expected to roll at
-  today's availability is added to tomorrow's obligations.
+  today's availability (none of it under the sensitivity of no uncommitted rollover beyond
+  today) is added to tomorrow's obligations.
 
 The names and meanings are those of the approximate sizing model. Amounts are USD
 millions.
@@ -29,6 +30,7 @@ from marginbound.policies.rules import (
     Forecast,
     NoSalesPolicy,
     PolicyName,
+    UncommittedForecast,
     WaterfallPolicy,
 )
 from marginbound.policies.validator import ActionValidator
@@ -65,8 +67,7 @@ class BorrowedBufferPolicy(WaterfallPolicy):
         need = max(buffer_target(forecast, self.config) - forecast.projected_cash, 0.0)
         restoration = max(need - forecast.shortfall, 0.0)
         extra = self.borrow(draft, restoration) if restoration > AMOUNT_FLOOR else 0.0
-        kappa = draft.view.availability
-        rolled_short = (1.0 - (1.0 if kappa is None else kappa)) * extra
+        rolled_short = (1.0 - self.availability_forecast(draft.view)) * extra
         need = need - extra + rolled_short
         self.sell_in_order(draft, need, forecast.lender_dues + rolled_short)
 
@@ -81,15 +82,23 @@ RULE_POLICIES: Final[Mapping[PolicyName, type[WaterfallPolicy]]] = {
 
 
 def rule_policy(
-    name: PolicyName | str, config: FundConfig, validator: ActionValidator | None = None
+    name: PolicyName | str,
+    config: FundConfig,
+    validator: ActionValidator | None = None,
+    *,
+    uncommitted_forecast: UncommittedForecast | str = UncommittedForecast.AS_TODAY,
 ) -> WaterfallPolicy:
-    """The rule policy of a name.
+    """The rule policy of a name, forecasting tomorrow's rollover of uncommitted funding as
+    ``uncommitted_forecast`` states.
 
     Raises:
-        ActionError: If no rule policy has that name.
+        ActionError: If no rule policy has that name or the forecast is unknown.
     """
     try:
         key = PolicyName(name)
+        forecast = UncommittedForecast(uncommitted_forecast)
     except ValueError:
-        raise ActionError(f"no rule policy named {name!r}") from None
-    return RULE_POLICIES[key](config, validator)
+        raise ActionError(
+            f"no rule policy named {name!r} with forecast {uncommitted_forecast!r}"
+        ) from None
+    return RULE_POLICIES[key](config, validator, uncommitted_forecast=forecast)

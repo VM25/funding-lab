@@ -15,7 +15,8 @@ Steps of a decision, in order:
    equities (Treasuries by residual maturity, shortest first; equities only where
    eligible and within the standby concentration limit). That pledge is the election of
    the coverage-deficit rule; only the remainder is a cash need.
-2. Today's obligations are funded from free cash, with the net proceeds of sales settling
+2. Today's obligations, those overdue within a grace period and due for cure today among
+   them, are funded from free cash, with the net proceeds of sales settling
    today and the remainder of unwinds settling today (after the amounts due to the lender
    that they pay), then from uncommitted borrowing (``kappa`` times the headroom under the
    lender cap, against free Treasuries at today's haircut, fully collateralised), then
@@ -31,7 +32,11 @@ Steps of a decision, in order:
    notified for tomorrow (the part free eligible securities can meet is set aside for
    that delivery). Tomorrow's projected free cash is today's free cash after today's
    payments, plus the variation margin called today from the dealers. Prices are those of
-   the last close; funding terms not yet notified stay as they are today. The shortfall is
+   the last close; funding terms not yet notified stay as they are today, tomorrow's
+   rollover of the overnight tranche and of incremental borrowing among them (the declared
+   sensitivity ``UncommittedForecast.NO_ROLLOVER`` assumes instead that no uncommitted
+   funding, the overnight tranche and incremental borrowing including today's, is rolled
+   beyond today). The shortfall is
    raised, in this order, by selling free Treasuries shortest first; unwinding pool
    collateral in the order T2, T10, T5 against the amounts due to the lender tomorrow, so
    that the unwind is decided on the business day before the amount is due; selling
@@ -86,7 +91,6 @@ from marginbound.policies.validator import (
     ActionValidator,
     DecisionView,
     LenderDues,
-    apply_unwind_proceeds,
 )
 from marginbound.simulation.obligations import ObligationForm, ObligationKind
 from marginbound.simulation.policy import Action, Observation
@@ -106,6 +110,17 @@ _DEFICIT_KINDS: Final = (
     ObligationKind.STANDBY_DEFICIT_CASH,
     ObligationKind.INDEPENDENT_AMOUNT_DEFICIT_CASH,
 )
+
+
+class UncommittedForecast(StrEnum):
+    """Forecast of tomorrow's rollover of uncommitted funding, not notified at the decision."""
+
+    AS_TODAY = "as_today"
+    """The overnight rollover and uncommitted availability notified today hold tomorrow."""
+    NO_ROLLOVER = "no_rollover"
+    """Declared sensitivity: no uncommitted funding is rolled beyond today; the overnight
+    tranche and every incremental borrowing outstanding tomorrow, today's included, are
+    due tomorrow."""
 
 
 class PolicyName(StrEnum):
@@ -153,7 +168,8 @@ def margin_receipts(view: DecisionView) -> float:
     """Variation margin the dealers transfer to the fund at today's cash deadline, called on
     the previous close's values, that is free cash from the next business day.
 
-    For each dealer with no variation-margin obligation of the fund today: the transfer
+    For each dealer with no variation-margin obligation of the fund today, and none overdue
+    (the dealer suspends its payments while the fund is overdue to it): the transfer
     ``V - C`` with ``C = R - Q`` (the required balance net of the threshold), made when at
     least the minimum transfer amount, split into the return of margin posted (rounded
     by the return rounding) and a new delivery (rounded by the delivery rounding); a new
@@ -161,7 +177,9 @@ def margin_receipts(view: DecisionView) -> float:
     """
     observation = view.observation
     owed = {
-        o.counterparty for o in view.obligations_today if o.kind is ObligationKind.VARIATION_MARGIN
+        o.counterparty
+        for o in (*view.obligations_overdue, *view.obligations_today)
+        if o.kind is ObligationKind.VARIATION_MARGIN
     }
     total = 0.0
     for agreement in view.config.agreements:
@@ -233,11 +251,13 @@ class DecisionDraft:
         return self.view.config
 
     def propose(self, action: Action) -> bool:
-        """Add an action if the validator accepts it after those drafted."""
-        accepted = self.validator.check(action, self.view).accepted
-        if accepted:
-            self.actions.append(action)
-        return accepted
+        """Add an action if the validator accepts it after those drafted, in the form the
+        validator accepts: clipped to a contractual bound it exceeds by at most the clip
+        tolerance."""
+        checked = self.validator.check_action(action, self.view)
+        if checked.accepted:
+            self.actions.append(checked.executed)
+        return checked.accepted
 
     def free(self, line: str) -> float:
         """Free quantity not claimed by a drafted action and not set aside."""
@@ -316,13 +336,22 @@ class WaterfallPolicy:
     Args:
         config: The fund configuration.
         validator: The common validator; the contract rules of ``config`` when omitted.
+        uncommitted_forecast: Forecast of tomorrow's rollover of uncommitted funding; the
+            rollover notified today by default.
     """
 
     name: ClassVar[PolicyName] = PolicyName.WATERFALL
 
-    def __init__(self, config: FundConfig, validator: ActionValidator | None = None) -> None:
+    def __init__(
+        self,
+        config: FundConfig,
+        validator: ActionValidator | None = None,
+        *,
+        uncommitted_forecast: UncommittedForecast | str = UncommittedForecast.AS_TODAY,
+    ) -> None:
         self.config = config
         self.validator = ActionValidator(config) if validator is None else validator
+        self.uncommitted_forecast = UncommittedForecast(uncommitted_forecast)
         self.order = pledge_order(config)
         self.treasury_order = self.order[:-1]
         self.unwinds = unwind_order(config)
@@ -444,10 +473,10 @@ class WaterfallPolicy:
         rolled_short = 0.0
         overnight_account = view.overnight_account
         if ObligationKind.OVERNIGHT_REPO not in known and overnight_account is not None:
-            rho = 1.0 if view.rollover is None else view.rollover
+            rho = self.rollover_forecast(view)
             rolled_short += (1.0 - rho) * max(view.pro_forma_balance(overnight_account), 0.0)
         if ObligationKind.INCREMENTAL_BORROWING not in known:
-            kappa = 1.0 if view.availability is None else view.availability
+            kappa = self.availability_forecast(view)
             incremental = view.pro_forma_balance(Account(AccountType.INCREMENTAL_BORROWING))
             rolled_short += (1.0 - kappa) * max(incremental + view.borrowed_today(), 0.0)
         lender = dues.total + rolled_short
@@ -467,6 +496,18 @@ class WaterfallPolicy:
             projected_cash=draft.end_cash + receipts,
             margin_receipts=receipts,
         )
+
+    def rollover_forecast(self, view: DecisionView) -> float:
+        """Fraction of the overnight tranche assumed rolled tomorrow."""
+        if self.uncommitted_forecast is UncommittedForecast.NO_ROLLOVER:
+            return 0.0
+        return 1.0 if view.rollover is None else view.rollover
+
+    def availability_forecast(self, view: DecisionView) -> float:
+        """Fraction of incremental borrowing assumed rolled tomorrow."""
+        if self.uncommitted_forecast is UncommittedForecast.NO_ROLLOVER:
+            return 0.0
+        return 1.0 if view.availability is None else view.availability
 
     def _scheduled_next(self, view: DecisionView, known: set[ObligationKind]) -> float:
         """Commitment fee and collateral interest falling due tomorrow and not notified."""
@@ -607,11 +648,11 @@ class WaterfallPolicy:
         overnight_account = view.overnight_account
         overnight = 0.0 if overnight_account is None else view.pro_forma_balance(overnight_account)
         before = view.unwind_proceeds_accepted()
-        applied_before, _ = apply_unwind_proceeds(before, dues, overnight)
+        applied_before, _ = view.apply_unwind_proceeds(before, dues, overnight)
         haircut = view.repo_haircut_next
 
         def surplus(quantity: float) -> float:
-            applied, _ = apply_unwind_proceeds(before + quantity * net, dues, overnight)
+            applied, _ = view.apply_unwind_proceeds(before + quantity * net, dues, overnight)
             cov = view.repo_coverage(
                 haircut, {line: -quantity}, secured=dues.repo_accrual - (applied - applied_before)
             )
@@ -619,7 +660,7 @@ class WaterfallPolicy:
 
         points = [0.0, held]
         if net > 0.0:
-            for edge in (dues.repo, dues.repo + dues.standby, dues.repo + dues.standby + overnight):
+            for edge in view.unwind_edges(dues, overnight):
                 quantity = (edge - before) / net
                 if 0.0 < quantity < held:
                     points.append(quantity)

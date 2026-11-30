@@ -11,13 +11,16 @@ actions a policy proposes, in the order proposed:
    contract handler states) are added to those of the actions accepted before it, so that
    the same cash or inventory is never used twice.
 
-Each action is accepted, or rejected with its reason. A change a rule records for an
-action that is then rejected for lack of cash or quantity stays recorded, as at the
-decision position of the event engine: the joint validation is then conservative.
+Each action is accepted, or rejected with its reason. The changes a rule states for an
+action are recorded only once the action passes the joint check, as the event engine rolls
+back those of an action it rejects there, so that no later validation counts collateral
+that will not be delivered, a reduction of the amount secured that will not be made or a
+borrowing that will not settle.
 
 ``DecisionView`` derives from the observation the quantities the contract terms are
-tested on. Pro forma balances are the ledger balances after every cash obligation due
-today is paid and after the overnight prepayment of the unwinds settling today; the cash
+tested on. Pro forma balances are the ledger balances after every cash obligation judged
+today is paid, an obligation overdue within its grace period and due for cure today among
+them, and after the overnight prepayment of the unwinds settling today; the cash
 part of a coverage deficit due today is therefore counted as delivered, and the securities
 elected at the decision are counted through the changes recorded. Coverage is valued at the
 dirty marks of the previous close (``funding.collateral.close_unit_value``).
@@ -30,6 +33,7 @@ Amounts are USD millions; quantities are line units; rates and haircuts are deci
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -38,7 +42,13 @@ from types import MappingProxyType
 from typing import Final, Protocol, runtime_checkable
 
 from marginbound.config.schedule import independent_amount_requirements
-from marginbound.config.schema import Commitment, CostLevel, FundConfig, TreasuryLine
+from marginbound.config.schema import (
+    Commitment,
+    CostLevel,
+    FundConfig,
+    TreasuryLine,
+    UnwindApplication,
+)
 from marginbound.config.timegrid import TimeGrid, grid_from_settings
 from marginbound.funding.actions import (
     ACTION_TYPES,
@@ -96,6 +106,11 @@ from marginbound.funding.saleterms import (
     sale_cost_in_force,
     sale_settlements,
 )
+from marginbound.funding.unwind import (
+    UNWIND_SETTLEMENT_LAG_DAYS,
+    allocate_proceeds,
+    due_kinds_in_scope,
+)
 from marginbound.institution.accounts import Account, AccountClass, AccountType
 from marginbound.institution.inventory import (
     QUANTITY_TOLERANCE,
@@ -120,6 +135,11 @@ from marginbound.simulation.policy import (
 
 VALIDATION_TOLERANCE: Final = 1e-9
 """Tolerance of a contractual bound or a coverage test in the validator, USD millions."""
+CLIP_TOLERANCE: Final = 1e-5
+"""Largest excess over a contractual bound by which the validator clips an action to the
+bound and accepts it, USD millions or line units; a larger excess is a rejection."""
+_CLIP_ROUNDS: Final = 8
+"""Rule checks of one action at most: the first and one after each clip."""
 
 _REPO_DUE_KINDS: Final = (
     ObligationKind.OVERNIGHT_REPO,
@@ -127,10 +147,65 @@ _REPO_DUE_KINDS: Final = (
     ObligationKind.TERM_REPO,
 )
 _STANDBY_DUE_KINDS: Final = (ObligationKind.STANDBY_INTEREST, ObligationKind.STANDBY_PRINCIPAL)
+_REPO_KINDS: Final = frozenset(_REPO_DUE_KINDS)
+_STANDBY_KINDS: Final = frozenset(_STANDBY_DUE_KINDS)
 _PLEDGE_KINDS: Final = frozenset({PLEDGE_REPO, PLEDGE_STANDBY, PLEDGE_INDEPENDENT_AMOUNT})
 
 
 # Rule protocol --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Bound:
+    """A contractual bound an action exceeds, and the field the validator may clip to it.
+
+    Attributes:
+        name: The bound, for example the uncommitted capacity or free cash.
+        field: The action's field: ``amount``, ``quantity``, ``cash`` or ``release_cash``,
+            or a securities field (``collateral``, ``securities``, ``release``, ``deliver``)
+            with ``line``.
+        limit: Largest value of the field within the bound.
+        line: Security line of a securities field; None otherwise.
+    """
+
+    name: str
+    field: str
+    limit: float
+    line: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Clip:
+    """An action reduced to a contractual bound by the validator.
+
+    Attributes:
+        bound: The bound.
+        field: The field clipped.
+        line: Security line of a securities field; None otherwise.
+        proposed: Value proposed by the policy.
+        executed: Value accepted.
+    """
+
+    bound: str
+    field: str
+    line: str | None
+    proposed: float
+    executed: float
+
+    @property
+    def amount(self) -> float:
+        """Amount clipped: the proposed value less the value accepted."""
+        return self.proposed - self.executed
+
+    def as_record(self) -> dict[str, PlainValue]:
+        """Plain-data form."""
+        return {
+            "bound": self.bound,
+            "field": self.field,
+            "line": self.line,
+            "proposed": self.proposed,
+            "executed": self.executed,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,10 +217,14 @@ class RuleResult:
             reason.
         changes: Changes to the collateral or the amount secured at a pool or custodian
             that the accepted action makes, seen by the validations after it.
+        bound: For a rejection because the action exceeds a contractual bound, that bound;
+            the validator clips the action to it when the excess is within
+            ``CLIP_TOLERANCE``.
     """
 
     validation: Validation
     changes: tuple[PendingChange, ...] = ()
+    bound: Bound | None = None
 
     @classmethod
     def accept(
@@ -158,6 +237,13 @@ class RuleResult:
     def reject(cls, reason: str) -> RuleResult:
         """Rejection for a stated reason."""
         return cls(Validation.reject(reason))
+
+    @classmethod
+    def exceeds(
+        cls, reason: str, name: str, field: str, limit: float, line: str | None = None
+    ) -> RuleResult:
+        """Rejection because a field exceeds a contractual bound, which a clip can meet."""
+        return cls(Validation.reject(reason), (), Bound(name, field, limit, line))
 
 
 @runtime_checkable
@@ -203,32 +289,84 @@ class LenderDues:
         standby: Standby interest and principal.
         repo_accrual: Interest accruing on repo debt to the next business day.
         standby_accrual: Interest accruing on the standby draw to the next business day.
+        by_kind: The amounts by obligation class.
     """
 
     repo: float
     standby: float
     repo_accrual: float
     standby_accrual: float
+    by_kind: Mapping[ObligationKind, float] = field(default_factory=dict)
 
     @property
     def total(self) -> float:
         """Every amount due to the lender."""
         return self.repo + self.standby
 
+    def in_scope(self, kinds: frozenset[ObligationKind]) -> tuple[float, float]:
+        """Repo and incremental dues, and standby dues, of the classes in ``kinds``; every
+        due when the amounts by class are not stated."""
+        if not self.by_kind:
+            return self.repo, self.standby
+        repo = math.fsum(a for k, a in self.by_kind.items() if k in kinds and k in _REPO_KINDS)
+        standby = math.fsum(
+            a for k, a in self.by_kind.items() if k in kinds and k in _STANDBY_KINDS
+        )
+        return repo, standby
+
+
+_CONTRACT_ORDER: Final = (
+    UnwindApplication.LENDER_DUE_TODAY,
+    UnwindApplication.OVERNIGHT_PREPAYMENT,
+    UnwindApplication.FREE_CASH,
+)
+_CONTRACT_SCOPE: Final = frozenset((*_REPO_DUE_KINDS, *_STANDBY_DUE_KINDS))
+
 
 def apply_unwind_proceeds(
-    proceeds: float, dues: LenderDues, overnight: float
+    proceeds: float,
+    dues: LenderDues,
+    overnight: float,
+    *,
+    order: Sequence[UnwindApplication] = _CONTRACT_ORDER,
+    kinds: frozenset[ObligationKind] = _CONTRACT_SCOPE,
 ) -> tuple[float, float]:
-    """Net unwind proceeds applied in settlement order to the repo dues, then the standby
-    dues, then the overnight prepayment: ``(repo part with the prepayment, standby part)``,
-    USD millions."""
-    left = max(proceeds, 0.0)
-    repo = min(left, dues.repo)
-    left -= repo
-    standby = min(left, dues.standby)
-    left -= standby
-    prepay = min(left, max(overnight, 0.0))
-    return repo + prepay, standby
+    """Net unwind proceeds applied in the application order (by default the contract's:
+    the dues in scope, repo and incremental before standby, then the overnight prepayment,
+    then free cash): ``(repo part with the prepayment, standby part)``, USD millions."""
+    repo_due, standby_due = dues.in_scope(kinds)
+    allocation = allocate_proceeds(
+        max(proceeds, 0.0),
+        order,
+        repo_dues=max(repo_due, 0.0),
+        standby_dues=max(standby_due, 0.0),
+        prepayment_room=max(overnight, 0.0),
+    )
+    return allocation.repo_reduction, allocation.standby_dues
+
+
+def unwind_edges(
+    dues: LenderDues,
+    overnight: float,
+    *,
+    order: Sequence[UnwindApplication] = _CONTRACT_ORDER,
+    kinds: frozenset[ObligationKind] = _CONTRACT_SCOPE,
+) -> tuple[float, ...]:
+    """Cumulative proceeds at which the application of ``apply_unwind_proceeds`` moves to
+    its next destination, USD millions; the allocation is linear between them."""
+    repo_due, standby_due = dues.in_scope(kinds)
+    edges: list[float] = []
+    total = 0.0
+    for step in order:
+        if step is UnwindApplication.LENDER_DUE_TODAY:
+            total += max(repo_due, 0.0)
+            edges.append(total)
+            total += max(standby_due, 0.0)
+            edges.append(total)
+        elif step is UnwindApplication.OVERNIGHT_PREPAYMENT:
+            total += max(overnight, 0.0)
+            edges.append(total)
+    return tuple(edges)
 
 
 class DecisionView:
@@ -276,8 +414,15 @@ class DecisionView:
             {line.line_id: line for line in config.treasuries}
         )
         self.dealers = tuple(agreement.dealer_id for agreement in config.agreements)
+        self.unwind_order: tuple[UnwindApplication, ...] = tuple(
+            config.repo.unwind_application_order
+        )
+        self.unwind_scope = due_kinds_in_scope(config)
         self.obligations_today = tuple(
             o for o in observation.obligations_outstanding if o.day == self.day
+        )
+        self.obligations_overdue = tuple(
+            o for o in observation.obligations_outstanding if o.day < self.day
         )
         self.obligations_next = tuple(
             o for o in observation.obligations_outstanding if o.day == self.day + 1
@@ -295,13 +440,17 @@ class DecisionView:
         observation = self.observation
         balances = dict(observation.balances)
         cash_due: list[float] = []
-        for obligation in self.obligations_today:
+        for obligation in (*self.obligations_overdue, *self.obligations_today):
             if obligation.form is not ObligationForm.CASH:
                 continue
             cash_due.append(obligation.amount)
             for leg in obligation.settlement:
                 sign = 1.0 if leg.debit.account_class is AccountClass.ASSET else -1.0
                 balances[leg.debit] = balances.get(leg.debit, 0.0) + sign * leg.amount
+            for transfer in obligation.transfers:
+                for account, side in ((transfer.debit, 1.0), (transfer.credit, -1.0)):
+                    sign = side if account.account_class is AccountClass.ASSET else -side
+                    balances[account] = balances.get(account, 0.0) + sign * transfer.amount
         settling = sale_settlements(observation.notices, self.day)
         self.sales_net_today = math.fsum(s.net for s in settling if not s.unwind)
         self.unwind_net_today = math.fsum(s.net for s in settling if s.unwind)
@@ -310,17 +459,36 @@ class DecisionView:
             for o in self.obligations_today
             if o.kind in LENDER_DUE_KINDS and o.counterparty == self.lender
         )
-        covered = min(self.unwind_net_today, self.lender_dues_today)
+        repo_due = math.fsum(
+            o.amount
+            for o in self.obligations_today
+            if o.kind in self.unwind_scope
+            and o.kind in _REPO_KINDS
+            and o.counterparty == self.lender
+        )
+        standby_due = math.fsum(
+            o.amount
+            for o in self.obligations_today
+            if o.kind in self.unwind_scope
+            and o.kind in _STANDBY_KINDS
+            and o.counterparty == self.lender
+        )
         overnight = self.overnight_account
-        prepay = 0.0
+        room = 0.0 if overnight is None else max(balances.get(overnight, 0.0), 0.0)
+        allocation = allocate_proceeds(
+            max(self.unwind_net_today, 0.0),
+            self.unwind_order,
+            repo_dues=repo_due,
+            standby_dues=standby_due,
+            prepayment_room=room,
+        )
+        covered = allocation.repo_dues + allocation.standby_dues
+        prepay = allocation.prepayment
         if overnight is not None:
-            prepay = min(
-                max(self.unwind_net_today - covered, 0.0), max(balances.get(overnight, 0.0), 0.0)
-            )
             balances[overnight] = balances.get(overnight, 0.0) - prepay
         self.unwind_covered_today = covered
         self.unwind_prepayment_today = prepay
-        self.unwind_free_today = max(self.unwind_net_today - covered - prepay, 0.0)
+        self.unwind_free_today = allocation.free_cash
         self.cash_due_today = max(math.fsum(cash_due) - covered, 0.0)
         self.cash_resources_today = (
             observation.free_cash + self.sales_net_today + self.unwind_free_today
@@ -737,7 +905,20 @@ class DecisionView:
             standby=math.fsum(amounts[kind] for kind in _STANDBY_DUE_KINDS),
             repo_accrual=repo_accrual,
             standby_accrual=standby_accrual,
+            by_kind=MappingProxyType(amounts),
         )
+
+    def apply_unwind_proceeds(
+        self, proceeds: float, dues: LenderDues, overnight: float
+    ) -> tuple[float, float]:
+        """``apply_unwind_proceeds`` in the configured application order and scope."""
+        return apply_unwind_proceeds(
+            proceeds, dues, overnight, order=self.unwind_order, kinds=self.unwind_scope
+        )
+
+    def unwind_edges(self, dues: LenderDues, overnight: float) -> tuple[float, ...]:
+        """``unwind_edges`` in the configured application order and scope."""
+        return unwind_edges(dues, overnight, order=self.unwind_order, kinds=self.unwind_scope)
 
     def coupon_per_unit(self, line: str) -> float:
         """Coupon of one unit of a note, estimated from the accrued interest of the previous
@@ -770,9 +951,10 @@ class DecisionView:
         return count * self.coupon_per_unit(line) if count else 0.0
 
     def unwind_net_per_unit(self, line: str) -> float:
-        """Net sale proceeds of one pooled unit settling on the next business day, at the
-        previous close and the Treasury cost in force, excluding retained coupons."""
-        settlement = self.day + self.config.sales.settlement_lag_days
+        """Net sale proceeds of one pooled unit settling on the unwind settlement day, the
+        next business day, at the previous close and the Treasury cost in force, excluding
+        retained coupons."""
+        settlement = self.day + self.config.repo.unwind_settlement_lag_days
         gross = self.unit_value(line) - self.retained_coupon_per_unit(line, settlement)
         return max(gross, 0.0) * (1.0 - self.treasury_cost_rate)
 
@@ -860,18 +1042,94 @@ def _ineligible(items: Sequence[SecurityQuantity], haircuts: Mapping[str, float]
 
 
 def _not_held(
-    view: DecisionView, items: Sequence[SecurityQuantity], location: Location
-) -> str | None:
-    """Reason a quantity taken from a location exceeds its unflagged quantity not claimed by
-    the actions accepted before; None when every quantity is held."""
+    view: DecisionView, items: Sequence[SecurityQuantity], location: Location, field: str
+) -> RuleResult | None:
+    """Rejection when a quantity taken from a location exceeds its unflagged quantity not
+    claimed by the actions accepted before, with the bound of ``field``; None when every
+    quantity is held."""
     for item in items:
         held = view.available(item.line, location)
         if item.quantity > held + QUANTITY_TOLERANCE:
-            return (
+            return RuleResult.exceeds(
                 f"{item.quantity!r} of {item.line} is taken from {location.label()}, where "
-                f"{held!r} is held unflagged and unclaimed"
+                f"{held!r} is held unflagged and unclaimed",
+                f"{location.label()} holding",
+                field,
+                held,
+                item.line,
             )
     return None
+
+
+_SECURITIES_FIELDS: Final = frozenset({"collateral", "securities", "release", "deliver"})
+
+
+def _claim_field(action: Action, location: Location) -> str | None:
+    """Field of an action that holds the quantity it claims at a location."""
+    match action:
+        case Sell() | Unwind():
+            return "quantity"
+        case Borrow() | DrawStandby():
+            return "collateral"
+        case PledgeRepo() | PledgeStandby() | PledgeIndependentAmount():
+            return "securities"
+        case ReleaseRepo() | ReleaseStandby() | ReleaseIndependentAmount():
+            return "securities"
+        case Repay() | RepayStandby():
+            return "release"
+        case Substitute():
+            return "release" if location == REPO_POOL else "deliver"
+    return None
+
+
+def _field_value(action: Action, bound: Bound) -> float | None:
+    """Value of the field a bound names; None when the action has no such field."""
+    if bound.field in _SECURITIES_FIELDS:
+        items = getattr(action, bound.field, None)
+        if not isinstance(items, tuple):
+            return None
+        return math.fsum(item.quantity for item in items if item.line == bound.line)
+    value = getattr(action, bound.field, None)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _with_value(action: Action, bound: Bound, value: float) -> Action:
+    """The action with the bound's field set to ``value``."""
+    if bound.field not in _SECURITIES_FIELDS:
+        return dataclasses.replace(action, **{bound.field: value})
+    items: tuple[SecurityQuantity, ...] = getattr(action, bound.field)
+    total = math.fsum(item.quantity for item in items if item.line == bound.line)
+    cut = total - value
+    revised: list[SecurityQuantity] = []
+    for item in reversed(items):
+        if item.line == bound.line and cut > 0.0:
+            take = min(cut, item.quantity)
+            cut -= take
+            if item.quantity - take > 0.0:
+                revised.append(SecurityQuantity(item.line, item.quantity - take))
+            continue
+        revised.append(item)
+    return dataclasses.replace(action, **{bound.field: tuple(reversed(revised))})
+
+
+def _clipped(proposed: Action, current: Action, bound: Bound) -> tuple[Action, Clip] | None:
+    """The current form of an action clipped to a bound, with the clip; None when no clip is
+    made: the field cannot be clipped, the bound leaves no positive value, or the total
+    reduction of the field from the proposal would exceed ``CLIP_TOLERANCE``."""
+    original = _field_value(proposed, bound)
+    value = _field_value(current, bound)
+    if original is None or value is None:
+        return None
+    limit = bound.limit
+    if not (math.isfinite(limit) and 0.0 < limit < value) or original - limit > CLIP_TOLERANCE:
+        return None
+    try:
+        clipped = _with_value(current, bound, limit)
+    except (ActionError, TypeError, ValueError):
+        return None
+    return clipped, Clip(bound.name, bound.field, bound.line, original, limit)
 
 
 def _covered(cov: Coverage) -> bool:
@@ -899,11 +1157,12 @@ class ContractRules:
     * releases: the location stays covered at today's terms;
     * substitute: allowed by the repo terms; Treasuries in; the pool stays covered;
     * sell: a security line of the fund; equity within the daily sale limit in force;
-    * unwind: allowed by the repo terms; a pooled Treasury; the pool covers, at the haircut
-      of the settlement day, the amount secured after removing the security and applying
-      its net proceeds (ex-coupon, at the previous close and today's cost) to the amounts
-      known to be due to the lender on the settlement day and then to the overnight
-      prepayment.
+    * unwind: allowed by the repo terms; a pooled Treasury settling on the next business
+      day; the pool covers, at the haircut notified for the settlement day, the amount
+      secured after removing the security and applying its net proceeds (ex-coupon, at the
+      previous close and today's cost) in the configured application order: to the amounts
+      known to be due to the lender on the settlement day under the obligations in scope,
+      to the overnight prepayment, and to free cash.
 
     Every accepted action claims ``resource_claim(action)``.
     """
@@ -940,8 +1199,11 @@ class ContractRules:
         capacity = uncommitted_capacity(view.availability, view.observation.balances, self.config)
         room = capacity - view.borrowed_today()
         if action.amount > room + VALIDATION_TOLERANCE:
-            return RuleResult.reject(
-                f"borrowing {action.amount!r} exceeds the uncommitted capacity {room!r}"
+            return RuleResult.exceeds(
+                f"borrowing {action.amount!r} exceeds the uncommitted capacity {room!r}",
+                "uncommitted capacity",
+                "amount",
+                room,
             )
         haircuts = repo_haircuts(self.config, view.repo_haircut)
         line = _ineligible(action.collateral, haircuts)
@@ -950,9 +1212,12 @@ class ContractRules:
         delivered = _quantity_map(action.collateral)
         cov = view.repo_coverage(view.repo_haircut, delivered, secured=action.amount)
         if not _covered(cov):
-            return RuleResult.reject(
+            return RuleResult.exceeds(
                 f"the repo pool would not cover the borrowing at {view.repo_haircut!r}: "
-                + _short(cov)
+                + _short(cov),
+                "borrowing the collateral covers",
+                "amount",
+                action.amount + cov.surplus,
             )
         return RuleResult.accept(
             resource_claim(action), _changes(BORROW, REPO_POOL, delivered, secured=action.amount)
@@ -984,19 +1249,28 @@ class ContractRules:
         if action.facility == INCREMENTAL:
             outstanding += view.borrowed_today()
         if action.amount > outstanding + VALIDATION_TOLERANCE:
-            return RuleResult.reject(
+            return RuleResult.exceeds(
                 f"repaying {action.amount!r} exceeds the {action.facility} principal "
-                f"outstanding after today's payments, {outstanding!r}"
+                f"outstanding after today's payments, {outstanding!r}",
+                "principal outstanding",
+                "amount",
+                outstanding,
             )
         released = _quantity_map(action.release, -1.0)
         if action.release or action.release_cash:
-            missing = _not_held(view, action.release, REPO_POOL)
+            missing = _not_held(view, action.release, REPO_POOL, "release")
             if missing is not None:
-                return RuleResult.reject(missing)
+                return missing
             if not self.config.repo.release_on_repayment:
                 return RuleResult.reject("the repo terms do not release collateral on repayment")
-            if action.release_cash > view.cash_held(REPO_POOL) + VALIDATION_TOLERANCE:
-                return RuleResult.reject("the cash released exceeds the repo cash margin held")
+            held = view.cash_held(REPO_POOL)
+            if action.release_cash > held + VALIDATION_TOLERANCE:
+                return RuleResult.exceeds(
+                    "the cash released exceeds the repo cash margin held",
+                    "repo cash margin held",
+                    "release_cash",
+                    held,
+                )
             cov = view.repo_coverage(
                 view.repo_haircut, released, secured=-action.amount, cash=-action.release_cash
             )
@@ -1036,11 +1310,17 @@ class ContractRules:
     def _release_repo(self, action: Action, view: DecisionView) -> RuleResult:
         if not isinstance(action, ReleaseRepo):
             return RuleResult.reject("not a repo release")
-        if action.cash > view.cash_held(REPO_POOL) + VALIDATION_TOLERANCE:
-            return RuleResult.reject("the cash released exceeds the repo cash margin held")
-        missing = _not_held(view, action.securities, REPO_POOL)
+        held = view.cash_held(REPO_POOL)
+        if action.cash > held + VALIDATION_TOLERANCE:
+            return RuleResult.exceeds(
+                "the cash released exceeds the repo cash margin held",
+                "repo cash margin held",
+                "cash",
+                held,
+            )
+        missing = _not_held(view, action.securities, REPO_POOL, "securities")
         if missing is not None:
-            return RuleResult.reject(missing)
+            return missing
         released = _quantity_map(action.securities, -1.0)
         cov = view.repo_coverage(view.repo_haircut, released, cash=-action.cash)
         if not _covered(cov):
@@ -1057,9 +1337,9 @@ class ContractRules:
         line = _ineligible(action.deliver, repo_haircuts(self.config, view.repo_haircut))
         if line is not None:
             return RuleResult.reject(f"{line} is not eligible for the repo pool")
-        missing = _not_held(view, action.release, REPO_POOL)
+        missing = _not_held(view, action.release, REPO_POOL, "release")
         if missing is not None:
-            return RuleResult.reject(missing)
+            return missing
         moved = _merge(_quantity_map(action.deliver), _quantity_map(action.release, -1.0))
         cov = view.repo_coverage(view.repo_haircut, moved)
         if not _covered(cov):
@@ -1086,8 +1366,11 @@ class ContractRules:
             return RuleResult.reject(status)
         room = status.available - view.drawn_today()
         if action.amount > room + VALIDATION_TOLERANCE:
-            return RuleResult.reject(
-                f"drawing {action.amount!r} exceeds the standby amount available {room!r}"
+            return RuleResult.exceeds(
+                f"drawing {action.amount!r} exceeds the standby amount available {room!r}",
+                "standby limit",
+                "amount",
+                room,
             )
         line = _ineligible(action.collateral, standby_haircuts(self.config))
         if line is not None:
@@ -1095,8 +1378,11 @@ class ContractRules:
         delivered = _quantity_map(action.collateral)
         cov = view.standby_coverage(delivered, secured=action.amount, drawn=action.amount)
         if not _covered(cov):
-            return RuleResult.reject(
-                "the collateral delivered does not cover the standby draw: " + _short(cov)
+            return RuleResult.exceeds(
+                "the collateral delivered does not cover the standby draw: " + _short(cov),
+                "draw the collateral covers, equity within its share",
+                "amount",
+                action.amount + cov.surplus,
             )
         return RuleResult.accept(
             resource_claim(action),
@@ -1108,16 +1394,25 @@ class ContractRules:
             return RuleResult.reject("not a standby repayment")
         drawn = view.standby_drawn()
         if action.amount > drawn + VALIDATION_TOLERANCE:
-            return RuleResult.reject(
-                f"repaying {action.amount!r} exceeds the standby amount drawn {drawn!r}"
+            return RuleResult.exceeds(
+                f"repaying {action.amount!r} exceeds the standby amount drawn {drawn!r}",
+                "standby amount drawn",
+                "amount",
+                drawn,
             )
         released = _quantity_map(action.release, -1.0)
         if action.release or action.release_cash:
-            missing = _not_held(view, action.release, STANDBY_POOL)
+            missing = _not_held(view, action.release, STANDBY_POOL, "release")
             if missing is not None:
-                return RuleResult.reject(missing)
-            if action.release_cash > view.cash_held(STANDBY_POOL) + VALIDATION_TOLERANCE:
-                return RuleResult.reject("the cash released exceeds the standby cash margin held")
+                return missing
+            held = view.cash_held(STANDBY_POOL)
+            if action.release_cash > held + VALIDATION_TOLERANCE:
+                return RuleResult.exceeds(
+                    "the cash released exceeds the standby cash margin held",
+                    "standby cash margin held",
+                    "release_cash",
+                    held,
+                )
             cov = view.standby_coverage(
                 released, secured=-action.amount, drawn=-action.amount, cash=-action.release_cash
             )
@@ -1156,11 +1451,17 @@ class ContractRules:
     def _release_standby(self, action: Action, view: DecisionView) -> RuleResult:
         if not isinstance(action, ReleaseStandby):
             return RuleResult.reject("not a standby release")
-        if action.cash > view.cash_held(STANDBY_POOL) + VALIDATION_TOLERANCE:
-            return RuleResult.reject("the cash released exceeds the standby cash margin held")
-        missing = _not_held(view, action.securities, STANDBY_POOL)
+        held = view.cash_held(STANDBY_POOL)
+        if action.cash > held + VALIDATION_TOLERANCE:
+            return RuleResult.exceeds(
+                "the cash released exceeds the standby cash margin held",
+                "standby cash margin held",
+                "cash",
+                held,
+            )
+        missing = _not_held(view, action.securities, STANDBY_POOL, "securities")
         if missing is not None:
-            return RuleResult.reject(missing)
+            return missing
         released = _quantity_map(action.securities, -1.0)
         cov = view.standby_coverage(released, cash=-action.cash)
         if not _covered(cov):
@@ -1201,11 +1502,17 @@ class ContractRules:
         if action.dealer not in view.dealers:
             return RuleResult.reject(f"no agreement with {action.dealer!r}")
         location = custodian(action.dealer)
-        if action.cash > view.cash_held(location) + VALIDATION_TOLERANCE:
-            return RuleResult.reject("the cash released exceeds the cash independent amount")
-        missing = _not_held(view, action.securities, location)
+        held = view.cash_held(location)
+        if action.cash > held + VALIDATION_TOLERANCE:
+            return RuleResult.exceeds(
+                "the cash released exceeds the cash independent amount",
+                "cash independent amount held",
+                "cash",
+                held,
+            )
+        missing = _not_held(view, action.securities, location, "securities")
         if missing is not None:
-            return RuleResult.reject(missing)
+            return missing
         released = _quantity_map(action.securities, -1.0)
         cov = view.ia_coverage(action.dealer, released, cash=-action.cash)
         if not _covered(cov):
@@ -1227,9 +1534,12 @@ class ContractRules:
         if action.line == view.equity_line and view.equity_daily_limit is not None:
             room = view.equity_daily_limit - view.equity_sold_today()
             if action.quantity > room + QUANTITY_TOLERANCE:
-                return RuleResult.reject(
+                return RuleResult.exceeds(
                     f"selling {action.quantity!r} of {action.line} exceeds the equity daily "
-                    f"sale limit remaining, {room!r}"
+                    f"sale limit remaining, {room!r}",
+                    "equity daily sale limit",
+                    "quantity",
+                    room,
                 )
         return RuleResult.accept(resource_claim(action))
 
@@ -1240,9 +1550,17 @@ class ContractRules:
             return RuleResult.reject("the repo terms do not allow an unwind of pledged collateral")
         if action.line not in view.treasury_lines:
             return RuleResult.reject(f"{action.line} is not a Treasury of the repo pool")
-        missing = _not_held(view, (SecurityQuantity(action.line, action.quantity),), REPO_POOL)
+        lag = self.config.repo.unwind_settlement_lag_days
+        if lag != UNWIND_SETTLEMENT_LAG_DAYS:
+            return RuleResult.reject(
+                f"an unwind settles on the next business day under the contract; a "
+                f"settlement lag of {lag} business days is not valued"
+            )
+        missing = _not_held(
+            view, (SecurityQuantity(action.line, action.quantity),), REPO_POOL, "quantity"
+        )
         if missing is not None:
-            return RuleResult.reject(missing)
+            return missing
         status = view.standby_status()
         dues = view.lender_dues_next(
             standby_principal_due=status is not None and not status.in_force
@@ -1251,8 +1569,8 @@ class ContractRules:
         overnight = 0.0 if overnight_account is None else view.pro_forma_balance(overnight_account)
         before = view.unwind_proceeds_accepted()
         proceeds = action.quantity * view.unwind_net_per_unit(action.line)
-        repo_before, standby_before = apply_unwind_proceeds(before, dues, overnight)
-        repo_after, standby_after = apply_unwind_proceeds(before + proceeds, dues, overnight)
+        repo_before, standby_before = view.apply_unwind_proceeds(before, dues, overnight)
+        repo_after, standby_after = view.apply_unwind_proceeds(before + proceeds, dues, overnight)
         repo_applied = repo_after - repo_before
         standby_applied = standby_after - standby_before
         removed = {action.line: -action.quantity}
@@ -1288,6 +1606,27 @@ def contract_rules(config: FundConfig) -> dict[str, ActionRule]:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckedAction:
+    """Validation of one action with the form in which it is executed.
+
+    Attributes:
+        validation: Acceptance or rejection with its reason.
+        executed: The action as accepted: the proposal clipped to its contractual bounds;
+            the proposal itself when rejected or not clipped.
+        clips: Every clip made, in order.
+    """
+
+    validation: Validation
+    executed: Action
+    clips: tuple[Clip, ...] = ()
+
+    @property
+    def accepted(self) -> bool:
+        """True when the action may be executed, in its executed form."""
+        return self.validation.accepted
+
+
+@dataclass(frozen=True, slots=True)
 class ValidatedAction:
     """One proposed action and its validation.
 
@@ -1295,11 +1634,21 @@ class ValidatedAction:
         sequence: Position in the proposal, from zero.
         action: The action proposed.
         validation: Acceptance or rejection with its reason.
+        executed: The action as accepted, clipped to its contractual bounds; the proposal
+            when not clipped or when rejected.
+        clips: Clips made to the proposal.
     """
 
     sequence: int
     action: Action
     validation: Validation
+    executed: Action | None = None
+    clips: tuple[Clip, ...] = ()
+
+    @property
+    def accepted_action(self) -> Action:
+        """The action to execute when accepted."""
+        return self.action if self.executed is None else self.executed
 
     def as_record(self) -> dict[str, PlainValue]:
         """Plain-data form."""
@@ -1308,6 +1657,8 @@ class ValidatedAction:
             "action": self.action.as_record(),
             "accepted": self.validation.accepted,
             "reason": self.validation.reason,
+            "executed": self.accepted_action.as_record(),
+            "clips": [clip.as_record() for clip in self.clips],
         }
 
 
@@ -1325,8 +1676,14 @@ class DecisionValidation:
 
     @property
     def accepted(self) -> tuple[Action, ...]:
-        """Accepted actions, in the order proposed."""
-        return tuple(entry.action for entry in self.entries if entry.validation.accepted)
+        """Accepted actions in their executed form, clipped where a clip was made, in the
+        order proposed."""
+        return tuple(entry.accepted_action for entry in self.entries if entry.validation.accepted)
+
+    @property
+    def clips(self) -> tuple[Clip, ...]:
+        """Every clip made at the decision, in the order proposed."""
+        return tuple(clip for entry in self.entries for clip in entry.clips)
 
     @property
     def rejected(self) -> tuple[ValidatedAction, ...]:
@@ -1375,8 +1732,22 @@ class ActionValidator:
         return DecisionView(observation, self.config, self.grid)
 
     def check(self, action: Action, view: DecisionView) -> Validation:
-        """Validate one action after those already accepted in ``view``; an accepted action
-        is recorded in the view with its claim and changes.
+        """Validate one action after those already accepted in ``view``; ``check_action``
+        without the action executed and its clips."""
+        return self.check_action(action, view).validation
+
+    def check_action(self, action: Action, view: DecisionView) -> CheckedAction:
+        """Validate one action after those already accepted in ``view``, clipping it to
+        every contractual bound it exceeds by at most ``CLIP_TOLERANCE``.
+
+        The contract rule is applied first, then the joint check of free cash and of the
+        unflagged quantity at each location. An action that exceeds a bound the rule or
+        the joint check states (cash, inventory, the lender cap, the standby limit, the
+        draw or borrowing its collateral covers, the equity sale limit, the equity
+        concentration limit) is reduced to the bound, and checked again, when the field's
+        total reduction stays within ``CLIP_TOLERANCE``; each reduction is recorded as a
+        clip. A larger excess is a rejection. An accepted action is recorded in the view
+        with its claim and changes, in its executed form.
 
         Raises:
             ActionError: If ``action`` is not an Action or a rule returns no RuleResult.
@@ -1385,39 +1756,84 @@ class ActionValidator:
             raise ActionError(f"a proposal is an Action, got {action!r}")
         rule = self._rules.get(action.kind)
         if rule is None:
-            return Validation.reject(f"no contract rule covers {action.kind} actions")
-        result = rule.check(action, view)
-        if not isinstance(result, RuleResult):
-            raise ActionError(f"the {action.kind} rule returned no RuleResult")
-        if not result.validation.accepted:
-            return result.validation
-        claim = (
-            resource_claim(action)
-            if ACTION_TYPES.get(action.kind) is type(action)
-            else result.validation.claim
-        )
-        for change in result.changes:
-            view.pending.record(change)
-        cash = view.cash_claimed + claim.cash
-        if cash > view.observation.free_cash + NEGATIVE_TOLERANCE:
-            return Validation.reject(
-                f"the accepted actions jointly need {cash!r} of free cash, "
-                f"{view.observation.free_cash!r} is available"
+            return CheckedAction(
+                Validation.reject(f"no contract rule covers {action.kind} actions"), action
             )
+        current = action
+        clips: list[Clip] = []
+        for _ in range(_CLIP_ROUNDS):
+            result = rule.check(current, view)
+            if not isinstance(result, RuleResult):
+                raise ActionError(f"the {action.kind} rule returned no RuleResult")
+            claim = ResourceClaim()
+            outcome: Validation | tuple[Bound, str]
+            if not result.validation.accepted:
+                if result.bound is None:
+                    outcome = result.validation
+                else:
+                    outcome = (result.bound, result.validation.reason)
+            else:
+                claim = (
+                    resource_claim(current)
+                    if ACTION_TYPES.get(current.kind) is type(current)
+                    else result.validation.claim
+                )
+                outcome = self._joint(current, claim, view)
+            if isinstance(outcome, Validation):
+                if not outcome.accepted:
+                    return CheckedAction(outcome, action, tuple(clips))
+                for change in result.changes:
+                    view.pending.record(change)
+                view.record(current, claim)
+                return CheckedAction(Validation.accept(claim), current, tuple(clips))
+            bound, reason = outcome
+            clipped = _clipped(action, current, bound)
+            if clipped is None:
+                return CheckedAction(Validation.reject(reason), action, tuple(clips))
+            current, clip = clipped
+            clips.append(clip)
+        return CheckedAction(
+            Validation.reject("the action does not meet its contractual bounds when clipped"),
+            action,
+            tuple(clips),
+        )
+
+    @staticmethod
+    def _joint(
+        action: Action, claim: ResourceClaim, view: DecisionView
+    ) -> Validation | tuple[Bound, str]:
+        """Joint check of free cash and unflagged quantities: acceptance, a rejection, or
+        the bound of the field a clip would meet with the reason for it."""
+        free = view.observation.free_cash
+        cash = view.cash_claimed + claim.cash
+        if cash > free + NEGATIVE_TOLERANCE:
+            reason = (
+                f"the accepted actions jointly need {cash!r} of free cash, {free!r} is available"
+            )
+            if isinstance(action, Repay | RepayStandby):
+                return Bound("free cash", "amount", action.amount - (cash - free)), reason
+            return Validation.reject(reason)
         needed: dict[tuple[str, Location], float] = {}
         for line, location, quantity in claim.securities:
             needed[(line, location)] = needed.get((line, location), 0.0) + quantity
-        short = [
-            f"{line} at {location.label()}"
-            for (line, location), quantity in needed.items()
-            if view.quantity_claimed.get((line, location), 0.0) + quantity
-            > view.unflagged(line, location) + QUANTITY_TOLERANCE
-        ]
+        short: list[str] = []
+        for (line, location), quantity in needed.items():
+            excess = (
+                view.quantity_claimed.get((line, location), 0.0)
+                + quantity
+                - view.unflagged(line, location)
+            )
+            if excess > QUANTITY_TOLERANCE:
+                field = _claim_field(action, location)
+                reason = f"the accepted actions jointly need more of {line} at {location.label()}"
+                if field is not None:
+                    bound = Bound(f"{location.label()} holding", field, quantity - excess, line)
+                    return bound, reason
+                short.append(f"{line} at {location.label()}")
         if short:
             return Validation.reject(
                 f"the accepted actions jointly need more of {', '.join(short)}"
             )
-        view.record(action, claim)
         return Validation.accept(claim)
 
     def validate(self, observation: Observation, actions: Sequence[Action]) -> DecisionValidation:
@@ -1429,11 +1845,15 @@ class ActionValidator:
         if isinstance(actions, str | bytes) or not isinstance(actions, Sequence):
             raise ActionError("a policy proposes a sequence of actions")
         view = self.view(observation)
-        entries = tuple(
-            ValidatedAction(sequence, action, self.check(action, view))
-            for sequence, action in enumerate(tuple(actions))
-        )
-        return DecisionValidation(observation.day, entries)
+        entries: list[ValidatedAction] = []
+        for sequence, action in enumerate(tuple(actions)):
+            checked = self.check_action(action, view)
+            entries.append(
+                ValidatedAction(
+                    sequence, action, checked.validation, checked.executed, checked.clips
+                )
+            )
+        return DecisionValidation(observation.day, tuple(entries))
 
 
 class ValidatedPolicy:

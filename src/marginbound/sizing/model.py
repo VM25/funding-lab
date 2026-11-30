@@ -81,8 +81,11 @@ free eligible securities can meet is set aside for that delivery).
 Stated simplifications, also carried by every output (``SIMPLIFICATIONS``): linear
 valuation; no interest, fees or coupons (the equity carry is omitted with them); no
 rounding of transfers; no release of excess collateral; no dealer default; a constant
-overnight rate; margin received and posted netted per dealer. The model is an
-approximate cross-check of liquidity demands, not a simulation of the full contract set.
+overnight rate; margin received and posted netted per dealer; the standby equity share
+applied to each new draw, so that equity already pledged with earlier draws backed by
+Treasuries never supports a later draw (the contract applies the share to the whole amount
+drawn, which can allow a larger draw). The model is an approximate cross-check of
+liquidity demands, not a simulation of the full contract set.
 """
 
 from __future__ import annotations
@@ -122,6 +125,7 @@ SIMPLIFICATIONS: Final = (
     "no dealer default",
     "constant overnight rate",
     "margin received and posted netted per dealer",
+    "standby equity share limit applied to each new draw, not to the whole amount drawn",
 )
 """Stated simplifications of the first-order model, reported with every output."""
 
@@ -404,7 +408,10 @@ def _standby_draw_capacity(
     """Largest new draw the available collateral supports under the equity share limit.
 
     A draw ``d`` needs ``T + min(E, s d) >= d`` with ``T`` and ``E`` the post-haircut values
-    of Treasuries and equity, so ``d <= min(T / (1 - s), T + E)``.
+    of Treasuries and equity, so ``d <= min(T / (1 - s), T + E)``. The share ``s`` is
+    applied to the new draw alone, a stated simplification: under the contract equity
+    counts for up to ``s`` of the whole amount drawn, so the headroom left by earlier draws
+    backed by Treasuries can support a later draw in equity.
     """
     units = _standby_units(book, prices)
     treasury = np.sum(available[:, : book.n_treasury] * units[:, : book.n_treasury], axis=1)

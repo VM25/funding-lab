@@ -49,6 +49,10 @@ from marginbound.funding.actions import (
     INCREMENTAL,
     SALES,
     STANDBY,
+    Borrow,
+    DrawStandby,
+    Repay,
+    Sell,
     Unwind,
     borrow,
     draw_standby,
@@ -248,7 +252,7 @@ def test_borrowing_within_the_uncommitted_capacity() -> None:
     observation = observe(1)
     collateral = [("T2", 20.0 / 0.95)]
     assert _check(observation, borrow(20.0, collateral))[0][0]
-    accepted, reason = _check(observation, borrow(20.000001, [("T2", 21.1)]))[0]
+    accepted, reason = _check(observation, borrow(20.0001, [("T2", 21.1)]))[0]
     assert not accepted and "exceeds the uncommitted capacity 20.0" in reason
     first, second = _check(observation, borrow(15.0, [("T2", 16.0)]), borrow(6.0, [("T5", 7.0)]))
     assert first[0] and not second[0] and "capacity 5.0" in second[1]
@@ -483,3 +487,76 @@ def test_claims_follow_the_vocabulary() -> None:
     validation = ActionValidator(plain_config()).check(repay("overnight", 2.0), view)
     assert validation.claim == ResourceClaim(2.0, ())
     assert view.free_cash_available == 8.0
+
+
+# Clipping to contractual bounds -------------------------------------------------------------
+
+
+def test_an_action_beyond_a_bound_by_at_most_the_clip_tolerance_is_clipped() -> None:
+    """Borrowing 20.000004 against a capacity of 20 exceeds it by 4e-6, within the clip
+    tolerance of 1e-5: it is accepted at 20 with the clip recorded. 20.00002 exceeds it by
+    2e-5 and is rejected."""
+    observation = observe(1)
+    validator = ActionValidator(plain_config())
+    result = validator.validate(observation, [borrow(20.000004, [("T2", 21.1)])])
+    (entry,) = result.entries
+    assert entry.validation.accepted
+    executed = entry.accepted_action
+    assert isinstance(executed, Borrow) and executed.amount == pytest.approx(20.0, abs=1e-12)
+    (clip,) = result.clips
+    assert (clip.bound, clip.field) == ("uncommitted capacity", "amount")
+    assert clip.amount == pytest.approx(4e-6, abs=1e-12)
+    assert result.accepted == (executed,)
+    assert entry.as_record()["clips"] == [clip.as_record()]
+    rejected = validator.validate(observation, [borrow(20.00002, [("T2", 21.1)])])
+    assert not rejected.entries[0].validation.accepted and rejected.clips == ()
+
+
+def test_a_sale_beyond_the_free_quantity_is_clipped_to_it() -> None:
+    """24 of T2 are free: a sale of 24.000005 is clipped to 24; a pledge of 24.00002 is
+    rejected."""
+    observation = observe(1)
+    validator = ActionValidator(plain_config())
+    result = validator.validate(observation, [sell("T2", 24.000005)])
+    executed = result.entries[0].accepted_action
+    assert isinstance(executed, Sell) and executed.quantity == pytest.approx(24.0, abs=1e-12)
+    assert [(c.bound, c.field, c.line) for c in result.clips] == [
+        ("free holding", "quantity", "T2")
+    ]
+    pledged = validator.validate(observation, [pledge(REPO_POOL, [("T2", 24.00002)])])
+    assert not pledged.entries[0].validation.accepted
+
+
+def test_a_repayment_beyond_free_cash_is_clipped_to_it() -> None:
+    """Free cash 10: repaying 10.000003 of the overnight tranche is clipped to 10."""
+    observation = observe(1)
+    result = ActionValidator(plain_config()).validate(observation, [repay("overnight", 10.000003)])
+    executed = result.entries[0].accepted_action
+    assert isinstance(executed, Repay) and executed.amount == pytest.approx(10.0, abs=1e-12)
+    assert [(c.bound, c.field) for c in result.clips] == [("free cash", "amount")]
+
+
+def test_a_draw_beyond_what_its_collateral_covers_is_clipped() -> None:
+    """A standby draw of 1 against 1 / 0.93 - 5e-6 of T2 is short by about 4.7e-6 after the
+    7% haircut: the draw is clipped to what the collateral covers."""
+    observation = observe(2, components=[standby_terms()])
+    quantity = 1.0 / 0.93 - 5e-6
+    result = ActionValidator(plain_config()).validate(
+        observation, [draw_standby(1.0, [("T2", quantity)])]
+    )
+    entry = result.entries[0]
+    assert entry.validation.accepted
+    executed = entry.accepted_action
+    assert isinstance(executed, DrawStandby)
+    assert executed.amount == pytest.approx(quantity * 0.93, abs=1e-12)
+    assert [c.field for c in result.clips] == ["amount"]
+
+
+def test_a_validated_policy_proposes_the_clipped_action() -> None:
+    def rule(observation: Observation) -> list[Action]:
+        return [sell("T2", 24.000005)] if observation.day == 1 else []
+
+    validator = ActionValidator(plain_config())
+    policy = ValidatedPolicy(RecordingPolicy(rule), validator)
+    (decided,) = policy.decide(observe(1))
+    assert isinstance(decided, Sell) and decided.quantity == pytest.approx(24.0, abs=1e-12)

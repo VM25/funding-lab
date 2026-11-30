@@ -37,6 +37,7 @@ from policies_testing import (
     RecordingPolicy,
     cash_obligation,
     config_with,
+    decisions,
     observe,
     open_plain_funding,
     plain_config,
@@ -47,6 +48,7 @@ from policies_testing import (
 )
 
 from marginbound.funding.actions import (
+    Borrow,
     DrawStandby,
     PledgeIndependentAmount,
     PledgeRepo,
@@ -57,7 +59,7 @@ from marginbound.funding.actions import (
     Unwind,
     borrow,
 )
-from marginbound.institution.accounts import Account, AccountType
+from marginbound.institution.accounts import FREE_CASH, Account, AccountType
 from marginbound.institution.inventory import FREE
 from marginbound.policies import (
     UNWIND_ORDER,
@@ -65,6 +67,7 @@ from marginbound.policies import (
     DecisionDraft,
     NoSalesPolicy,
     PolicyName,
+    UncommittedForecast,
     WaterfallPolicy,
     margin_receipts,
     pledge_order,
@@ -457,3 +460,63 @@ def test_rule_policies_are_deterministic_and_pass_the_validator() -> None:
             for observation, actions in zip(recorder.observations, recorder.decisions, strict=True):
                 result = validator.validate(observation, actions)
                 assert len(result.accepted) == len(actions)
+
+
+# Forecasting sensitivity: no uncommitted rollover beyond today ----------------------------
+
+
+def test_no_uncommitted_rollover_beyond_today_counts_the_overnight_tranche_as_due() -> None:
+    """Day 3 of the plain path: the overnight tranche of 16 is rolled at today's fraction of
+    1 in the base forecast, so tomorrow needs nothing. Under the sensitivity none of it is
+    assumed rolled: tomorrow's lender dues are 16 against 10 of cash, and the shortfall of
+    6 is raised by selling T2."""
+    observation = observe(3)
+    base = WaterfallPolicy(plain_config())
+    stressed = WaterfallPolicy(plain_config(), uncommitted_forecast=UncommittedForecast.NO_ROLLOVER)
+    assert base.forecast(DecisionDraft(base.validator, observation)).shortfall == 0.0
+    forecast = stressed.forecast(DecisionDraft(stressed.validator, observation))
+    assert math.isclose(forecast.lender_dues, 16.0, abs_tol=TOL)
+    assert math.isclose(forecast.shortfall, 6.0, abs_tol=TOL)
+    assert not _of(base.decide(observation), Sell)
+    sale = _single(stressed.decide(observation), Sell)
+    assert sale.line == "T2" and math.isclose(sale.quantity, 6.0, abs_tol=TOL)
+
+
+def test_no_rollover_counts_incremental_borrowing_as_due_tomorrow() -> None:
+    """With 3 of incremental borrowing outstanding at an availability of 1, the base
+    forecast assumes it rolls; under the sensitivity it is due tomorrow with the overnight
+    tranche: lender dues of 16 + 3 = 19."""
+    observation = with_state(observe(3), balances={Account(AccountType.INCREMENTAL_BORROWING): 3.0})
+    base = WaterfallPolicy(plain_config())
+    stressed = rule_policy(PolicyName.WATERFALL, plain_config(), uncommitted_forecast="no_rollover")
+    assert stressed.uncommitted_forecast is UncommittedForecast.NO_ROLLOVER
+    assert base.forecast(DecisionDraft(base.validator, observation)).lender_dues == 0.0
+    dues = stressed.forecast(DecisionDraft(stressed.validator, observation)).lender_dues
+    assert math.isclose(dues, 19.0, abs_tol=TOL)
+    with pytest.raises(ActionError):
+        rule_policy(PolicyName.WATERFALL, plain_config(), uncommitted_forecast="sometimes")
+
+
+def test_no_rollover_gives_the_restoration_borrowing_no_rollover_credit() -> None:
+    """Free cash 6 on day 3: the borrowed buffer restores the 4 missing by borrowing and, at
+    an availability of 1, expects it rolled, so it sells nothing. Under the sensitivity the
+    restoration borrowing and the overnight tranche are both due tomorrow, so it also
+    sells."""
+    observation = with_state(observe(3), balances={FREE_CASH: 6.0})
+    base = rule_policy(PolicyName.BORROWED_BUFFER, plain_config()).decide(observation)
+    stressed = rule_policy(
+        PolicyName.BORROWED_BUFFER, plain_config(), uncommitted_forecast="no_rollover"
+    ).decide(observation)
+    assert math.isclose(_single(base, Borrow).amount, 4.0, abs_tol=TOL)
+    assert not _of(base, Sell)
+    assert _of(stressed, Borrow) and _of(stressed, Sell)
+
+
+@pytest.mark.parametrize("regime", ["tightened", "severe"])
+def test_the_sensitivity_changes_decisions_under_stress(regime: str) -> None:
+    base = decisions(WaterfallPolicy(plain_config()).decide, regime=regime)
+    stressed = decisions(
+        WaterfallPolicy(plain_config(), uncommitted_forecast="no_rollover").decide,
+        regime=regime,
+    )
+    assert base != stressed
