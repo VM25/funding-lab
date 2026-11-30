@@ -44,6 +44,7 @@ from optimiser_testing import (
     with_requirement,
 )
 
+import marginbound.policies.optimised as optimised_module
 import marginbound.policies.plantypes as pt
 from marginbound.config.schema import RoundingDirection
 from marginbound.funding.actions import (
@@ -52,6 +53,9 @@ from marginbound.funding.actions import (
     PledgeIndependentAmount,
     PledgeRepo,
     PledgeStandby,
+    ReleaseIndependentAmount,
+    ReleaseRepo,
+    ReleaseStandby,
     SecurityQuantity,
     Sell,
     Substitute,
@@ -62,6 +66,7 @@ from marginbound.policies.lexicographic import solve_plan
 from marginbound.policies.optimised import (
     ACTION_FLOOR,
     ROLLING_HORIZON,
+    PlanComputationError,
     RollingHorizonPolicy,
     RollingHorizonSettings,
     RoundedDecision,
@@ -69,6 +74,7 @@ from marginbound.policies.optimised import (
     cure_variants,
     day_zero_actions,
     round_decision,
+    rounded_release,
 )
 from marginbound.policies.plantypes import (
     CUSHION,
@@ -89,6 +95,7 @@ from marginbound.simulation import (
     run_standard,
     standard_policy,
 )
+from marginbound.simulation.errors import ComputationalError, OptimiserError
 from marginbound.simulation.obligations import ObligationKind
 from marginbound.simulation.policy import Action, Observation
 
@@ -136,11 +143,13 @@ def _free(inputs: pt.PlanningInputs) -> dict[str, float]:
 
 def test_rounding_directions_on_the_grid() -> None:
     """Sales, unwinds, substitutions out, borrowing and draws down; substitutions in,
-    pledges and cash delivered up; values at or below the noise floor are not acted on."""
+    pledges and cash delivered up; values at or below the noise floor are not acted on.
+    Notes are rounded on a grid of 1e-6 units; the equity unit, worth 100, on a grid of
+    1e-8 units, worth 1e-6."""
     inputs = reference_inputs()
     decision = _decision(
         pledges={(STANDBY_POOL, "T2"): 0.1000004, (CUSTODIAN_A, "T2"): 5e-10},
-        sales={"T5": 1.2345675, EQUITY: 0.0300009},
+        sales={"T5": 1.2345675, EQUITY: 0.030000905},
         unwinds={"T10": 2.0000009},
         substitute_in={"T2": 3.0000001},
         substitute_out={"T5": 2.9999999},
@@ -149,7 +158,7 @@ def test_rounding_directions_on_the_grid() -> None:
         draw=1.0000000004,
     )
     rounded = round_decision(inputs, decision, _free(inputs))
-    assert rounded.sales == {"T5": pytest.approx(1.234567, abs=1e-15), EQUITY: 0.030000}
+    assert rounded.sales == {"T5": 1.234567, EQUITY: 0.0300009}
     assert rounded.unwinds == {"T10": pytest.approx(2.0, abs=1e-15)}
     assert rounded.substitute_out == {"T5": pytest.approx(2.999999, abs=1e-15)}
     assert rounded.substitute_in == {"T2": pytest.approx(3.000001, abs=1e-15)}
@@ -564,3 +573,104 @@ def test_round_to_grid_matches_the_family_directions() -> None:
         {name: -0.0 for name in pt.variable_names(reference_inputs())},
     )
     assert math.copysign(1.0, zero.borrow) == 1.0 and math.copysign(1.0, zero.draw) == 1.0
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("defect"),
+        AttributeError("defect"),
+        AssertionError("defect"),
+        NotImplementedError("defect"),
+        ValueError("defect"),
+        KeyError("defect"),
+        ZeroDivisionError("defect"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_an_undeclared_exception_while_planning_is_a_computational_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Any exception the planning code does not declare is a failure to compute: it is
+    raised as a ``PlanComputationError``, a ``ComputationalError`` (status
+    ``computational_error``), never escapes the policy untyped and is never reported as an
+    optimiser outcome."""
+    observation = _first_observation()
+
+    def failing(*args: object, **kwargs: object) -> pt.PlanningInputs:
+        raise error
+
+    monkeypatch.setattr(optimised_module, "planning_inputs", failing)
+    with pytest.raises(PlanComputationError) as raised:
+        _policy("plain").plan(observation)
+    assert isinstance(raised.value, ComputationalError)
+    assert not isinstance(raised.value, OptimiserError)
+    assert type(error).__name__ in str(raised.value)
+    assert raised.value.__cause__ is error
+
+
+def test_a_declared_planning_error_stays_an_optimiser_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observation = _first_observation()
+
+    def failing(*args: object, **kwargs: object) -> pt.PlanningInputs:
+        raise pt.PlanningInputError("inputs cannot be valued")
+
+    monkeypatch.setattr(optimised_module, "planning_inputs", failing)
+    with pytest.raises(pt.PlanningInputError):
+        _policy("plain").plan(observation)
+
+
+def test_the_decision_record_keeps_the_solve_diagnostics() -> None:
+    """Every variant of a decision keeps its stage statuses, iterations, reconciliation
+    gaps and the largest residual of every stage's point, in the decision record."""
+    decision = _policy("plain").plan(_first_observation())
+    record = decision.as_record()
+    variants = record["variants"]
+    assert isinstance(variants, list) and variants
+    for variant, kept in zip(variants, decision.variants, strict=True):
+        assert isinstance(variant, dict)
+        solve = variant["solve"]
+        assert isinstance(solve, dict)
+        stages = list(kept.solution.stage_values)
+        gaps = solve["reconciliation_gaps"]
+        assert isinstance(gaps, dict) and list(gaps) == stages
+        assert all(isinstance(g, float) and g <= pt.CHECK_TOLERANCE for g in gaps.values())
+        residuals = solve["stage_residuals"]
+        assert isinstance(residuals, dict) and list(residuals) == stages
+        solves = solve["stages"]
+        assert isinstance(solves, list)
+        entries = [entry for entry in solves if isinstance(entry, dict)]
+        assert [entry["stage"] for entry in entries] == stages
+        for entry in entries:
+            iterations = entry["iterations"]
+            assert entry["status"] == "optimal"
+            assert isinstance(iterations, int) and iterations >= 0
+        assert solve["max_residual"] == kept.solution.max_residual
+        assert solve["first_attempt"] is None
+
+
+def test_releases_are_rounded_down_on_the_grid() -> None:
+    """Notes on 1e-6 units, the equity unit on its grid of 1e-8 units and cash on 1e-6
+    USD millions, all down; items rounding to zero are left out; a release with nothing
+    left is not proposed."""
+    grid = {"T2": pt.GRID_STEPS, "T5": pt.GRID_STEPS, EQUITY: pt.quantity_grid_steps(100.0)}
+    proposed = ReleaseRepo(
+        (SecurityQuantity("T5", 2.024327751767084), SecurityQuantity("T2", 4e-7)), 0.30000079
+    )
+    rounded = rounded_release(proposed, grid)
+    assert isinstance(rounded, ReleaseRepo)
+    assert rounded.securities == (SecurityQuantity("T5", 2.024327),)
+    assert rounded.cash == 0.3
+    custodian_release = ReleaseIndependentAmount(
+        "dealer_a", (SecurityQuantity("T2", 0.003061383262853464),)
+    )
+    rounded_ia = rounded_release(custodian_release, grid)
+    assert isinstance(rounded_ia, ReleaseIndependentAmount) and rounded_ia.dealer == "dealer_a"
+    assert rounded_ia.securities == (SecurityQuantity("T2", 0.003061),)
+    standby = ReleaseStandby((SecurityQuantity(EQUITY, 0.0123456789),))
+    rounded_standby = rounded_release(standby, grid)
+    assert isinstance(rounded_standby, ReleaseStandby)
+    assert rounded_standby.securities == (SecurityQuantity(EQUITY, 0.01234567),)
+    assert rounded_release(ReleaseRepo((SecurityQuantity("T2", 9e-7),), 5e-7), grid) is None

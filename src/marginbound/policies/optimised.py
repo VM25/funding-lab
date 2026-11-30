@@ -13,11 +13,14 @@ At each decision the policy
    independent check of every constraint; and keeps the variant that is best
    lexicographically, stage by stage, beyond the hold tolerance of each stage (the
    earlier variant on a tie);
-3. reads the day-0 decisions of that solution and rounds them on the ``ROUNDING_GRID``
-   towards feasibility: sales, unwinds, substitutions out, borrowing and draws down;
-   pledges, substitutions in and cash delivered against a deficit up, subject to the free
-   inventory left by the sales. Values at or below ``ACTION_FLOOR`` are solver noise and
-   are not acted on. The day-0 rows of the program already carry the ``CUSHION``;
+3. reads the day-0 decisions of that solution and rounds them on the grid towards
+   feasibility: sales, unwinds, substitutions out, borrowing and draws down; pledges,
+   substitutions in and cash delivered against a deficit up, subject to the free
+   inventory left by the sales. Amounts are rounded on ``ROUNDING_GRID`` USD millions and
+   quantities on the grid of their line (``quantity_grid_steps``: ``ROUNDING_GRID`` units
+   for a note, a grid worth ``ROUNDING_GRID`` for the equity unit). Values at or below
+   ``ACTION_FLOOR`` are solver noise and are not acted on. The day-0 rows of the program
+   already carry the ``CUSHION``;
 4. proposes the actions to the common validator in event order, each validated after
    those before it and clipped to every contractual bound it exceeds by at most the clip
    tolerance (a larger excess is a rejection, recorded and omitted):
@@ -35,12 +38,16 @@ At each decision the policy
    lender rolls (only amounts not rolled are repaid, as the obligations the lender
    notifies), and a release request for the excess above 2% of each location's
    requirement at the more conservative of today's terms and any change notified for the
-   next business day (the rule policies' ``release_excess``).
+   next business day (the rule policies' ``release_excess``), its quantities and cash
+   rounded down on the grid like every other executed action.
 
-Planned unmet amounts are never executed. A failure to compute the plan (inputs the
-program cannot value, a solve that is not optimal or fails its check) raises a
-``PlanningError``, an ``OptimiserError``: the path gets a computational status. Whether
-the fund fails is decided only by the event engine at a deadline.
+Planned unmet amounts are never executed. Inputs the program cannot value, a program
+that cannot be built, or a solve that is not optimal or fails its independent check
+raise a ``PlanningError``, an ``OptimiserError``: the path gets ``optimiser_error``. Any
+other exception raised while planning is a failure to compute, raised as a
+``PlanComputationError``, a ``ComputationalError``: the path gets
+``computational_error``. Either way the status is not financial. Whether the fund fails
+is decided only by the event engine at a deadline.
 
 The policy is a pure function of the observation, the configuration, the margin-forecast
 model and its settings. It keeps the record of every decision it takes for reporting; the
@@ -60,33 +67,44 @@ from typing import ClassVar, Final
 from marginbound.calibration.parameters import ParameterFile
 from marginbound.config.schema import FundConfig, RoundingDirection
 from marginbound.funding.actions import (
+    ReleaseIndependentAmount,
+    ReleaseRepo,
+    ReleaseStandby,
+    SecurityQuantity,
     Sell,
     Unwind,
     borrow,
     draw_standby,
+    location_of,
     pledge,
+    release,
     substitute,
 )
 from marginbound.institution.inventory import FREE, REPO_POOL, STANDBY_POOL, Location
 from marginbound.policies.forecast import UncommittedForecast
-from marginbound.policies.lexicographic import require_accepted, solve_lexicographic
+from marginbound.policies.lexicographic import (
+    LexicographicRun,
+    require_accepted,
+    solve_lexicographic,
+)
 from marginbound.policies.marginforecast import FULL_SAMPLE, MarginForecastModel
 from marginbound.policies.planning import PlanningSettings, planning_inputs
 from marginbound.policies.plantypes import (
     CUSHION,
+    GRID_STEPS,
     HOLD_ABSOLUTE,
     MARGIN_QUANTILE,
     PLANNING_DAYS,
     DayZeroCoverage,
     DayZeroDecision,
     ObjectiveSense,
-    PlanningError,
     PlanningInputs,
     PlanSolution,
     cure_candidates,
     day_zero_modes,
     hold_tolerance,
     location_token,
+    quantity_grid_steps,
     round_to_grid,
 )
 from marginbound.policies.program import build_program, jointly_curable
@@ -97,13 +115,14 @@ from marginbound.policies.validator import (
     DecisionValidation,
     ValidatedAction,
 )
-from marginbound.simulation.errors import SimulationError
+from marginbound.simulation.errors import ComputationalError, SimulationError
 from marginbound.simulation.plain import PlainValue
 from marginbound.simulation.policy import Action, Observation
 
 __all__ = [
     "ACTION_FLOOR",
     "ROLLING_HORIZON",
+    "PlanComputationError",
     "PlanVariant",
     "PlannedDecision",
     "RollingHorizonPolicy",
@@ -113,6 +132,7 @@ __all__ = [
     "cure_variants",
     "day_zero_actions",
     "round_decision",
+    "rounded_release",
 ]
 
 ROLLING_HORIZON: Final = "rolling_horizon"
@@ -123,7 +143,14 @@ acted on; well inside the solver's feasibility tolerance."""
 
 _DOWN: Final = RoundingDirection.DOWN
 _UP: Final = RoundingDirection.UP
-_COMPUTATION_ERRORS: Final = (ArithmeticError, LookupError, TypeError, ValueError)
+
+type ReleaseAction = ReleaseRepo | ReleaseStandby | ReleaseIndependentAmount
+
+
+class PlanComputationError(ComputationalError):
+    """Raised when computing a plan fails for a reason other than its inputs, its program
+    or its solve: an exception the planning code does not declare. The path gets
+    ``computational_error``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +212,11 @@ class PlanVariant:
         modes: Day-0 coverage mode of every location.
         solution: The accepted solution.
         seconds: Wall-clock time of the stage solves.
-        solves: Stages solved.
+        solves: Stages solved, those of a repeat with refined tolerances included.
+        diagnostics: Plain-data diagnostics of the lexicographic solve
+            (``LexicographicRun.diagnostics``): every stage solve with its status and
+            iterations, the reconciliation gap of every stage, the largest residual of
+            every stage's point and of the final point, the options and any first attempt.
     """
 
     cure: tuple[Location, ...]
@@ -193,6 +224,25 @@ class PlanVariant:
     solution: PlanSolution
     seconds: float
     solves: int
+    diagnostics: Mapping[str, PlainValue] = field(default_factory=dict, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "diagnostics", MappingProxyType(dict(self.diagnostics)))
+
+    @classmethod
+    def from_run(
+        cls,
+        cure: tuple[Location, ...],
+        modes: Mapping[Location, DayZeroCoverage],
+        run: LexicographicRun,
+    ) -> PlanVariant:
+        """The variant of an accepted lexicographic solve.
+
+        Raises:
+            SolverError: If the solve is not accepted.
+        """
+        solution = require_accepted(run.solution)
+        return cls(cure, modes, solution, run.seconds, run.solves, run.diagnostics())
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +349,7 @@ class PlannedDecision:
                     "solution": v.solution.as_record(),
                     "seconds": v.seconds,
                     "solves": v.solves,
+                    "solve": dict(v.diagnostics),
                 }
                 for v in self.variants
             ],
@@ -345,10 +396,18 @@ def better_solution(
 # Rounding -------------------------------------------------------------------------------
 
 
-def _rounded(value: float, direction: RoundingDirection) -> float:
+def _rounded(value: float, direction: RoundingDirection, steps: int = GRID_STEPS) -> float:
     if not value > ACTION_FLOOR:
         return 0.0
-    return round_to_grid(value, direction)
+    return round_to_grid(value, direction, steps)
+
+
+def _grids(inputs: PlanningInputs) -> Mapping[str, int]:
+    """Quantity grid of every line at the decision's last close."""
+    return {
+        line: quantity_grid_steps(price)
+        for line, price in zip(inputs.securities, inputs.prices, strict=True)
+    }
 
 
 def _positive(items: Iterable[tuple[str, float]]) -> Mapping[str, float]:
@@ -362,28 +421,36 @@ def round_decision(
 
     Sales, unwinds, substitutions out, borrowing and draws are rounded down; cash
     delivered against a deficit up; substitutions in and pledges up, subject to the free
-    quantity left by the sales. Deliveries of a line are allocated in declared order
-    (substitutions in, then pledges by location); where the free quantity does not allow
-    every delivery of the line to be rounded up, each keeps at least its unrounded
-    quantity (the program's deliveries fit the free quantity) and the rest of the line is
-    rounded up in order.
+    quantity left by the sales. Unwinds and substitutions out are taken from the repo-pool
+    quantity held at the decision, as the program's ``unwind_source`` rows require. Amounts
+    are rounded on ``ROUNDING_GRID`` and quantities on
+    the grid of their line (``quantity_grid_steps``). Deliveries of a line are allocated in
+    declared order (substitutions in, then pledges by location); where the free quantity
+    does not allow every delivery of the line to be rounded up, each keeps at least its
+    unrounded quantity (the program's deliveries fit the free quantity) and the rest of the
+    line is rounded up in order.
 
     Args:
         inputs: Planning inputs of the decision.
         decision: Day-0 decisions of the solution.
         free: Free quantity of each line available at the decision.
     """
-    sales = {line: _rounded(decision.sales.get(line, 0.0), _DOWN) for line in inputs.securities}
+    grid = _grids(inputs)
+    sales = {
+        line: _rounded(decision.sales.get(line, 0.0), _DOWN, grid[line])
+        for line in inputs.securities
+    }
     sales = {line: min(q, max(free.get(line, 0.0), 0.0)) for line, q in sales.items()}
     remaining = {line: max(free.get(line, 0.0) - sales[line], 0.0) for line in inputs.securities}
     unwinds: dict[str, float] = {}
     pooled: dict[str, float] = {}
+    pool = inputs.location_index(REPO_POOL) if inputs.has_location(REPO_POOL) else None
     for i, line in enumerate(inputs.treasuries):
-        held = inputs.pledged_quantity[i][inputs.location_index(REPO_POOL)]
-        unwinds[line] = min(_rounded(decision.unwinds.get(line, 0.0), _DOWN), held)
+        held = inputs.pledged_quantity[i][pool] if pool is not None else 0.0
+        unwinds[line] = min(_rounded(decision.unwinds.get(line, 0.0), _DOWN, grid[line]), held)
         pooled[line] = max(held - unwinds[line], 0.0)
     out = {
-        line: min(_rounded(decision.substitute_out.get(line, 0.0), _DOWN), pooled[line])
+        line: min(_rounded(decision.substitute_out.get(line, 0.0), _DOWN, grid[line]), pooled[line])
         for line in inputs.treasuries
     }
     into: dict[str, float] = {}
@@ -398,7 +465,7 @@ def round_decision(
         raw = [value if value > ACTION_FLOOR else 0.0 for _, value in deliveries]
         for k, (location, _) in enumerate(deliveries):
             later = math.fsum(raw[k + 1 :])
-            quantity = min(_rounded(raw[k], _UP), max(remaining[line] - later, raw[k]))
+            quantity = min(_rounded(raw[k], _UP, grid[line]), max(remaining[line] - later, raw[k]))
             quantity = min(quantity, remaining[line])
             remaining[line] -= quantity
             if location is None:
@@ -428,9 +495,10 @@ def _split(
     quantities: Sequence[tuple[str, float]],
     unit_values: Mapping[str, float],
     value: float,
+    grid: Mapping[str, int],
 ) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
     """The quantities whose value at ``unit_values`` first reaches ``value``, in order,
-    each rounded up on the grid within its quantity, and the rest."""
+    each rounded up on the grid of its line within its quantity, and the rest."""
     first: list[tuple[str, float]] = []
     rest: list[tuple[str, float]] = []
     remaining = value
@@ -438,7 +506,7 @@ def _split(
         unit = unit_values[line]
         take = 0.0
         if remaining > ACTION_FLOOR and unit > 0.0:
-            take = min(round_to_grid(remaining / unit, _UP), quantity)
+            take = min(round_to_grid(remaining / unit, _UP, grid[line]), quantity)
             remaining -= take * unit
         if take > 0.0:
             first.append((line, take))
@@ -493,7 +561,7 @@ def day_zero_actions(
             cash = rounded.cash_delivered.get(location, 0.0)
             part = max(deficit_cash.get(location, 0.0) - cash, 0.0)
             values = {line: inputs.unit_collateral_value(line, location, 0) for line in moved}
-            elected, collateral = _split(quantities, values, part)
+            elected, collateral = _split(quantities, values, part, _grids(inputs))
         if elected:
             actions.append(pledge(location, elected))
         if location == REPO_POOL:
@@ -508,14 +576,44 @@ def day_zero_actions(
     return tuple(actions)
 
 
+def rounded_release(action: ReleaseAction, grid: Mapping[str, int]) -> ReleaseAction | None:
+    """A release with every quantity rounded down on the grid of its line and the cash
+    rounded down on ``ROUNDING_GRID``, items that round to zero left out; None when
+    nothing is left.
+
+    Args:
+        action: The release proposed.
+        grid: Grid points per unit of each line (``quantity_grid_steps``).
+    """
+    items = tuple(
+        SecurityQuantity(item.line, quantity)
+        for item in action.securities
+        if (quantity := _rounded(item.quantity, _DOWN, grid[item.line])) > 0.0
+    )
+    cash = _rounded(action.cash, _DOWN)
+    if not items and cash <= 0.0:
+        return None
+    return release(location_of(action), items, cash)
+
+
 class _RecordingDraft(DecisionDraft):
-    """A decision draft that records the validation of every proposal."""
+    """A decision draft that records the validation of every proposal; releases are
+    rounded down on the grid before they are proposed (``rounded_release``), once
+    ``grid`` is set."""
 
     def __init__(self, validator: ActionValidator, observation: Observation) -> None:
         super().__init__(validator, observation)
         self.entries: list[ValidatedAction] = []
+        self.grid: Mapping[str, int] | None = None
 
     def propose(self, action: Action) -> bool:
+        if self.grid is not None and isinstance(
+            action, ReleaseRepo | ReleaseStandby | ReleaseIndependentAmount
+        ):
+            rounded = rounded_release(action, self.grid)
+            if rounded is None:
+                return False
+            action = rounded
         checked = self.validator.check_action(action, self.view)
         self.entries.append(
             ValidatedAction(
@@ -587,7 +685,8 @@ class RollingHorizonPolicy:
         """Accepted actions of today's plan, in their executed form.
 
         Raises:
-            PlanningError: If the plan cannot be computed or accepted.
+            PlanningError: If the plan cannot be accepted (``optimiser_error``).
+            PlanComputationError: If the plan cannot be computed (``computational_error``).
         """
         planned = self.plan(observation)
         self._decisions.append(planned)
@@ -598,15 +697,18 @@ class RollingHorizonPolicy:
         of the observation.
 
         Raises:
-            PlanningError: If the plan cannot be computed or accepted.
+            PlanningError: If the inputs cannot be valued, the program cannot be built or a
+                solve is not accepted (``optimiser_error``).
+            PlanComputationError: For any other exception raised while planning
+                (``computational_error``).
         """
         started = time.perf_counter()
         try:
             return self._plan(observation, started)
         except SimulationError:
             raise
-        except _COMPUTATION_ERRORS as error:
-            raise PlanningError(
+        except Exception as error:
+            raise PlanComputationError(
                 f"the plan of day {observation.day} cannot be computed: "
                 f"{type(error).__name__}: {error}"
             ) from error
@@ -627,8 +729,8 @@ class RollingHorizonPolicy:
             modes = day_zero_modes(inputs, cure)
             program = build_program(inputs, modes)
             run = solve_lexicographic(program, self.settings.solver)
-            solution = require_accepted(run.solution)
-            variant = PlanVariant(cure, modes, solution, run.seconds, len(run.stage_solves))
+            variant = PlanVariant.from_run(cure, modes, run)
+            solution = variant.solution
             senses = {stage: program.objective(stage).sense for stage in program.stage_names}
             if variants and better_solution(solution, variants[chosen].solution, senses):
                 chosen = len(variants)
@@ -639,6 +741,7 @@ class RollingHorizonPolicy:
         deficits = {loc: view.deficit_cash_due(loc) for loc in inputs.locations}
         for action in day_zero_actions(inputs, rounded, deficits):
             draft.propose(action)
+        draft.grid = _grids(inputs)
         self._post_decision.release_excess(draft)
         validation = DecisionValidation(observation.day, tuple(draft.entries))
         return PlannedDecision(

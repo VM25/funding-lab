@@ -28,6 +28,7 @@ from marginbound.policies.marginforecast import FULL_SAMPLE, MarginForecast, Mar
 from marginbound.policies.optimised import (
     ACTION_FLOOR,
     ROLLING_HORIZON,
+    PlanComputationError,
     PlannedDecision,
     PlanVariant,
     RollingHorizonPolicy,
@@ -38,6 +39,7 @@ from marginbound.policies.planning import PlanningSettings, planning_inputs
 from marginbound.policies.plantypes import (
     CHECK_TOLERANCE,
     CUSHION,
+    GRID_STEPS,
     MAX_PLANNING_DAYS,
     PLANNING_DAY_SENSITIVITIES,
     PLANNING_DAYS,
@@ -59,8 +61,10 @@ from marginbound.policies.plantypes import (
     RowSense,
     SolverError,
     SolveStatus,
+    quantity_grid_steps,
+    round_to_grid,
 )
-from marginbound.policies.program import build_program, jointly_curable
+from marginbound.policies.program import buffer_unit_value, build_program, jointly_curable
 from marginbound.policies.rules import (
     AMOUNT_FLOOR,
     RELEASE_CUSHION,
@@ -75,7 +79,7 @@ from marginbound.policies.rules import (
     pledge_order,
     unwind_order,
 )
-from marginbound.policies.solver import DEFAULT_OPTIONS, SolverOptions
+from marginbound.policies.solver import DEFAULT_OPTIONS, REFINED_TOLERANCE, SolverOptions
 from marginbound.policies.validator import (
     CLIP_TOLERANCE,
     VALIDATION_TOLERANCE,
@@ -105,9 +109,11 @@ __all__ = [
     "CUSHION",
     "DEFAULT_OPTIONS",
     "FULL_SAMPLE",
+    "GRID_STEPS",
     "MAX_PLANNING_DAYS",
     "PLANNING_DAYS",
     "PLANNING_DAY_SENSITIVITIES",
+    "REFINED_TOLERANCE",
     "RELEASE_CUSHION",
     "ROLLING_HORIZON",
     "ROUNDING_GRID",
@@ -139,6 +145,7 @@ __all__ = [
     "MarginForecastModel",
     "NoSalesPolicy",
     "ObjectiveSense",
+    "PlanComputationError",
     "PlanSolution",
     "PlanVariant",
     "PlannedDecision",
@@ -164,13 +171,16 @@ __all__ = [
     "WaterfallPolicy",
     "apply_unwind_proceeds",
     "buffer_target",
+    "buffer_unit_value",
     "build_program",
     "contract_rules",
     "jointly_curable",
     "margin_receipts",
     "planning_inputs",
     "pledge_order",
+    "quantity_grid_steps",
     "require_accepted",
+    "round_to_grid",
     "rule_policy",
     "solve_lexicographic",
     "solve_plan",
