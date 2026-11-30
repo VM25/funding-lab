@@ -66,9 +66,7 @@ from enum import StrEnum
 from typing import ClassVar, Final
 
 from marginbound.config.schema import FundConfig, ReceivedCashUse, RoundingDirection
-from marginbound.config.timegrid import nth_business_day_of_month
 from marginbound.funding.actions import (
-    COMMITMENT_FEE_CONTRACT,
     REPO,
     Borrow,
     SecurityQuantity,
@@ -78,7 +76,6 @@ from marginbound.funding.actions import (
     draw_standby,
     pledge,
     release,
-    variation_margin_contract,
 )
 from marginbound.funding.collateral import (
     CollateralLine,
@@ -93,12 +90,19 @@ from marginbound.funding.collateral import (
 from marginbound.funding.saleterms import LENDER_DUE_KINDS
 from marginbound.institution.accounts import Account, AccountType
 from marginbound.institution.inventory import FREE, REPO_POOL, STANDBY_POOL, Location, custodian
-from marginbound.margin.termination import fixed_close_outs, terminations
-from marginbound.policies.validator import (
-    ActionValidator,
-    DecisionView,
+from marginbound.policies.forecast import (
     LenderDues,
+    availability_forecast,
+    close_out_payments_on,
+    projected_coverages,
+    rolled_principal,
+    rollover_forecast,
+    scheduled_payments,
 )
+from marginbound.policies.forecast import (
+    UncommittedForecast as UncommittedForecast,
+)
+from marginbound.policies.validator import ActionValidator, DecisionView
 from marginbound.simulation.obligations import ObligationForm, ObligationKind
 from marginbound.simulation.policy import Action, Observation
 
@@ -117,17 +121,6 @@ _DEFICIT_KINDS: Final = (
     ObligationKind.STANDBY_DEFICIT_CASH,
     ObligationKind.INDEPENDENT_AMOUNT_DEFICIT_CASH,
 )
-
-
-class UncommittedForecast(StrEnum):
-    """Forecast of tomorrow's rollover of uncommitted funding, not notified at the decision."""
-
-    AS_TODAY = "as_today"
-    """The overnight rollover and uncommitted availability notified today hold tomorrow."""
-    NO_ROLLOVER = "no_rollover"
-    """Declared sensitivity: no uncommitted funding is rolled beyond today; the overnight
-    tranche and every incremental borrowing outstanding tomorrow, today's included, are
-    due tomorrow."""
 
 
 class PolicyName(StrEnum):
@@ -214,7 +207,8 @@ def margin_receipts(view: DecisionView) -> float:
 
 def close_out_payments_next(view: DecisionView) -> float:
     """Close-out amounts the fund pays at tomorrow's cash deadline and not yet notified,
-    less received margin held restricted that is applied to them.
+    less received margin held restricted that is applied to them
+    (``forecast.close_out_payments_on`` for tomorrow).
 
     * Dealer default valued at today's close (payment on ``t_x + 1`` = tomorrow): the
       negative part of the estate claim, re-marked at the previous close.
@@ -222,38 +216,9 @@ def close_out_payments_next(view: DecisionView) -> float:
       of ``V_k + U_k - R_k + Q_k`` at the previous close before the valuation; for a dealer
       that has since defaulted the amount is counted once, as a dealer default.
     """
-    tomorrow = view.day + 1
-    known = {o.counterparty for o in view.obligations_next if o.kind is ObligationKind.CLOSE_OUT}
     total = 0.0
-    for dealer, dates in view.dealer_defaults.items():
-        if dealer in known or dates.payment_day != tomorrow:
-            continue
-        claim = view.balance(Account(AccountType.CLAIM_ON_ESTATE, dealer))
-        owed = max(-claim, 0.0) + view.balance(Account(AccountType.CLOSE_OUT_PAYABLE, dealer))
-        total += max(owed - view.balance(Account(AccountType.RESTRICTED_CASH, dealer)), 0.0)
-    fixed = fixed_close_outs(view.observation.notices)
-    for schedule in terminations(view.observation.notices):
-        dealer = schedule.dealer
-        if dealer in known or dealer in view.dealer_defaults:
-            continue
-        if schedule.settlement_day != tomorrow:
-            continue
-        if dealer in fixed:
-            amount = fixed[dealer]
-        else:
-            contract = variation_margin_contract(dealer)
-            amount = math.fsum(
-                (
-                    view.balance(Account(AccountType.DERIVATIVE_RECEIVABLE, dealer)),
-                    -view.balance(Account(AccountType.DERIVATIVE_PAYABLE, dealer)),
-                    view.balance(Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, contract)),
-                    -view.balance(Account(AccountType.COLLATERAL_INTEREST_PAYABLE, contract)),
-                    -view.balance(Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer)),
-                    view.balance(Account(AccountType.VARIATION_MARGIN_POSTED, dealer)),
-                )
-            )
-        restricted = view.balance(Account(AccountType.RESTRICTED_CASH, dealer))
-        total += max(max(-amount, 0.0) - restricted, 0.0)
+    for _, amount in close_out_payments_on(view, view.day + 1):
+        total += amount
     return total
 
 
@@ -525,15 +490,17 @@ class WaterfallPolicy:
         standby_due = status is not None and not status.in_force and view.standby_drawn() > 0.0
         dues = view.lender_dues_next(standby_principal_due=standby_due)
         known = {o.kind for o in view.obligations_next}
-        rolled_short = 0.0
         overnight_account = view.overnight_account
-        if ObligationKind.OVERNIGHT_REPO not in known and overnight_account is not None:
-            rho = self.rollover_forecast(view)
-            rolled_short += (1.0 - rho) * max(view.pro_forma_balance(overnight_account), 0.0)
-        if ObligationKind.INCREMENTAL_BORROWING not in known:
-            kappa = self.availability_forecast(view)
-            incremental = view.pro_forma_balance(Account(AccountType.INCREMENTAL_BORROWING))
-            rolled_short += (1.0 - kappa) * max(incremental + view.borrowed_today(), 0.0)
+        overnight = None if overnight_account is None else view.pro_forma_balance(overnight_account)
+        incremental = view.pro_forma_balance(Account(AccountType.INCREMENTAL_BORROWING))
+        on, inc = rolled_principal(
+            overnight,
+            incremental + view.borrowed_today(),
+            self.rollover_forecast(view),
+            self.availability_forecast(view),
+            known,
+        )
+        rolled_short = 0.0 + on + inc
         lender = dues.total + rolled_short
         other = math.fsum(
             o.amount
@@ -556,58 +523,15 @@ class WaterfallPolicy:
 
     def rollover_forecast(self, view: DecisionView) -> float:
         """Fraction of the overnight tranche assumed rolled tomorrow."""
-        if self.uncommitted_forecast is UncommittedForecast.NO_ROLLOVER:
-            return 0.0
-        return 1.0 if view.rollover is None else view.rollover
+        return rollover_forecast(view, self.uncommitted_forecast)
 
     def availability_forecast(self, view: DecisionView) -> float:
         """Fraction of incremental borrowing assumed rolled tomorrow."""
-        if self.uncommitted_forecast is UncommittedForecast.NO_ROLLOVER:
-            return 0.0
-        return 1.0 if view.availability is None else view.availability
+        return availability_forecast(view, self.uncommitted_forecast)
 
     def _scheduled_next(self, view: DecisionView, known: set[ObligationKind]) -> float:
         """Commitment fee and collateral interest falling due tomorrow and not notified."""
-        config, n = view.config, view.day + 1
-        date = view.date_of(n)
-        holidays = config.time.holidays
-        total = 0.0
-        standby = config.standby
-        fee_day = nth_business_day_of_month(
-            date.year, date.month, standby.fee_payment_business_day, holidays
-        )
-        if (
-            ObligationKind.COMMITMENT_FEE not in known
-            and date >= standby.fee_payment.date
-            and date == fee_day
-        ):
-            accrued = view.pro_forma_balance(
-                Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, COMMITMENT_FEE_CONTRACT)
-            )
-            status = view.standby_status()
-            undrawn = 0.0
-            if status is not None and status.in_force:
-                undrawn = max(status.available - view.drawn_today(), 0.0)
-            gap = view.calendar_days_to_next()
-            total += accrued + undrawn * standby.commitment_fee_rate * gap / 360.0
-        if ObligationKind.COLLATERAL_INTEREST not in known:
-            for agreement in config.agreements:
-                terms = agreement.variation_margin
-                if date < terms.interest_payment.date or date != nth_business_day_of_month(
-                    date.year, date.month, terms.interest_payment_business_day, holidays
-                ):
-                    continue
-                dealer = agreement.dealer_id
-                if dealer in view.closed_dealers:
-                    continue
-                payable = view.pro_forma_balance(
-                    Account(
-                        AccountType.COLLATERAL_INTEREST_PAYABLE, variation_margin_contract(dealer)
-                    )
-                )
-                received = view.balance(Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer))
-                total += payable + view.interest_to_next(received, terms.interest_spread)
-        return total
+        return scheduled_payments(view, view.day + 1, known).total
 
     def _projected_calls(
         self, draft: DecisionDraft, dues: LenderDues, rolled_short: float
@@ -615,29 +539,10 @@ class WaterfallPolicy:
         """Cash part of the coverage calls implied for tomorrow at prior-close marks by a
         notified repo haircut or independent-amount multiplier change; the part free
         eligible securities meet is set aside."""
-        view, config = draft.view, draft.config
-        n = view.day + 1
         cash = 0.0
-        if view.repo_haircut_next != view.repo_haircut:
-            haircut = view.repo_haircut_next
-            cov = view.repo_coverage(haircut, secured=dues.repo_accrual - dues.repo - rolled_short)
+        for projected in projected_coverages(draft.view, dues, rolled_short):
             cash += self._reserve_call(
-                draft,
-                cov,
-                config.repo.call_threshold,
-                repo_haircuts(config, haircut),
-            )
-        for dealer in view.open_dealers:
-            if view.notified.ia_multiplier(dealer, n) == view.notified.ia_multiplier(
-                dealer, view.day
-            ):
-                continue
-            cov = view.ia_coverage(dealer, requirement=view.ia_requirement(dealer, n))
-            cash += self._reserve_call(
-                draft,
-                cov,
-                config.agreement(dealer).independent_amount.call_threshold,
-                independent_amount_haircuts(config, dealer),
+                draft, projected.coverage, projected.threshold, projected.haircuts
             )
         return cash
 

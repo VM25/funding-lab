@@ -67,7 +67,6 @@ from marginbound.funding.actions import (
     REPAY,
     REPAY_STANDBY,
     STANDBY,
-    STANDBY_INTEREST_CONTRACT,
     UNWIND,
     Borrow,
     DrawStandby,
@@ -125,6 +124,15 @@ from marginbound.institution.inventory import (
 )
 from marginbound.institution.ledger import NEGATIVE_TOLERANCE
 from marginbound.margin.termination import TerminationError, closed_dealers, dealer_defaults
+from marginbound.policies.forecast import (
+    REPO_DUE_KINDS,
+    STANDBY_DUE_KINDS,
+    decision_position,
+    lender_dues_on,
+)
+from marginbound.policies.forecast import (
+    LenderDues as LenderDues,
+)
 from marginbound.simulation.components import PendingChange, PendingChanges
 from marginbound.simulation.errors import ActionError
 from marginbound.simulation.obligations import ObligationForm, ObligationKind
@@ -146,12 +154,8 @@ bound and accepts it, USD millions or line units; a larger excess is a rejection
 _CLIP_ROUNDS: Final = 8
 """Rule checks of one action at most: the first and one after each clip."""
 
-_REPO_DUE_KINDS: Final = (
-    ObligationKind.OVERNIGHT_REPO,
-    ObligationKind.INCREMENTAL_BORROWING,
-    ObligationKind.TERM_REPO,
-)
-_STANDBY_DUE_KINDS: Final = (ObligationKind.STANDBY_INTEREST, ObligationKind.STANDBY_PRINCIPAL)
+_REPO_DUE_KINDS: Final = REPO_DUE_KINDS
+_STANDBY_DUE_KINDS: Final = STANDBY_DUE_KINDS
 _REPO_KINDS: Final = frozenset(_REPO_DUE_KINDS)
 _STANDBY_KINDS: Final = frozenset(_STANDBY_DUE_KINDS)
 _PLEDGE_KINDS: Final = frozenset({PLEDGE_REPO, PLEDGE_STANDBY, PLEDGE_INDEPENDENT_AMOUNT})
@@ -282,42 +286,6 @@ class StandbyStatus:
 
     in_force: bool
     available: float
-
-
-@dataclass(frozen=True, slots=True)
-class LenderDues:
-    """Amounts due to the lender in the securities window of the next business day, as
-    known at the decision, USD millions.
-
-    Attributes:
-        repo: Overnight, incremental and term principal and interest.
-        standby: Standby interest and principal.
-        repo_accrual: Interest accruing on repo debt to the next business day.
-        standby_accrual: Interest accruing on the standby draw to the next business day.
-        by_kind: The amounts by obligation class.
-    """
-
-    repo: float
-    standby: float
-    repo_accrual: float
-    standby_accrual: float
-    by_kind: Mapping[ObligationKind, float] = field(default_factory=dict)
-
-    @property
-    def total(self) -> float:
-        """Every amount due to the lender."""
-        return self.repo + self.standby
-
-    def in_scope(self, kinds: frozenset[ObligationKind]) -> tuple[float, float]:
-        """Repo and incremental dues, and standby dues, of the classes in ``kinds``; every
-        due when the amounts by class are not stated."""
-        if not self.by_kind:
-            return self.repo, self.standby
-        repo = math.fsum(a for k, a in self.by_kind.items() if k in kinds and k in _REPO_KINDS)
-        standby = math.fsum(
-            a for k, a in self.by_kind.items() if k in kinds and k in _STANDBY_KINDS
-        )
-        return repo, standby
 
 
 _CONTRACT_ORDER: Final = (
@@ -867,7 +835,8 @@ class DecisionView:
 
     def lender_dues_next(self, *, standby_principal_due: bool) -> LenderDues:
         """Principal and interest due to the lender in the next business day's securities
-        window, as known at the decision.
+        window, as known at the decision (``forecast.lender_dues_on`` from the balances at
+        the decision).
 
         Obligations already notified for that day are taken at their amounts. Otherwise:
         interest accrued and accruing to that day on every tranche, incremental borrowing
@@ -875,54 +844,11 @@ class DecisionView:
         it is not renewed; standby principal when ``standby_principal_due``. Principal not
         notified as not rolled is assumed to roll.
         """
-        config, n = self.config, self.day + 1
-        known: dict[ObligationKind, float] = {}
-        for obligation in self.obligations_next:
-            if obligation.kind in LENDER_DUE_KINDS and obligation.counterparty == self.lender:
-                known[obligation.kind] = known.get(obligation.kind, 0.0) + obligation.amount
-        accrued = AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE
-        repo_accrual = 0.0
-        overnight = term = 0.0
-        for tranche in config.repo.tranches:
-            principal = self.pro_forma_balance(
-                Account(AccountType.REPO_PRINCIPAL, tranche.tranche_id)
-            )
-            interest_due = self.pro_forma_balance(Account(accrued, tranche.tranche_id))
-            accrual = self.interest_to_next(principal, self.tranche_spread(tranche.tranche_id, n))
-            repo_accrual += accrual
-            if tranche.commitment is Commitment.UNCOMMITTED:
-                overnight += interest_due + accrual
-                continue
-            maturity = self.term_maturity_on(tranche.tranche_id, n)
-            if maturity is None:
-                continue
-            term += interest_due + accrual + (0.0 if maturity.renewed else principal)
-        incremental = self.pro_forma_balance(Account(AccountType.INCREMENTAL_BORROWING))
-        incremental += self.borrowed_today()
-        incremental_accrual = self.interest_to_next(incremental, config.uncommitted.spread)
-        repo_accrual += incremental_accrual
-        incremental_due = (
-            self.pro_forma_balance(Account(accrued, INCREMENTAL)) + incremental_accrual
-        )
-        drawn = self.standby_drawn()
-        standby_accrual = self.interest_to_next(drawn, config.standby.drawn_spread)
-        standby_interest = (
-            self.pro_forma_balance(Account(accrued, STANDBY_INTEREST_CONTRACT)) + standby_accrual
-        )
-        estimates = {
-            ObligationKind.OVERNIGHT_REPO: overnight,
-            ObligationKind.INCREMENTAL_BORROWING: incremental_due,
-            ObligationKind.TERM_REPO: term,
-            ObligationKind.STANDBY_INTEREST: standby_interest,
-            ObligationKind.STANDBY_PRINCIPAL: drawn if standby_principal_due else 0.0,
-        }
-        amounts = {kind: known.get(kind, estimate) for kind, estimate in estimates.items()}
-        return LenderDues(
-            repo=math.fsum(amounts[kind] for kind in _REPO_DUE_KINDS),
-            standby=math.fsum(amounts[kind] for kind in _STANDBY_DUE_KINDS),
-            repo_accrual=repo_accrual,
-            standby_accrual=standby_accrual,
-            by_kind=MappingProxyType(amounts),
+        return lender_dues_on(
+            self,
+            decision_position(self),
+            self.day + 1,
+            standby_principal_due=standby_principal_due,
         )
 
     def apply_unwind_proceeds(
