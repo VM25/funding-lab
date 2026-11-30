@@ -20,14 +20,28 @@ new borrowing and draws arrive at the securities window, where the secured-fundi
 payments are made (``window_cash``). The cash part of coverage deficits, variation margin
 (the notified calls on day 0, the margin forecast after), close-out amounts, collateral
 interest and the commitment fee are paid at the cash deadline (``deadline_payments``), and
-receipts of the deadline are usable from the next day (``deadline_cash``).
+receipts of the deadline are usable from the next day (``deadline_cash``). With same-cutoff
+netting, dealer receipts of the deadline may fund the payments to dealers made at that
+deadline, never the cash part of a coverage deficit or the commitment fee
+(``deadline_own_cash``).
 
 Coverage. At every location and day the collateral counted, at the day's haircuts, covers
 the amount secured: the requirement given as data plus the incremental balance at the repo
 pool and the standby balance at the standby pool. The only slack is the unmet part of a
-coverage requirement, bounded by the deficit with no new action, so at every feasible point
-new borrowing is fully covered (by new collateral or an existing surplus) and an existing
-deficit can never grow.
+coverage requirement, bounded by the deficit with no new action, so an existing deficit can
+never grow. On day 0 that bound is exact. On a later day the plan's earlier actions change
+the collateral counted while the bound does not, so on every such day with a deficit with
+no new action the day's new borrowing or draw, and the units unwound the day before, are
+covered by the collateral delivered that day (``new_funding``, with equity counted at most
+its share of a draw); otherwise the plan could cure a deficit, borrow against the cure and
+record the deficit again as unmet. At every feasible point new borrowing is therefore
+covered by new collateral delivered with it or, where there is no deficit, by an existing
+surplus.
+
+Terminal buffer. Free securities that a sale on the last day but one could still turn into
+cash within the plan count at that sale's net proceeds (``buffer_unit_value``): ``p (1 -
+c)`` at the last close and today's liquidation cost, ex-coupon where a coupon paid within
+the plan is already counted as cash.
 
 Feasibility. Every program built here is feasible: taking no action, holding every
 existing position, rolling balances at the availability fractions and leaving every
@@ -82,6 +96,7 @@ from marginbound.policies.plantypes import (
     day_zero_blocked,
     day_zero_modes,
     deadline_cash_row,
+    deadline_own_cash_row,
     deadline_payments_row,
     draw_name,
     equity_counted_name,
@@ -93,6 +108,10 @@ from marginbound.policies.plantypes import (
     incremental_roll_row,
     inventory_row,
     location_row,
+    new_funding_locations,
+    new_funding_row,
+    new_funding_share_imposed,
+    new_funding_share_row,
     pledge_name,
     sell_name,
     standby_balance_name,
@@ -111,12 +130,29 @@ from marginbound.policies.plantypes import (
     unwind_acceptance_row,
     unwind_application_row,
     unwind_name,
+    unwind_source_row,
     variable_names,
     window_cash_row,
 )
 from marginbound.simulation.obligations import ObligationKind
 
-__all__ = ["FEASIBILITY_SLACK", "build_program", "due_amount", "jointly_curable"]
+__all__ = [
+    "FEASIBILITY_SLACK",
+    "buffer_unit_value",
+    "build_program",
+    "due_amount",
+    "jointly_curable",
+]
+
+NETTED: Final = frozenset(
+    {
+        ObligationKind.VARIATION_MARGIN,
+        ObligationKind.CLOSE_OUT,
+        ObligationKind.COLLATERAL_INTEREST,
+    }
+)
+"""Cash-deadline classes owed to a dealer, which same-cutoff netting lets dealer receipts
+fund; the other payments of the cash deadline are made from free cash alone."""
 
 FEASIBILITY_SLACK: Final = 1e-9
 """Largest excess, USD millions, of standby principal repaid over the amount drawn, or of
@@ -139,6 +175,24 @@ def due_amount(inputs: PlanningInputs, kind: ObligationKind, h: int) -> float:
     if h == 0 and amount > 0.0:
         return amount + CUSHION
     return amount
+
+
+def buffer_unit_value(inputs: PlanningInputs, i: int) -> float:
+    """Value of one unit of line ``i`` in the terminal liquidity buffer: its net sale
+    proceeds ``p (1 - c)`` at the last close and the liquidation cost in force today, for a
+    sale that settles within the plan, that is decided on planning day ``n - 2``
+    (``sale_proceeds[i][n - 2]``).
+
+    The proceeds exclude coupons the seller retains. A coupon paid within the plan on a
+    unit still held is already counted as cash in the securities window of its day, so the
+    unit is valued ex-coupon and is not counted twice; the value is then ``(p - C)(1 - c)``
+    and the stage-2 effect of a sale settling within the plan is at most ``c C`` per unit.
+    With no coupon in the plan it is ``p (1 - c)`` exactly. For a one-day plan no security
+    counts in the buffer and the value is ``p (1 - c)``.
+    """
+    if inputs.n >= 2:
+        return inputs.sale_proceeds[i][inputs.n - 2]
+    return inputs.prices[i] * (1.0 - inputs.liquidation_cost[i])
 
 
 def jointly_curable(inputs: PlanningInputs, locations: Iterable[Location]) -> bool:
@@ -365,6 +419,7 @@ class _Formulation:
     def _day_rows(self, h: int) -> None:
         self._location_rows(h)
         self._inventory_rows(h)
+        self._unwind_source_rows(h)
         self._substitution_row(h)
         self._equity_rows(h)
         self._balance_rows(h)
@@ -372,6 +427,8 @@ class _Formulation:
             self._limit_rows(h)
         for j, location in enumerate(self.locations):
             self._coverage_row(j, location, h)
+        for location in new_funding_locations(self.inputs, h):
+            self._new_funding_row(location, h)
         if h == 0:
             self._unwind_acceptance_rows()
         self._cash_rows(h)
@@ -408,6 +465,21 @@ class _Formulation:
                 terms.append((substitute_out_name(line, h - lag), -1.0))
             rhs = inputs.becoming_free[i][h] + (inputs.free_quantity[i] if h == 0 else 0.0)
             self._add(inventory_row(line, h), terms, RowSense.EQ, rhs)
+
+    def _unwind_source_rows(self, h: int) -> None:
+        """Unwinds and substitutions out of a Treasury on day ``h`` taken from the repo-pool
+        quantity held before the day's deliveries."""
+        if self.repo is None:
+            return
+        j = self.repo
+        for i, line in enumerate(self.inputs.treasuries):
+            terms: list[Term] = [(unwind_name(line, h), 1.0), (substitute_out_name(line, h), 1.0)]
+            rhs = 0.0
+            if h == 0:
+                rhs = self.inputs.pledged_quantity[i][j]
+            else:
+                terms.append((held_name(line, REPO_POOL, h - 1), -1.0))
+            self._add(unwind_source_row(line, h), terms, RowSense.LE, rhs)
 
     def _substitution_row(self, h: int) -> None:
         terms: list[Term] = []
@@ -492,6 +564,38 @@ class _Formulation:
         terms.append((unmet_cover_name(location, h), 1.0))
         rhs = coverage_rhs(inputs, location, h, self.modes[location])
         self._add(coverage_row(location, h), terms, RowSense.GE, rhs)
+
+    def _new_funding_row(self, location: Location, h: int) -> None:
+        """New money of day ``h`` at a draw location with a deficit with no new action, and
+        at the repo pool the units unwound the day before, valued at day ``h``, covered by
+        the collateral delivered there on day ``h``: securities pledged (and at the repo
+        pool substituted in, less substituted out) at the day's haircuts and cash delivered
+        at its valuation. Equity pledged to the standby pool counts at most its share of
+        the draw: at its value in ``new_funding`` and, in ``new_funding_share``, the part of
+        the draw it may not cover is delivered in Treasuries or cash."""
+        inputs = self.inputs
+        j = inputs.location_index(location)
+        new_money = borrow_name(h) if j == self.repo else draw_name(h)
+        delivered: list[Term] = []
+        equity: list[Term] = []
+        for i, line in enumerate(self.securities):
+            if not inputs.eligible[i][j]:
+                continue
+            value = self._value(i, j, h)
+            if i == self.equity and j == self.standby:
+                equity.append((pledge_name(line, location, h), -value))
+                continue
+            delivered.append((pledge_name(line, location, h), -value))
+            if j == self.repo and i < self.treasury_count:
+                delivered.append((substitute_in_name(line, h), -value))
+                delivered.append((substitute_out_name(line, h), value))
+                delivered.append((unwind_name(line, h - 1), value))
+        delivered.append((cash_delivered_name(location, h), -inputs.cash_valuation[j]))
+        terms: list[Term] = [(new_money, 1.0), *delivered, *equity]
+        self._add(new_funding_row(location, h), terms, RowSense.LE, 0.0)
+        if new_funding_share_imposed(inputs, location):
+            share: list[Term] = [(new_money, 1.0 - inputs.equity_max_share), *delivered]
+            self._add(new_funding_share_row(location, h), share, RowSense.LE, 0.0)
 
     def _unwind_acceptance_rows(self) -> None:
         """The acceptance test of today's unwinds, where it is imposed: at the haircuts of
@@ -587,6 +691,17 @@ class _Formulation:
             (deadline_due, inputs.margin_outflow[h], -inputs.netting_credit[h])
         )
         self._add(deadline_payments_row(h), payments, RowSense.GE, payments_rhs)
+        if inputs.netting_credit[h] > 0.0:
+            own: list[Term] = [(cash_window_name(h), 1.0)]
+            own.extend((cash_delivered_name(location, h), -1.0) for location in self.locations)
+            own.extend((draw_name(s), reduction[s]) for s in range(self.n))
+            own.extend(
+                (unmet_name(kind, h), 1.0) for kind in DEADLINE_CLASSES if kind not in NETTED
+            )
+            own_rhs = math.fsum(
+                self._due(kind, h) for kind in DEADLINE_CLASSES if kind not in NETTED
+            )
+            self._add(deadline_own_cash_row(h), own, RowSense.GE, own_rhs)
 
         deadline: list[Term] = [(cash_deadline_name(h), 1.0), (cash_window_name(h), -1.0)]
         deadline.extend((cash_delivered_name(location, h), 1.0) for location in self.locations)
@@ -652,7 +767,7 @@ class _Formulation:
             builder.add_objective(unmet_stage(h), ObjectiveSense.MINIMISE, unmet)
         buffer: list[Term] = [(cash_deadline_name(n - 1), 1.0)]
         buffer.extend(
-            (buffer_units_name(line), inputs.prices[i] * (1.0 - inputs.liquidation_cost[i]))
+            (buffer_units_name(line), buffer_unit_value(inputs, i))
             for i, line in enumerate(self.securities)
         )
         builder.add_objective(LIQUIDITY_BUFFER_STAGE, ObjectiveSense.MAXIMISE, buffer)

@@ -47,6 +47,8 @@ from scipy.sparse import csc_matrix, vstack
 
 from marginbound.institution.inventory import REPO_POOL, STANDBY_POOL, Location, custodian
 from marginbound.policies import plantypes as pt
+from marginbound.policies.lexicographic import require_accepted, solve_lexicographic
+from marginbound.policies.planning import DEALER_CLASSES
 from marginbound.policies.plantypes import (
     CUSHION,
     FAMILY_ROUNDING,
@@ -64,15 +66,20 @@ from marginbound.policies.plantypes import (
     PlanningInputError,
     PlanningInputs,
     RowSense,
+    SolveStatus,
     VariableFamily,
     hold_tolerance,
 )
 from marginbound.policies.program import (
     FEASIBILITY_SLACK,
+    NETTED,
+    buffer_unit_value,
     build_program,
     due_amount,
     jointly_curable,
 )
+from marginbound.policies.solver import SolverOptions, StageSolve, solve_stage
+from marginbound.simulation.engine import NETTED_CLASSES
 from marginbound.simulation.obligations import ObligationKind
 
 ON = ObligationKind.OVERNIGHT_REPO
@@ -233,27 +240,27 @@ def tie_break_value(inputs: PlanningInputs, actions: Mapping[str, float]) -> flo
 
 def test_reference_program_has_the_declared_names_and_size() -> None:
     """At the standard plan length the reference program has 73 variables per day plus
-    one buffer quantity per security (369), and 33 rows on day 0 (the unwind acceptance
-    test is imposed, its credit unbounded, so one row), 38 on each later day and 8 buffer
-    rows (193).
+    one buffer quantity per security (369), and 36 rows on day 0 (the unwind acceptance
+    test is imposed, its credit unbounded, so one row), 41 on each later day and 8 buffer
+    rows (208).
 
     Non-zeros, counted by hand for the reference (zero rates, so interest terms drop out):
-    day 0 has 41 location, 27 inventory, 6 substitution, 2 + 2 equity, 2 + 2 balance, 26
-    coverage, 9 unwind acceptance (3 held, 3 unwinds, cash delivered, incremental balance
-    and unmet coverage at the repo pool; the interest on new borrowing is zero) and 8 + 9 +
-    10 cash coefficients (144); day
-    ``h >= 1`` has ``177 + 5h`` (57 location, 34 inventory, 6 substitution, 4 equity, 6
-    balance, 2 capacity, ``h + 1`` standby limit, 3 unwind application, ``26 + 4h``
-    coverage, 16 + 9 + 10 cash and 3 cap coefficients); the buffer rows have 16. Total
-    144 + 758 + 16 = 918."""
+    day 0 has 41 location, 27 inventory, 6 unwind source, 6 substitution, 2 + 2 equity, 2 +
+    2 balance, 26 coverage, 9 unwind acceptance (3 held, 3 unwinds, cash delivered,
+    incremental balance and unmet coverage at the repo pool; the interest on new borrowing
+    is zero) and 8 + 9 + 10 cash coefficients (150); day ``h >= 1`` has ``186 + 5h`` (57
+    location, 34 inventory, 9 unwind source, 6 substitution, 4 equity, 6 balance, 2
+    capacity, ``h + 1`` standby limit, 3 unwind application, ``26 + 4h`` coverage, 16 + 9 +
+    10 cash and 3 cap coefficients); the buffer rows have 16. Total 150 + 794 + 16 = 960.
+    No deficit and no netting credit, so no ``new_funding`` or ``deadline_own_cash`` row."""
     inputs = reference_inputs()
     program = build_program(inputs)
     assert program.variable_names == pt.variable_names(inputs)
     assert program.constraint_names == pt.constraint_names(inputs)
     assert program.stage_names == pt.stage_names(5)
     assert len(program.variables) == 369
-    assert len(program.constraints) == 193
-    assert sum(len(c.terms) for c in program.constraints) == 918
+    assert len(program.constraints) == 208
+    assert sum(len(c.terms) for c in program.constraints) == 960
     for h in range(5):
         assert len(pt.day_variable_names(inputs, h)) == 73
 
@@ -402,16 +409,26 @@ def _check_benchmark(
     stages: Mapping[str, float],
     actions: Mapping[str, float],
 ) -> Staged:
+    """The benchmark's stage optima and day-0 actions, within 1e-6, both from the staged
+    SciPy solve here (every row and bound within 1e-9) and from the production path the
+    policy executes (``solve_lexicographic`` with HiGHS, accepted after its independent
+    check within ``CHECK_TOLERANCE``)."""
     program = build_program(inputs)
     result = solve_stages(program, inputs)
     assert worst_residual(result.program, result.values) <= 1e-9
     assert set(result.stage_values) == set(pt.stage_names(inputs.n))
-    for stage, value in stages.items():
-        assert result.stage_values[stage] == pytest.approx(value, abs=1e-6), stage
-    assert result.stage_values[pt.TIE_BREAK_STAGE] == pytest.approx(
-        tie_break_value(inputs, actions), abs=1e-6
-    )
+    production = solve_lexicographic(program)
+    solution = require_accepted(production.solution)
+    assert solution.max_residual <= pt.CHECK_TOLERANCE
+    assert production.check is not None and production.check.passed
+    assert set(solution.stage_values) == set(pt.stage_names(inputs.n))
+    tie_break = tie_break_value(inputs, actions)
+    for found in (result.stage_values, solution.stage_values):
+        for stage, value in stages.items():
+            assert found[stage] == pytest.approx(value, abs=1e-6), stage
+        assert found[pt.TIE_BREAK_STAGE] == pytest.approx(tie_break, abs=1e-6)
     assert_actions(inputs, result.values, actions)
+    assert_actions(inputs, solution.values, actions)
     return result
 
 
@@ -1398,3 +1415,357 @@ def test_programs_of_the_inputs_are_identical() -> None:
     """The formulation has no hidden state: building twice gives the same program."""
     inputs = generated_inputs(42)
     assert build_program(inputs) == build_program(inputs)
+
+
+# Terminal buffer with a coupon in the plan ----------------------------------------------
+
+COUPON = 0.01875
+"""Semi-annual coupon of the 3.75% note, per unit of face."""
+
+
+def _with_coupon_in_plan(inputs: PlanningInputs, line: str, day: int) -> PlanningInputs:
+    """A coupon on ``line`` paid on planning day ``day``, with sale proceeds and costs built
+    as the planning inputs build them: a sale settling before the coupon passes it to the
+    buyer (sold on days ``0 ... day - 2``, ``forgone_through = day - 2``); a later sale
+    leaves it with the seller and is valued ex-coupon, ``(p - C)(1 - c)``."""
+    i = inputs.security_index(line)
+    with_flow = with_coupon(inputs, line, day, COUPON, day - 2)
+    price, cost = inputs.prices[i], inputs.liquidation_cost[i]
+    gross = tuple(price - COUPON if d + 1 >= day else price for d in range(inputs.n))
+    proceeds = list(inputs.sale_proceeds)
+    proceeds[i] = tuple(g * (1.0 - cost) for g in gross)
+    costs = list(inputs.sale_cost)
+    costs[i] = tuple(g * cost for g in gross)
+    unwind = list(inputs.unwind_proceeds)
+    unwind[i] = proceeds[i]
+    return replaced(
+        with_flow,
+        sale_proceeds=tuple(proceeds),
+        sale_cost=tuple(costs),
+        unwind_proceeds=tuple(unwind),
+    )
+
+
+def test_buffer_unit_value_is_the_net_proceeds_of_a_sale_settling_in_the_plan() -> None:
+    """With no coupon in the plan a buffer unit is worth ``p (1 - c)`` exactly; with one it
+    is worth the ex-coupon proceeds of a sale on day ``n - 2``; a one-day plan keeps
+    ``p (1 - c)`` (no security counts)."""
+    inputs = reference_inputs()
+    for i in range(len(SECURITIES)):
+        expected = inputs.prices[i] * (1.0 - inputs.liquidation_cost[i])
+        assert buffer_unit_value(inputs, i) == expected
+        assert buffer_unit_value(truncated(inputs, 1), i) == expected
+    coupon = _with_coupon_in_plan(inputs, "T5", 3)
+    k = coupon.security_index("T5")
+    assert buffer_unit_value(coupon, k) == pytest.approx((1.0 - COUPON) * T_NET, abs=1e-15)
+    program = build_program(coupon)
+    terms = dict(program.objective(pt.LIQUIDITY_BUFFER_STAGE).terms)
+    assert terms[program.index(pt.buffer_units_name("T5"))] == buffer_unit_value(coupon, k)
+
+
+@pytest.mark.parametrize(
+    ("label", "actions", "effect"),
+    [
+        ("T5 sold before the coupon", {pt.sell_name("T5", 0): 5.0}, -5.0 * COUPON * T_COST),
+        ("T5 sold after the coupon record", {pt.sell_name("T5", 2): 5.0}, 0.0),
+        ("T2 sold, no coupon", {pt.sell_name("T2", 0): 5.0}, 0.0),
+    ],
+)
+def test_stage_two_effect_of_a_sale_with_a_coupon_in_the_plan(
+    label: str, actions: Mapping[str, float], effect: float
+) -> None:
+    """Reference state with a T5 coupon of 0.01875 per unit paid on planning day 3. A sale
+    settling within the plan changes the stage-2 objective by at most ``c C`` per unit: a
+    sale before the record passes the coupon to the buyer and is valued cum-coupon,
+    ``p (1 - c)``, against ``(p - C)(1 - c) + C`` for a unit held through the coupon (an
+    effect of ``-c C`` per unit); a sale after the record keeps the coupon and is valued
+    ex-coupon, like a unit held (no effect). Valuing held units at the dirty price would
+    count the coupon twice and lower the objective by ``C`` per unit sold."""
+    inputs = _with_coupon_in_plan(reference_inputs(), "T5", 3)
+    base = _buffer_with_actions(inputs, {}, later_days_free=False)
+    converted = _buffer_with_actions(inputs, actions, later_days_free=False)
+    assert converted - base == pytest.approx(effect, abs=1e-9), label
+
+
+# New money and the unmet coverage of later days -----------------------------------------
+
+
+def _deficit_before_new_money(
+    inputs: PlanningInputs, values: Mapping[str, float], location: Location, h: int
+) -> float:
+    """Amount secured less collateral counted at ``location`` on day ``h`` before the
+    plan's actions of day ``h``: the quantities counted at the end of day ``h - 1`` (units
+    unwound that day included) valued at day ``h``, the cash delivered before day ``h``,
+    and the balance less the day's new borrowing or draw."""
+    j = inputs.location_index(location)
+    e = len(inputs.securities) - 1
+    balance = 0.0
+    if location == REPO_POOL:
+        balance = values[pt.incremental_balance_name(h)] - values[pt.borrow_name(h)]
+    if location == STANDBY_POOL:
+        balance = values[pt.standby_balance_name(h)] - values[pt.draw_name(h)]
+    collateral: list[float] = []
+    for i, line in enumerate(inputs.securities):
+        if not inputs.eligible[i][j]:
+            continue
+        unit = inputs.prices[i] * (1.0 - inputs.haircuts[i][j][h])
+        if h == 0:
+            quantity = inputs.pledged_quantity[i][j]
+        else:
+            quantity = values[pt.held_name(line, location, h - 1)]
+            if location == REPO_POOL and i < e:
+                quantity += values[pt.unwind_name(line, h - 1)]
+        if location == STANDBY_POOL and i == e:
+            collateral.append(min(unit * quantity, inputs.equity_max_share * balance))
+        else:
+            collateral.append(unit * quantity)
+    cash = inputs.cash_collateral[j] + math.fsum(
+        values[pt.cash_delivered_name(location, s)] for s in range(h)
+    )
+    collateral.append(inputs.cash_valuation[j] * cash)
+    return inputs.secured_requirement[j][h] + balance - math.fsum(collateral)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_new_money_never_leans_on_the_unmet_coverage(seed: int) -> None:
+    """Pushing the program to borrow and draw as much as it can on every day, at every
+    draw location and day the deficit after the day's actions is no larger than the
+    deficit before them, or than zero: a day's new borrowing or draw is covered by the
+    collateral delivered with it, never by collateral the plan delivered on an earlier day
+    to cure a deficit that the unmet coverage then records again."""
+    inputs = generated_inputs(5000 + seed)
+    for cure in cure_variants(inputs):
+        if not jointly_curable(inputs, cure):
+            continue
+        program = build_program(inputs, pt.day_zero_modes(inputs, cure))
+        names = [pt.borrow_name(h) for h in range(inputs.n)]
+        names += [pt.draw_name(h) for h in range(inputs.n)]
+        values = _maximise(program, names)
+        for location in pt.DRAW_LOCATIONS:
+            if not inputs.has_location(location):
+                continue
+            for h in range(inputs.n):
+                after = _deficit_after(inputs, values, location, h)
+                before = _deficit_before_new_money(inputs, values, location, h)
+                assert after <= max(before, 0.0) + 1e-7, (location, h, after, before)
+
+
+def _cured_then_borrowed(*, called: bool, free_t2: float) -> PlanningInputs:
+    """Two days, no free T5 or equity, no standby, no unwind; a repo deficit (0.5 called
+    today, or 0.05 below the threshold) that persists tomorrow; free cash 4 and an
+    overnight repo amount of 5 due tomorrow, with uncommitted capacity tomorrow."""
+    two = truncated(reference_inputs(), 2)
+    inputs = with_free(with_free(with_free(two, "T2", free_t2), "T5", 0.0), EQUITY, 0.0)
+    deficit = 0.5 if called else 0.05
+    inputs = with_requirement(inputs, REPO_POOL, 40.0 + 2.75 + deficit, from_day=0)
+    flags = list(inputs.called)
+    flags[inputs.location_index(REPO_POOL)] = called
+    return replaced(
+        inputs,
+        called=tuple(flags),
+        standby_available=0.0,
+        unwind_allowed=False,
+        opening_free_cash=4.0,
+        obligations=(*inputs.obligations, KnownObligation(ON, 1, 5.0, LENDER)),
+    )
+
+
+@pytest.mark.parametrize("called", [True, False])
+def test_a_deficit_cured_today_is_not_recorded_again_to_fund_a_payment(called: bool) -> None:
+    """A repo deficit cured today (in cash when called, by a cure pledge when below the
+    threshold) persists with no action tomorrow. The plan cannot borrow tomorrow against
+    the cure and record the cured deficit as unmet coverage, which would let a coverage
+    shortfall (weight 0.55) fund an overnight payment (weight 0.95): tomorrow's unmet
+    stage equals its value with tomorrow's unmet coverage fixed at zero, and the pool is
+    covered after tomorrow's borrowing."""
+    inputs = _cured_then_borrowed(called=called, free_t2=0.0 if called else 1.0)
+    cure = () if called else (REPO_POOL,)
+    program = build_program(inputs, pt.day_zero_modes(inputs, cure))
+    free = solve_stages(program, inputs)
+    pinned = program.with_bounds({pt.unmet_cover_name(REPO_POOL, 1): (0.0, 0.0)})
+    fixed = solve_stages(pinned, inputs)
+    unmet_1 = pt.unmet_stage(1)
+    assert free.stage_values[unmet_1] == pytest.approx(fixed.stage_values[unmet_1], abs=1e-9)
+    assert free[pt.unmet_cover_name(REPO_POOL, 1)] <= 1e-6
+    assert _deficit_after(inputs, free.values, REPO_POOL, 1) <= 1e-6
+    assert pt.new_funding_row(REPO_POOL, 1) in program.constraint_names
+
+
+def test_new_funding_rows_are_imposed_where_a_deficit_has_no_new_action() -> None:
+    """``new_funding`` on days ``h >= 1`` at the draw locations whose deficit with no new
+    action is positive, after the coverage rows of the day; ``new_funding_share`` with it
+    at the standby pool, where equity is eligible."""
+    inputs = with_requirement(reference_inputs(), STANDBY_POOL, 20.0, from_day=2)
+    inputs = with_requirement(inputs, REPO_POOL, 60.0, from_day=3)
+    names = pt.constraint_names(inputs)
+    for h in range(inputs.n):
+        repo = h >= 3
+        standby = h >= 2
+        assert (pt.new_funding_row(REPO_POOL, h) in names) is repo
+        assert (pt.new_funding_row(STANDBY_POOL, h) in names) is standby
+        assert (pt.new_funding_share_row(STANDBY_POOL, h) in names) is standby
+        if standby:
+            row = names.index(pt.new_funding_row(STANDBY_POOL, h))
+            assert names[row - 1].startswith("coverage[") or names[row - 1].startswith(
+                "new_funding"
+            )
+    assert pt.new_funding_row(REPO_POOL, 0) not in names
+    point = constructive_point(inputs, pt.day_zero_modes(inputs))
+    assert worst_residual(build_program(inputs), point) <= 1e-9
+
+
+# Same-cutoff netting --------------------------------------------------------------------
+
+
+def test_netted_classes_are_the_dealer_classes() -> None:
+    assert frozenset(DEALER_CLASSES) == NETTED == NETTED_CLASSES
+
+
+def _netting_case() -> PlanningInputs:
+    """One day, no free cash, no securities and no new funding; a repo deficit of 5.0 is
+    called; variation margin of 5.0 is due to dealer A and 5.0 is received from dealer B
+    at the deadline, all of which same-cutoff netting may set against the margin."""
+    one = truncated(reference_inputs(), 1)
+    inputs = with_free(with_free(with_free(one, "T2", 0.0), "T5", 0.0), EQUITY, 0.0)
+    inputs = with_called_deficit(inputs, REPO_POOL, 5.0)
+    return replaced(
+        inputs,
+        opening_free_cash=0.0,
+        incremental_capacity_today=0.0,
+        standby_available=0.0,
+        obligations=(KnownObligation(VM, 0, 5.0, "dealer_a"),),
+        inflows=(KnownInflow(InflowPosition.CASH_DEADLINE, 0, 5.0, "variation_margin"),),
+        netting_credit=(5.0,),
+    )
+
+
+def test_dealer_receipts_fund_only_dealer_payments() -> None:
+    """With nothing but dealer receipts at the deadline, the netting credit pays the
+    margin to dealer A and cannot pay the cash part of the repo deficit, which is left
+    unmet: unmet_0 = 0.55 x 5.00001 plus the margin's cushion, 0.40 x 1e-5."""
+    inputs = _netting_case()
+    program = build_program(inputs)
+    assert pt.deadline_own_cash_row(0) in program.constraint_names
+    result = solve_stages(program, inputs)
+    expected = 0.55 * (5.0 + CUSHION) + 0.40 * CUSHION
+    assert result.stage_values[pt.unmet_stage(0)] == pytest.approx(expected, abs=2e-6)
+    assert result[pt.cash_delivered_name(REPO_POOL, 0)] <= 1e-6
+    assert result[pt.unmet_name(VM, 0)] <= CUSHION + 1e-6
+
+
+def test_without_a_netting_credit_the_program_is_unchanged() -> None:
+    """The own-cash row is declared only on a day with a netting credit."""
+    inputs = reference_inputs()
+    assert all(c == 0.0 for c in inputs.netting_credit)
+    assert not any(n.startswith("deadline_own_cash") for n in pt.constraint_names(inputs))
+    credited = replaced(inputs, netting_credit=(0.0, 0.5, 0.0, 0.0, 0.0))
+    names = pt.constraint_names(credited)
+    row = names.index(pt.deadline_own_cash_row(1))
+    assert names[row - 1] == pt.deadline_payments_row(1)
+    assert names[row + 1] == pt.deadline_cash_row(1)
+
+
+# Speed of the program types: what HiGHS receives is unchanged --------------------------
+
+
+def _reference_csc(program: LinearProgram) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The constraint matrix column-wise, gathered column by column from the rows."""
+    columns: list[list[tuple[int, float]]] = [[] for _ in program.variables]
+    for r, c in enumerate(program.constraints):
+        for i, v in c.terms:
+            columns[i].append((r, v))
+    starts = np.zeros(len(program.variables) + 1, dtype=np.int64)
+    rows: list[int] = []
+    vals: list[float] = []
+    for k, column in enumerate(columns):
+        for r, v in column:
+            rows.append(r)
+            vals.append(v)
+        starts[k + 1] = len(rows)
+    return starts, np.array(rows, dtype=np.int64), np.array(vals, dtype=np.float64)
+
+
+def _fresh(program: LinearProgram) -> LinearProgram:
+    return LinearProgram(program.variables, program.constraints, program.objectives)
+
+
+def _same_arrays(a: Sequence[np.ndarray], b: Sequence[np.ndarray]) -> bool:
+    return all(
+        x.dtype == y.dtype and x.shape == y.shape and bool(np.all(x == y))
+        for x, y in zip(a, b, strict=True)
+    )
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_solver_inputs_and_rounded_actions_do_not_depend_on_reused_coefficients(
+    seed: int,
+) -> None:
+    """For generated decisions (every day-0 variant), the column-wise matrix of the
+    program and of every program with hold rows appended equals the matrix gathered
+    afresh from its rows, and a lexicographic solve on programs rebuilt from scratch before
+    every stage gives bit-identical values, stage values and rounded day-0 actions."""
+    inputs = generated_inputs(20000 + seed)
+
+    def fresh_stage(program: LinearProgram, stage: str, options: SolverOptions) -> StageSolve:
+        rebuilt = _fresh(program)
+        assert _same_arrays(program.to_csc(), _reference_csc(rebuilt))
+        return solve_stage(rebuilt, stage, options)
+
+    for cure in cure_variants(inputs):
+        if not jointly_curable(inputs, cure):
+            continue
+        program = build_program(inputs, pt.day_zero_modes(inputs, cure))
+        assert _same_arrays(program.to_csc(), _reference_csc(program))
+        fast = solve_lexicographic(program)
+        slow = solve_lexicographic(program, stage_solver=fresh_stage)
+        assert _same_arrays(fast.program.to_csc(), _reference_csc(fast.program))
+        assert fast.solution.status is slow.solution.status
+        assert dict(fast.solution.values) == dict(slow.solution.values)
+        assert dict(fast.solution.stage_values) == dict(slow.solution.stage_values)
+        if fast.solution.accepted:
+            assert _rounded_actions(inputs, fast.solution.values) == _rounded_actions(
+                inputs, slow.solution.values
+            )
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_unwinds_come_from_the_pool_held_before_the_day(seed: int) -> None:
+    """Pushing unwinds and substitutions out up on every day, each Treasury's total is at
+    most the repo-pool quantity held before the day's deliveries (at the decision on day
+    0): units delivered to the pool on a day are not unwound or released that day."""
+    inputs = generated_inputs(30000 + seed)
+    if not inputs.has_location(REPO_POOL):
+        return
+    program = build_program(inputs)
+    names = [pt.unwind_name(line, h) for h in range(inputs.n) for line in inputs.treasuries]
+    names += [
+        pt.substitute_out_name(line, h) for h in range(inputs.n) for line in inputs.treasuries
+    ]
+    values = _maximise(program, names)
+    j = inputs.location_index(REPO_POOL)
+    for i, line in enumerate(inputs.treasuries):
+        for h in range(inputs.n):
+            taken = values[pt.unwind_name(line, h)] + values[pt.substitute_out_name(line, h)]
+            if h == 0:
+                held = inputs.pledged_quantity[i][j]
+            else:
+                held = values[pt.held_name(line, REPO_POOL, h - 1)]
+            assert taken <= held + 1e-7, (line, h)
+            assert pt.unwind_source_row(line, h) in program.constraint_names
+
+
+def test_a_tolerance_artefact_at_the_tie_break_is_resolved_by_the_repeat() -> None:
+    """Generated inputs 33529 (two days, a failing plan): at HiGHS's default feasibility
+    tolerances the cost stage comes out 1.2e-6 below its optimum, more than its hold, and
+    the tie-break is then reported infeasible. The repeat with refined tolerances is
+    accepted, with the cost stage at the staged SciPy value."""
+    inputs = generated_inputs(33529)
+    program = build_program(inputs)
+    run = solve_lexicographic(program)
+    assert run.solution.accepted
+    assert run.first_attempt is not None
+    assert run.first_attempt.solution.status is SolveStatus.INFEASIBLE
+    assert "tie_break" in run.first_attempt.solution.message
+    staged = solve_stages(program, inputs)
+    for stage, value in staged.stage_values.items():
+        assert run.solution.stage_values[stage] == pytest.approx(value, abs=1e-6), stage

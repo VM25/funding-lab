@@ -36,8 +36,10 @@ day-0 coverage modes has exactly those names in that order.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import re
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -92,7 +94,11 @@ CUSHION: Final = 1e-5
 day-0 obligation and imposed coverage requirement is raised by it, and day-0 draw, sale and
 capacity bounds are lowered by it."""
 ROUNDING_GRID: Final = 1e-6
-"""Grid on which executed day-0 actions are rounded towards feasibility."""
+"""Grid on which executed day-0 actions are rounded towards feasibility: USD millions for
+amounts and line units for Treasury quantities (one unit is worth about USD 1 million); the
+equity line uses the finer grid of ``quantity_grid_steps``."""
+GRID_STEPS: Final = 1_000_000
+"""Grid points per USD million or per line unit: ``1 / ROUNDING_GRID``, exact."""
 HOLD_ABSOLUTE: Final = 1e-6
 """Absolute part of the tolerance within which a later stage holds an earlier optimum."""
 HOLD_RELATIVE: Final = 1e-7
@@ -110,7 +116,16 @@ SETTLEMENT_LAG: Final = 1
 """Business days from a sale or unwind decided on a planning day to its settlement in the
 securities window; the only lag the program values."""
 _ROUNDING_GUARD: Final = 1e-9
-"""Fraction of a grid step absorbed before a value is moved to the next grid point."""
+"""Fraction of a grid step within which a value is taken to be on a grid point."""
+_ROUNDING_ULPS: Final = 8.0
+"""Relative distance to a grid point, in units of the double-precision epsilon of the
+number of steps, within which a value is taken to be on that point; covers the error of
+computing the number of steps and of earlier arithmetic on a value that is on the grid."""
+_MAX_GRID_STEPS: Final = 10**15
+"""Finest quantity grid, grid points per line unit."""
+_EXACT_STEPS: Final = 2.0**52
+"""Number of steps from which every double is closer to a grid point than the grid's
+resolution: values that large are returned unchanged."""
 _GOLDEN: Final = (math.sqrt(5.0) - 1.0) / 2.0
 
 WINDOW_CLASSES: Final = (
@@ -192,19 +207,60 @@ def tie_break_weights(names: Sequence[str]) -> Mapping[str, float]:
     return MappingProxyType(weights)
 
 
-def round_to_grid(value: float, direction: RoundingDirection) -> float:
-    """``value`` on the rounding grid: the grid point at or below it (``DOWN``) or at or
-    above it (``UP``); a value within ``1e-9`` of a grid step of a grid point is that point.
+def round_to_grid(
+    value: float, direction: RoundingDirection, steps_per_unit: int = GRID_STEPS
+) -> float:
+    """``value`` on a grid of ``1 / steps_per_unit`` (``ROUNDING_GRID`` by default): the grid
+    point at or below it (``DOWN``) or at or above it (``UP``), returned as the double
+    nearest to that point. A value within ``max(1e-9 steps, 8 eps |steps|)`` of a grid point,
+    with ``steps = value * steps_per_unit``, is that point in either direction, so that a
+    value on the grid, or within a few ulps of it, is never moved a whole step and rounding
+    is idempotent.
 
     Raises:
-        ProgramError: If the value is not finite.
+        ProgramError: If the value is not finite or the grid is not a positive integer
+            number of steps per unit.
     """
     if not math.isfinite(value):
         raise ProgramError(f"cannot round {value!r}")
-    steps = value / ROUNDING_GRID
-    if direction is RoundingDirection.UP:
-        return math.ceil(steps - _ROUNDING_GUARD) * ROUNDING_GRID
-    return math.floor(steps + _ROUNDING_GUARD) * ROUNDING_GRID
+    if isinstance(steps_per_unit, bool) or not isinstance(steps_per_unit, int):
+        raise ProgramError(f"invalid grid of {steps_per_unit!r} steps per unit")
+    if steps_per_unit <= 0:
+        raise ProgramError(f"invalid grid of {steps_per_unit!r} steps per unit")
+    steps = value * steps_per_unit
+    if abs(steps) >= _EXACT_STEPS:
+        return value
+    nearest = round(steps)
+    tolerance = max(_ROUNDING_GUARD, _ROUNDING_ULPS * sys.float_info.epsilon * abs(steps))
+    if abs(steps - nearest) <= tolerance:
+        count = nearest
+    elif direction is RoundingDirection.UP:
+        count = math.ceil(steps)
+    else:
+        count = math.floor(steps)
+    return count / steps_per_unit
+
+
+def quantity_grid_steps(price: float) -> int:
+    """Grid points per line unit on which executed quantities of a line worth ``price`` per
+    unit are rounded: ``GRID_STEPS``, refined by a factor of ten for each power of ten in
+    the price above 1 (``GRID_STEPS * 10^floor(log10 price)``), so that one step is worth
+    less than ten times ``ROUNDING_GRID`` USD millions and, for a unit worth a power of
+    ten, exactly ``ROUNDING_GRID``. Treasury notes priced near par keep the grid of
+    ``ROUNDING_GRID`` units; the equity index unit, worth about USD 100 million, is
+    rounded on a grid of ``1e-8`` units, worth ``1e-6``, not ``1e-4``.
+
+    Raises:
+        ProgramError: If the price is not finite and positive.
+    """
+    if not (math.isfinite(price) and price > 0.0):
+        raise ProgramError(f"cannot set a quantity grid for a price of {price!r}")
+    steps = GRID_STEPS
+    scaled = price
+    while scaled >= 10.0 and steps < _MAX_GRID_STEPS:
+        scaled /= 10.0
+        steps *= 10
+    return steps
 
 
 # Naming ---------------------------------------------------------------------------------
@@ -276,6 +332,11 @@ class ConstraintFamily(StrEnum):
     INVENTORY = "inventory"
     """``inventory[line,h]`` (=): free quantity carried from the day before, less pledges,
     substitutions in and sales, plus releases becoming free."""
+    UNWIND_SOURCE = "unwind_source"
+    """``unwind_source[line,h]`` (<=), repo pool: quantity of a Treasury unwound or
+    substituted out of the pool on day ``h`` at most the quantity held there before the
+    day's deliveries (at the decision on day 0): collateral delivered to the pool on a day
+    is not unflagged there until the next, so it cannot be unwound or released that day."""
     SUBSTITUTION = "substitution"
     """``substitution[h]`` (<=): collateral value released by substitution at most the
     collateral value delivered by it."""
@@ -301,6 +362,18 @@ class ConstraintFamily(StrEnum):
     ``h`` at most the amounts due to the lender at 6c of day ``h`` in their scope."""
     COVERAGE = "coverage"
     """``coverage[location,h]`` (>=): collateral counted covers the amount secured."""
+    NEW_FUNDING = "new_funding"
+    """``new_funding[location,h]`` (<=), ``h >= 1``, at a draw location with a deficit with
+    no new action on day ``h``: the day's new borrowing (repo pool) or draw (standby pool),
+    plus at the repo pool the value of the units unwound the day before, at most the
+    collateral value delivered there that day; collateral delivered on an earlier day of
+    the plan cannot be counted again, so the unmet coverage of the day never finances new
+    money."""
+    NEW_FUNDING_SHARE = "new_funding_share"
+    """``new_funding_share[standby_pool,h]`` (<=), where ``new_funding[standby_pool,h]`` is
+    imposed and equity is eligible there: the part of the day's draw that equity may not
+    cover (one minus its largest share) at most the Treasuries and cash delivered there
+    that day."""
     UNWIND_ACCEPTANCE = "unwind_acceptance"
     """``unwind_acceptance[part,0]`` (>=): the acceptance test of today's unwinds, imposed
     when it holds with no action: at the haircut of the settlement day the repo pool,
@@ -312,7 +385,12 @@ class ConstraintFamily(StrEnum):
     """``window_cash[h]`` (=): free cash after the securities window."""
     DEADLINE_PAYMENTS = "deadline_payments"
     """``deadline_payments[h]`` (>=): free cash covers the cash-deadline payments before
-    the receipts of the deadline."""
+    the receipts of the deadline, less the same-cutoff netting credit."""
+    DEADLINE_OWN_CASH = "deadline_own_cash"
+    """``deadline_own_cash[h]`` (>=), on a day with a netting credit: free cash alone covers
+    the cash-deadline payments to others than dealers (the cash part of coverage deficits
+    and the commitment fee), so that receipts from dealers fund only the dealer payments
+    actually made."""
     DEADLINE_CASH = "deadline_cash"
     """``deadline_cash[h]`` (=): free cash after the cash deadline, receipts included."""
     UNMET_CAP = "unmet_cap"
@@ -344,11 +422,13 @@ def _key(value: str) -> str:
     return value
 
 
+@functools.lru_cache(maxsize=None, typed=True)
 def _name(family: StrEnum, *keys: str | int) -> str:
     parts = [str(k) if isinstance(k, int) else _key(k) for k in keys]
     return f"{family.value}[{','.join(parts)}]"
 
 
+@functools.cache
 def location_token(location: Location) -> str:
     """Key of a location in names: ``repo_pool``, ``standby_pool`` or
     ``custodian.<dealer>``.
@@ -482,6 +562,11 @@ def inventory_row(line: str, h: int) -> str:
     return _name(ConstraintFamily.INVENTORY, line, h)
 
 
+def unwind_source_row(line: str, h: int) -> str:
+    """Name of ``unwind_source[line,h]``."""
+    return _name(ConstraintFamily.UNWIND_SOURCE, line, h)
+
+
 def substitution_row(h: int) -> str:
     """Name of ``substitution[h]``."""
     return _name(ConstraintFamily.SUBSTITUTION, h)
@@ -542,6 +627,16 @@ def coverage_row(location: Location, h: int) -> str:
     return _name(ConstraintFamily.COVERAGE, location_token(location), h)
 
 
+def new_funding_row(location: Location, h: int) -> str:
+    """Name of ``new_funding[location,h]``."""
+    return _name(ConstraintFamily.NEW_FUNDING, location_token(location), h)
+
+
+def new_funding_share_row(location: Location, h: int) -> str:
+    """Name of ``new_funding_share[location,h]``."""
+    return _name(ConstraintFamily.NEW_FUNDING_SHARE, location_token(location), h)
+
+
 def window_cash_row(h: int) -> str:
     """Name of ``window_cash[h]``."""
     return _name(ConstraintFamily.WINDOW_CASH, h)
@@ -550,6 +645,11 @@ def window_cash_row(h: int) -> str:
 def deadline_payments_row(h: int) -> str:
     """Name of ``deadline_payments[h]``."""
     return _name(ConstraintFamily.DEADLINE_PAYMENTS, h)
+
+
+def deadline_own_cash_row(h: int) -> str:
+    """Name of ``deadline_own_cash[h]``."""
+    return _name(ConstraintFamily.DEADLINE_OWN_CASH, h)
 
 
 def deadline_cash_row(h: int) -> str:
@@ -915,7 +1015,9 @@ class PlanningInputs:
             ``h = 0``, whose calls are notified obligations.
         margin_quantile: Quantile of the cumulative net margin flow used for the forecast.
         netting_credit: ``[h]`` cash received from dealers at the cash deadline that may
-            fund payments to dealers at that deadline (same-cutoff netting); 0 when off.
+            fund payments to dealers at that deadline (same-cutoff netting), at most the
+            amount due to dealers; 0 when off. The program lets it fund only the dealer
+            payments it makes (``deadline_own_cash``).
         incremental_interest: ``[h]`` interest per USD million of incremental principal
             outstanding after day ``h``, paid at 6c of day ``h + 1``.
         standby_interest: ``[h]`` interest per USD million of standby principal drawn after
@@ -1573,6 +1675,28 @@ def day_zero_action_names(inputs: PlanningInputs) -> tuple[str, ...]:
     return tuple(names)
 
 
+def new_funding_locations(inputs: PlanningInputs, h: int) -> tuple[Location, ...]:
+    """Draw locations of the plan at which ``new_funding[location,h]`` is imposed: on
+    planning days ``h >= 1``, those with a deficit with no new action
+    (``topup_bound > 0``), where the unmet coverage of the day may be positive. Elsewhere
+    the coverage row admits no unmet part, so new money is covered in full by it."""
+    if h < 1:
+        return ()
+    return tuple(
+        location
+        for location in DRAW_LOCATIONS
+        if inputs.has_location(location) and inputs.topup_bound(location, h) > 0.0
+    )
+
+
+def new_funding_share_imposed(inputs: PlanningInputs, location: Location) -> bool:
+    """Whether ``new_funding_share[location,h]`` goes with ``new_funding[location,h]``: at
+    the standby pool where the equity line is eligible."""
+    if location != STANDBY_POOL:
+        return False
+    return inputs.eligible[len(inputs.securities) - 1][inputs.location_index(location)]
+
+
 def unwind_acceptance_parts(inputs: PlanningInputs) -> tuple[str, ...]:
     """Rows of the unwind acceptance test in the program: none when the test is not
     imposed; the proceeds row, and the credit row when the credit is finite."""
@@ -1589,6 +1713,8 @@ def day_constraint_names(inputs: PlanningInputs, h: int) -> tuple[str, ...]:
     for line in inputs.securities:
         names.extend(location_row(line, loc, h) for loc in inputs.locations)
     names.extend(inventory_row(line, h) for line in inputs.securities)
+    if inputs.has_location(REPO_POOL):
+        names.extend(unwind_source_row(line, h) for line in inputs.treasuries)
     names.extend(
         (
             substitution_row(h),
@@ -1601,9 +1727,16 @@ def day_constraint_names(inputs: PlanningInputs, h: int) -> tuple[str, ...]:
     if h >= 1:
         names.extend((borrow_capacity_row(h), standby_limit_row(h), unwind_application_row(h)))
     names.extend(coverage_row(loc, h) for loc in inputs.locations)
+    for location in new_funding_locations(inputs, h):
+        names.append(new_funding_row(location, h))
+        if new_funding_share_imposed(inputs, location):
+            names.append(new_funding_share_row(location, h))
     if h == 0:
         names.extend(unwind_acceptance_row(part) for part in unwind_acceptance_parts(inputs))
-    names.extend((window_cash_row(h), deadline_payments_row(h), deadline_cash_row(h)))
+    names.extend((window_cash_row(h), deadline_payments_row(h)))
+    if inputs.netting_credit[h] > 0.0:
+        names.append(deadline_own_cash_row(h))
+    names.append(deadline_cash_row(h))
     if h >= 1:
         names.extend(unmet_cap_row(kind, h) for kind in UNMET_CAP_CLASSES)
     return tuple(names)
@@ -1662,6 +1795,34 @@ def _check_terms(terms: Iterable[tuple[int, float]], count: int, context: str) -
             raise ProgramError(f"{context}: coefficient {v!r} must be finite and non-zero")
         previous = k
     return items
+
+
+def _check_range(terms: Terms, count: int, context: str) -> None:
+    """Check that terms already checked by ``_check_terms`` (indices strictly increasing)
+    refer to variables below ``count``: only the last index can be out of range first."""
+    if terms and terms[-1][0] >= count:
+        first = next(k for k, _ in terms if k >= count)
+        raise ProgramError(f"{context}: variable index {first} out of range")
+
+
+def _row_triplets(
+    constraints: Sequence[Constraint], first_row: int
+) -> tuple[IntArray, IntArray, FloatArray]:
+    """Row indices (from ``first_row``), column indices and values of every coefficient of
+    ``constraints``, row by row in order and by increasing column within a row."""
+    rows: list[int] = []
+    cols: list[int] = []
+    vals: list[float] = []
+    for r, c in enumerate(constraints, start=first_row):
+        for i, v in c.terms:
+            rows.append(r)
+            cols.append(i)
+            vals.append(v)
+    return (
+        np.array(rows, dtype=np.int64),
+        np.array(cols, dtype=np.int64),
+        np.array(vals, dtype=np.float64),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1771,6 +1932,9 @@ class LinearProgram:
     _index: Mapping[str, int] = field(init=False, repr=False, compare=False)
     _rows: Mapping[str, int] = field(init=False, repr=False, compare=False)
     _stages: Mapping[str, int] = field(init=False, repr=False, compare=False)
+    _triplets: tuple[IntArray, IntArray, FloatArray] | None = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         variables = tuple(self.variables)
@@ -1790,12 +1954,13 @@ class LinearProgram:
             raise ProgramError("stage names repeat")
         count = len(variables)
         for c in constraints:
-            _check_terms(c.terms, count, c.name)
+            _check_range(c.terms, count, c.name)
         for o in objectives:
-            _check_terms(o.terms, count, o.name)
+            _check_range(o.terms, count, o.name)
         object.__setattr__(self, "_index", MappingProxyType(index))
         object.__setattr__(self, "_rows", MappingProxyType(rows))
         object.__setattr__(self, "_stages", MappingProxyType(stages))
+        object.__setattr__(self, "_triplets", None)
 
     # Lookup -----------------------------------------------------------------------------
 
@@ -1911,22 +2076,22 @@ class LinearProgram:
             upper[k] = math.inf if c.sense is RowSense.GE else c.rhs
         return lower, upper
 
+    def _coefficients(self) -> tuple[IntArray, IntArray, FloatArray]:
+        """Every coefficient of the constraint matrix as ``(rows, columns, values)``, row by
+        row in order; computed once per program."""
+        if self._triplets is None:
+            object.__setattr__(self, "_triplets", _row_triplets(self.constraints, 0))
+        assert self._triplets is not None
+        return self._triplets
+
     def to_csc(self) -> tuple[IntArray, IntArray, FloatArray]:
         """Constraint matrix column-wise: ``(starts, row indices, values)``, rows of each
         column in increasing order, ``starts`` of length ``variables + 1``."""
-        columns: list[list[tuple[int, float]]] = [[] for _ in self.variables]
-        for r, c in enumerate(self.constraints):
-            for i, v in c.terms:
-                columns[i].append((r, v))
+        rows, cols, vals = self._coefficients()
+        order = np.argsort(cols, kind="stable")
         starts = np.zeros(len(self.variables) + 1, dtype=np.int64)
-        rows: list[int] = []
-        vals: list[float] = []
-        for k, column in enumerate(columns):
-            for r, v in column:
-                rows.append(r)
-                vals.append(v)
-            starts[k + 1] = len(rows)
-        return starts, np.array(rows, dtype=np.int64), np.array(vals, dtype=np.float64)
+        np.cumsum(np.bincount(cols, minlength=len(self.variables)), out=starts[1:])
+        return starts, rows[order], vals[order]
 
     def objective_vector(self, stage: str) -> FloatArray:
         """Dense coefficient vector of a stage objective (the constant excluded)."""
@@ -1965,6 +2130,23 @@ class LinearProgram:
             ),
             objectives=tuple(dataclasses.replace(o, terms=remap(o.terms)) for o in self.objectives),
         )
+
+    def with_rows(self, rows: Sequence[Constraint]) -> LinearProgram:
+        """The program with ``rows`` appended in order; the coefficients already gathered
+        for this program are reused.
+
+        Raises:
+            ProgramError: If a name repeats or a row refers to a variable out of range.
+        """
+        extended = LinearProgram(self.variables, (*self.constraints, *rows), self.objectives)
+        base = self._coefficients()
+        added = _row_triplets(rows, len(self.constraints))
+        object.__setattr__(
+            extended,
+            "_triplets",
+            tuple(np.concatenate((a, b)) for a, b in zip(base, added, strict=True)),
+        )
+        return extended
 
     def with_constraint(
         self, name: str, terms: Mapping[str, float], sense: RowSense, rhs: float
@@ -2015,11 +2197,13 @@ class ProgramBuilder:
 
     def _terms(self, terms: Iterable[tuple[str, float]], context: str) -> Terms:
         sums: dict[int, list[float]] = {}
+        index = self._index
         for name, value in terms:
-            if name not in self._index:
+            k = index.get(name)
+            if k is None:
                 raise ProgramError(f"{context}: no variable {name!r}")
-            sums.setdefault(self._index[name], []).append(float(value))
-        merged = ((k, math.fsum(vs)) for k, vs in sorted(sums.items()))
+            sums.setdefault(k, []).append(float(value))
+        merged = ((k, vs[0] if len(vs) == 1 else math.fsum(vs)) for k, vs in sorted(sums.items()))
         return tuple((k, v) for k, v in merged if v != 0.0)
 
     def add_constraint(

@@ -155,6 +155,80 @@ def test_round_to_grid(value: float, direction: RoundingDirection, expected: flo
 def test_round_to_grid_rejects_non_finite() -> None:
     with pytest.raises(ProgramError):
         pt.round_to_grid(math.nan, RoundingDirection.UP)
+    with pytest.raises(ProgramError):
+        pt.round_to_grid(1.0, RoundingDirection.UP, 0)
+    with pytest.raises(ProgramError):
+        pt.round_to_grid(1.0, RoundingDirection.UP, True)
+
+
+@pytest.mark.parametrize("steps", [pt.GRID_STEPS, 10**8])
+def test_grid_points_and_their_neighbours_round_to_the_point(steps: int) -> None:
+    """For random grid points ``k / steps`` up to a magnitude of 1,000 (and every point near
+    the decimal values where the earlier guard of 1e-9 of a step failed): the double
+    nearest to the point rounds to itself in both directions, so does a value one, two or
+    three ulps away on either side, and rounding is idempotent. A value one step away
+    still moves to its own point."""
+    rng = random.Random(20261130)
+    points = [rng.randrange(0, 1000 * steps) for _ in range(20_000)]
+    points += [rng.randrange(10 * steps, 100 * steps) for _ in range(20_000)]
+    for k in points:
+        point = k / steps
+        for direction in RoundingDirection:
+            assert pt.round_to_grid(point, direction, steps) == point
+            near = point
+            for _ in range(3):
+                near = math.nextafter(near, math.inf)
+                assert pt.round_to_grid(near, direction, steps) == point
+            near = point
+            for _ in range(3):
+                near = math.nextafter(near, -math.inf)
+                assert pt.round_to_grid(near, direction, steps) == point
+        half = (k + 0.5) / steps
+        assert pt.round_to_grid(half, RoundingDirection.DOWN, steps) == point
+        assert pt.round_to_grid(half, RoundingDirection.UP, steps) == (k + 1) / steps
+        once = pt.round_to_grid(half, RoundingDirection.UP, steps)
+        assert pt.round_to_grid(once, RoundingDirection.DOWN, steps) == once
+
+
+def test_rounding_keeps_its_direction_beyond_the_snap() -> None:
+    """A value further from a grid point than a few ulps keeps its direction: down at or
+    below it, up at or above it, within one step."""
+    rng = random.Random(7)
+    for _ in range(20_000):
+        value = rng.uniform(0.0, 500.0)
+        down = pt.round_to_grid(value, RoundingDirection.DOWN)
+        up = pt.round_to_grid(value, RoundingDirection.UP)
+        tolerance = 8.0 * math.ulp(value)
+        assert down <= value + tolerance and up >= value - tolerance
+        assert value - down < ROUNDING_GRID + tolerance
+        assert up - value < ROUNDING_GRID + tolerance
+
+
+@pytest.mark.parametrize(
+    ("price", "steps"),
+    [
+        (0.9, 10**6),
+        (1.0, 10**6),
+        (1.01145, 10**6),
+        (9.99, 10**6),
+        (10.0, 10**7),
+        (75.0, 10**7),
+        (100.0, 10**8),
+        (150.0, 10**8),
+        (1000.0, 10**9),
+    ],
+)
+def test_quantity_grid_of_a_line(price: float, steps: int) -> None:
+    """Notes near par keep the grid of 1e-6 units; a unit worth 10 or more is rounded on a
+    finer power-of-ten grid, one step worth less than ten times 1e-6."""
+    assert pt.quantity_grid_steps(price) == steps
+    assert price / steps < 10.0 * ROUNDING_GRID
+
+
+def test_quantity_grid_rejects_an_invalid_price() -> None:
+    for price in (0.0, -1.0, math.inf, math.nan):
+        with pytest.raises(ProgramError):
+            pt.quantity_grid_steps(price)
 
 
 def test_family_rounding_directions() -> None:
@@ -260,7 +334,7 @@ def test_constraint_names_declared_order() -> None:
     inputs = reference_inputs()
     names = pt.constraint_names(inputs)
     assert len(names) == len(set(names))
-    day0, later = 16 + 4 + 5 + 4 + 1 + 3, 16 + 4 + 5 + 3 + 4 + 3 + 3
+    day0, later = 16 + 4 + 3 + 5 + 4 + 1 + 3, 16 + 4 + 3 + 5 + 3 + 4 + 3 + 3
     assert len(pt.day_constraint_names(inputs, 0)) == day0
     assert len(pt.day_constraint_names(inputs, 1)) == later
     assert len(names) == day0 + 4 * later + 4 + 4
