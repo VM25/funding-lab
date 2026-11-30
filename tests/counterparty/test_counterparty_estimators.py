@@ -18,12 +18,19 @@ from counterparty_testing import model
 
 from marginbound.calibration.parameters import DistributionName
 from marginbound.counterparty.estimators import (
+    AGGREGATE,
     BATCH_COUNT,
     COMPUTATIONAL_SHARE_LIMIT,
+    BatchedSums,
+    CalibrationSpread,
+    ConvergenceInput,
+    DependenceAccumulator,
     batch_sums,
+    calibration_spread,
     clopper_pearson,
     conditional_effect,
     conditional_estimate,
+    convergence_checks,
     default_effect,
     default_weighted_exposure,
     dependence_measure,
@@ -488,6 +495,134 @@ def test_batch_sums_and_jackknife() -> None:
     assert (low, high) == pytest.approx((1.0 - 0.1959963984540054, 1.0 + 0.1959963984540054))
 
 
+def test_batched_sums_in_blocks_equal_the_batch_sums_of_all_rows() -> None:
+    rng = np.random.default_rng(7)
+    values = rng.normal(size=(103, 3))
+    for blocks in ([103], [1, 102], [10, 10, 83], [50, 3, 3, 47]):
+        sums = BatchedSums(103, 7, (3,))
+        start = 0
+        for count in blocks:
+            sums.add(values[start : start + count])
+            start += count
+        assert sums.complete
+        np.testing.assert_allclose(sums.sums, batch_sums(values, 7), rtol=1e-13, atol=1e-13)
+    partial = BatchedSums(103, 7, (3,))
+    partial.add(values[:20])
+    assert not partial.complete
+    with pytest.raises(CounterpartyError):
+        partial.add(values)
+    with pytest.raises(CounterpartyError):
+        partial.add(np.zeros((2, 4)))
+    with pytest.raises(CounterpartyError):
+        BatchedSums(5, 6, (1,))
+
+
+def _rows(
+    intensity: IntensityPaths, exposure: CloseOutExposure, start: int, stop: int
+) -> tuple[IntensityPaths, CloseOutExposure]:
+    part = slice(start, stop)
+    return (
+        IntensityPaths(
+            intensity.dealer,
+            intensity.annual_intensity,
+            intensity.beta,
+            intensity.path_ids[part],
+            intensity.intensity[part],
+            intensity.step_probability[part],
+            intensity.cumulative[part],
+        ),
+        CloseOutExposure(
+            exposure.dealer,
+            exposure.margin_period,
+            exposure.jump,
+            exposure.path_ids[part],
+            exposure.collateralised[part],
+            exposure.posted_part[part],
+            exposure.replacement_part[part],
+            exposure.uncollateralised[part],
+        ),
+    )
+
+
+@pytest.mark.parametrize("beta", [0.0, 1.0, 2.0])
+@pytest.mark.parametrize("basis", [COLLATERALISED, UNCOLLATERALISED])
+def test_streamed_dependence_equals_the_measure_on_all_paths(
+    beta: float, basis: ExposureBasis
+) -> None:
+    intensity, exposure = stochastic(600, beta)
+    whole = dependence_measure(intensity, exposure, basis, batches=20)
+    accumulator = DependenceAccumulator((DEALER_A,), 600, basis, batches=20)
+    for start, stop in ((0, 170), (170, 171), (171, 600)):
+        accumulator.add(*_rows(intensity, exposure, start, stop))
+    streamed = accumulator.result(DEALER_A)
+    assert streamed.value == pytest.approx(whole.value, rel=1e-12)
+    assert streamed.standard_error == pytest.approx(whole.standard_error, rel=1e-9, abs=1e-15)
+    np.testing.assert_allclose(streamed.daily_ratio, whole.daily_ratio, rtol=1e-12)
+    if beta == 0.0:
+        assert streamed.value == 1.0 and streamed.standard_error == 0.0
+    pooled = accumulator.result(AGGREGATE)
+    assert pooled.value == streamed.value and pooled.dealer == AGGREGATE
+
+
+def test_pooled_dependence_sums_numerators_and_denominators() -> None:
+    first, exposure = stochastic(400, 1.0)
+    second = IntensityPaths(
+        DEALER_B,
+        first.annual_intensity,
+        first.beta,
+        first.path_ids,
+        first.intensity,
+        first.step_probability,
+        first.cumulative,
+    )
+    other = CloseOutExposure(
+        DEALER_B,
+        exposure.margin_period,
+        exposure.jump,
+        exposure.path_ids,
+        0.5 * exposure.collateralised,
+        0.5 * exposure.posted_part,
+        0.5 * exposure.replacement_part,
+        0.5 * exposure.uncollateralised,
+    )
+    accumulator = DependenceAccumulator((DEALER_A, DEALER_B), 400, COLLATERALISED, batches=8)
+    accumulator.add(first, exposure)
+    assert not accumulator.complete
+    with pytest.raises(CounterpartyError):
+        accumulator.result()
+    accumulator.add(second, other)
+    a = dependence_measure(first, exposure, COLLATERALISED, batches=8)
+    b = dependence_measure(second, other, COLLATERALISED, batches=8)
+    pooled = accumulator.result()
+    expected = (a.numerator + b.numerator) / (a.denominator + b.denominator)
+    assert pooled.value == pytest.approx(expected, rel=1e-12)
+    with pytest.raises(CounterpartyError):
+        accumulator.add(first, exposure)  # beyond the declared paths and out of order
+    with pytest.raises(CounterpartyError):
+        DependenceAccumulator((), 400, COLLATERALISED)
+    late = DependenceAccumulator((DEALER_A,), 400, COLLATERALISED, batches=8)
+    late.add(*_rows(first, exposure, 200, 400))
+    with pytest.raises(CounterpartyError):
+        late.add(*_rows(first, exposure, 0, 200))
+    stranger = DependenceAccumulator((DEALER_A,), 400, COLLATERALISED, batches=8)
+    with pytest.raises(CounterpartyError):
+        stranger.add(second, other)
+
+
+def test_calibration_spread() -> None:
+    spread = calibration_spread({1: 1.2, 0: 1.0, 2: 1.1})
+    assert spread.sets == (0, 1, 2) and spread.production == 1.0
+    assert (spread.minimum, spread.maximum) == (1.0, 1.2)
+    assert spread.standard_deviation == pytest.approx(0.1, rel=1e-12)
+    single = calibration_spread({0: 3.0})
+    assert math.isnan(single.standard_deviation)
+    with pytest.raises(CounterpartyError):
+        CalibrationSpread((1, 0), (1.0, 2.0))
+    without_production = CalibrationSpread((1,), (1.0,))
+    with pytest.raises(CounterpartyError):
+        _ = without_production.production
+
+
 # Self-normalised estimates and the effect of a default ---------------------------------------
 
 
@@ -503,6 +638,7 @@ def test_self_normalised_hand_case() -> None:
     assert result.standard_error == pytest.approx(expected, abs=1e-12)
     assert result.computational_paths == 0 and result.verified
     assert result.lower_bound == pytest.approx(0.7) and result.upper_bound == pytest.approx(0.7)
+    assert result.events == 2
 
 
 def test_non_financial_paths_are_excluded_and_bound_the_estimate() -> None:
@@ -514,6 +650,7 @@ def test_non_financial_paths_are_excluded_and_bound_the_estimate() -> None:
     assert result.lower_bound == pytest.approx(0.7 / 1.5)
     assert result.upper_bound == pytest.approx(1.2 / 1.5)
     assert result.computational_share == 0.25 and not result.verified
+    assert result.events == 2
     assert COMPUTATIONAL_SHARE_LIMIT == 0.001
     free = self_normalised(
         weights, np.array([2.0, -1.0, 0.5, math.nan]), np.arange(4), batches=3, bounds=None
@@ -564,6 +701,8 @@ def test_default_effect_hand_case() -> None:
     )
     assert effect.effective_sample_size == pytest.approx(1.0 / 0.38)
     assert effect.lower_bound == pytest.approx(0.2) and effect.upper_bound == pytest.approx(0.2)
+    assert (effect.events_with_default, effect.events_without_default) == (2, 1)
+    assert (effect.discordant_higher, effect.discordant_lower) == (1, 0)
 
 
 def test_default_effect_pairs_the_arms() -> None:
@@ -575,6 +714,12 @@ def test_default_effect_pairs_the_arms() -> None:
     assert effect.effect == pytest.approx(0.2)
     assert effect.lower_bound == pytest.approx((0.2 - 0.4 * 0.0) / 1.4)
     assert effect.upper_bound == pytest.approx((0.2 + 0.4 * 1.0) / 1.4)
+    # The excluded fourth path counts in neither arm.
+    assert (effect.events_with_default, effect.events_without_default) == (2, 1)
+    saved = default_effect(
+        weights[:3], np.array([0.0, 1.0, 0.0]), np.array([1.0, 1.0, 0.0]), np.arange(3), batches=3
+    )
+    assert (saved.discordant_higher, saved.discordant_lower) == (0, 1)
     same = default_effect(
         weights[:3], without_default[:3], without_default[:3], np.arange(3), batches=3
     )
@@ -686,3 +831,24 @@ def test_homogeneity_test() -> None:
         homogeneity_test([1.0], [0.1])
     with pytest.raises(CounterpartyError):
         homogeneity_test([1.0, 2.0], [0.1, 0.0])
+
+
+def test_convergence_checks() -> None:
+    """Two halves and three seeds per quantity, Holm across the eligible ones: an agreeing
+    quantity passes, a drifting one fails, one with too few events makes no claim."""
+    agree = ConvergenceInput("agree", ((1.00, 0.01), (1.01, 0.01)), ((1.0, 0.01),) * 3, 500)
+    drift = ConvergenceInput("drift", ((1.00, 0.01), (1.20, 0.01)), ((1.0, 0.01),) * 3, 500)
+    rare = ConvergenceInput("rare", ((0.0, 0.01), (0.5, 0.01)), ((0.0, 0.01),) * 3, 12)
+    smooth = ConvergenceInput("smooth", ((2.0, 0.1), (2.1, 0.1)), ((2.0, 0.1),) * 3)
+    results = {r.name: r for r in convergence_checks((agree, drift, rare, smooth))}
+    assert results["agree"].passed is True and results["smooth"].passed is True
+    assert results["drift"].passed is False
+    assert results["rare"].eligible is False and results["rare"].passed is None
+    single = homogeneity_test([1.00, 1.20], [0.01, 0.01]).p_value
+    assert results["drift"].halves_adjusted == pytest.approx(min(1.0, 3 * single), rel=1e-12)
+    with pytest.raises(CounterpartyError):
+        convergence_checks(())
+    with pytest.raises(CounterpartyError):
+        convergence_checks((agree, agree))
+    with pytest.raises(CounterpartyError):
+        convergence_checks((ConvergenceInput("few", agree.halves, agree.seeds[:2], 500),))

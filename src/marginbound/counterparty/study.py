@@ -31,8 +31,11 @@ period and default-contingent move, which the estimators combine with the intens
 standard components, the dealer-default component and the path's default schedule; and
 ``paired_default_effect`` runs both arms of the conditional-on-default design (a forced
 default of one dealer and the same path with that dealer's intensity set to zero) and
-estimates the conditional probability and the paired effect with their standard errors
-and effective sample size.
+estimates the conditional probability and the paired effect with their standard errors,
+effective sample size and event counts, and counts separately the liquidity failures with
+an unmet amount below ``SMALL_UNMET_AMOUNT``. ``spread_over_calibration_sets`` evaluates
+any of these estimators on the same paths with the frozen curves of each calibration set,
+which propagates the uncertainty of the scales to the headline quantities.
 
 Units: USD millions; intensities per year (ACT/365); rates and probabilities as decimals.
 """
@@ -45,6 +48,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
+import numpy as np
+
 from marginbound.calibration.parameters import DistributionName, ParameterFile
 from marginbound.config.schema import FundConfig
 from marginbound.counterparty.calibrate import (
@@ -56,8 +61,11 @@ from marginbound.counterparty.calibrate import (
 from marginbound.counterparty.distress import DistressTable, distress_index
 from marginbound.counterparty.estimators import (
     BATCH_COUNT,
+    SMALL_UNMET_AMOUNT,
+    CalibrationSpread,
     DefaultEffect,
     SelfNormalisedEstimate,
+    calibration_spread,
     conditional_effect,
     conditional_estimate,
     path_outcome,
@@ -100,7 +108,7 @@ from marginbound.market.paths import (
 from marginbound.market.spread import sofr_spread_from_parameters
 from marginbound.market.state import MarketState
 from marginbound.market.streams import CALIBRATION_SET_COUNT, ROOT_SEED, PathBlock
-from marginbound.simulation.records import PathRecord
+from marginbound.simulation.records import PathRecord, PathStatus
 from marginbound.simulation.standard import DefaultPathRun, run_with_defaults
 
 ROWS_PER_CHUNK: Final = 10_000
@@ -187,6 +195,7 @@ class CounterpartyModel:
         curves: Frozen scale curve of each dealer.
         choice: Which frozen scale the curves are.
         root_seed: Root seed of every stream.
+        directory: Directory of the stored intensity calibration.
     """
 
     configuration: FundConfig
@@ -199,6 +208,7 @@ class CounterpartyModel:
     curves: Mapping[str, ScaleCurve]
     choice: ScaleChoice
     root_seed: int = ROOT_SEED
+    directory: Path = DEFAULT_DIRECTORY
 
     @classmethod
     def build(
@@ -274,7 +284,29 @@ class CounterpartyModel:
             curves=curves,
             choice=choice,
             root_seed=root_seed,
+            directory=directory,
         )
+
+    def with_calibration_set(self, calibration_set: int) -> CounterpartyModel:
+        """The same model with the frozen curves of another calibration set.
+
+        Raises:
+            CounterpartyError: If the set is out of range, or another set than 0 is asked of
+                the terminal-only scale.
+            CalibrationRunError: If the stored calibration lacks the set.
+        """
+        curves = {
+            dealer: frozen_curve(
+                self.law,
+                self.regime,
+                item,
+                calibration_set=calibration_set,
+                choice=self.choice,
+                directory=self.directory,
+            )
+            for dealer, item in self.assumptions.items()
+        }
+        return replace(self, curves=curves)
 
     def with_curves(
         self, assumptions: Sequence[DealerIntensity], curves: Mapping[str, ScaleCurve]
@@ -433,6 +465,21 @@ class CounterpartyPaths:
             raise CounterpartyError(f"no intensity of {dealer!r}")
         return sample_conditional_defaults(self.intensities[dealer], self.thresholds)
 
+    def with_model(self, model: CounterpartyModel) -> CounterpartyPaths:
+        """The same market paths, exposure, distress index and thresholds with the
+        intensities and default days of another model of the same market (another
+        calibration set, ``beta`` or preset).
+
+        Raises:
+            CounterpartyError: If the model is of another market model or another set of
+                dealers.
+        """
+        if model.market is not self.model.market or set(model.dealers) != set(self.model.dealers):
+            raise CounterpartyError("the model must share the market model and the dealers")
+        intensities = model.intensities(self.distress)
+        draws = sample_defaults(tuple(intensities.values()), self.thresholds)
+        return replace(self, model=model, intensities=intensities, defaults=draws)
+
     def others(self, dealer: str) -> DefaultDraws | None:
         """Unconditional defaults of the dealers other than ``dealer``; None when there
         are none."""
@@ -509,6 +556,34 @@ type Outcome = Callable[[PathRecord], float]
 """Outcome of a path run: a finite number for a financial status, NaN otherwise."""
 
 
+def spread_over_calibration_sets(
+    paths: CounterpartyPaths,
+    estimate: Callable[[CounterpartyPaths], float],
+    sets: Sequence[int] | None = None,
+) -> CalibrationSpread:
+    """Spread of an estimator across the intensity calibration sets: ``estimate`` on the
+    same production paths with the frozen curves of each set, set 0 the production curve.
+
+    Any headline estimator can be passed, for example the expected credit loss or the
+    dependence measure of a netting set, or the conditional probability or paired effect of
+    ``paired_default_effect``, which runs the engine again for each set.
+
+    Args:
+        paths: Production paths.
+        estimate: The estimator, from paths to a number.
+        sets: Calibration sets; every set of the stored calibration when None.
+
+    Raises:
+        CounterpartyError: If no set is given.
+        CalibrationRunError: If the stored calibration lacks a set.
+    """
+    chosen = tuple(range(CALIBRATION_SET_COUNT)) if sets is None else tuple(sets)
+    if not chosen:
+        raise CounterpartyError("at least one calibration set")
+    values = {k: estimate(paths.with_model(paths.model.with_calibration_set(k))) for k in chosen}
+    return calibration_spread(values)
+
+
 @dataclass(frozen=True, slots=True)
 class PairedDefaultResult:
     """Conditional-on-default design for one dealer on a block of paths.
@@ -521,6 +596,10 @@ class PairedDefaultResult:
             self-normalised over the forced-default arm.
         effect: Paired effect of the default with its market-selection component.
         move: Default-contingent move ``J``.
+        small_failures_with_default: Paths whose forced-default run is a liquidity failure
+            with an unmet amount below ``SMALL_UNMET_AMOUNT``; they are among the failures
+            of the estimates and counted here as well.
+        small_failures_without_default: The same in the no-default arm.
     """
 
     dealer: str
@@ -529,6 +608,8 @@ class PairedDefaultResult:
     conditional: SelfNormalisedEstimate
     effect: DefaultEffect
     move: float
+    small_failures_with_default: int = 0
+    small_failures_without_default: int = 0
 
 
 def paired_default_effect(
@@ -561,6 +642,7 @@ def paired_default_effect(
     sample = paths.conditional(dealer)
     others = paths.others(dealer) if keep_other_defaults else None
     level = DefaultContingentMove(move)
+    small: dict[tuple[int, bool], bool] = {}
 
     def run(schedule: DefaultSchedule, states: tuple[MarketState, ...]) -> float:
         if schedule.path_id is None:
@@ -576,9 +658,14 @@ def paired_default_effect(
             recovery_rate=recovery_rate,
             shifted_states=states,
         )
+        forced = schedule.default_day(dealer) is not None
+        small[(schedule.path_id, forced)] = _small_failure(result.record)
         return outcome(result.record)
 
     arms = arm_outcomes(sample, paths.states, run, move=level, others=others)
+    ids = [int(i) for i in np.asarray(sample.path_ids)]
+    small_without = sum(small[(i, False)] for i in ids)
+    small_with = sum(small.get((i, True), small[(i, False)]) for i in ids)
     conditional = conditional_estimate(
         sample, arms.with_default, batches=batches, bounds=bounds, move=level.move
     )
@@ -590,7 +677,19 @@ def paired_default_effect(
         bounds=bounds,
         move=level.move,
     )
-    return PairedDefaultResult(dealer, sample, arms, conditional, effect, level.move)
+    return PairedDefaultResult(
+        dealer, sample, arms, conditional, effect, level.move, small_with, small_without
+    )
+
+
+def _small_failure(record: PathRecord) -> bool:
+    """True for a liquidity failure with an unmet amount below ``SMALL_UNMET_AMOUNT``."""
+    failure = record.failure
+    return (
+        record.status is PathStatus.LIQUIDITY_FAILURE
+        and failure is not None
+        and failure.unmet_amount < SMALL_UNMET_AMOUNT
+    )
 
 
 __all__ = [
@@ -604,4 +703,5 @@ __all__ = [
     "frozen_curve",
     "paired_default_effect",
     "run_integrated",
+    "spread_over_calibration_sets",
 ]

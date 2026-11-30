@@ -157,6 +157,11 @@ def test_scales_record_content(directory: Path) -> None:
         assert sum(distribution) == pytest.approx(1.0, abs=1e-12)
         assert case["approximation"][1] == 1.0
         assert "scale" in case["terminal_only"]
+    assert record["distress"]["table"] == "student_t-full"
+    assert record["distress"]["table_ks_distance"] is not None
+    gaussian = load_scales_record("gaussian", "full", directory)["distress"]
+    assert gaussian["table"] is None and gaussian["table_ks_distance"] is None
+    assert gaussian["verification_outside_table"] == 0
     joint = record["joint_default"]
     assert [j["preset"] for j in joint] == ["low", "high"]
     ratio = np.asarray(joint[0]["by_set"][0]["ratio"])
@@ -208,6 +213,9 @@ def test_committed_calibration_is_complete_and_consistent() -> None:
             model("reference", regime, "student_t")
         )
         for law in ("student_t", "gaussian"):
+            distress = load_scales_record(law, regime, directory)["distress"]
+            assert (distress["table"] is None) is (law == "gaussian")
+            assert (distress["table_ks_distance"] is None) is (law == "gaussian")
             curves = load_scale_curves(law, regime, directory=directory)
             assert len(curves) == 21 and all(len(sets) == 10 for sets in curves.values())
             for sets in curves.values():

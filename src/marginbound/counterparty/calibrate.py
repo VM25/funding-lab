@@ -623,6 +623,8 @@ def _scales_record(
     outcomes: Sequence[SetOutcome],
     verification: VerificationGroup,
 ) -> dict[str, Any]:
+    if table is not None and model.law != "student_t":
+        raise CalibrationRunError("a distress table belongs to the Student-t law only")
     timeline = CounterpartyTimeline(model.dates)
     cases = []
     for index, (preset, beta) in enumerate(settings.cases):
@@ -920,7 +922,8 @@ def _write_outputs(pipeline: _Pipeline, out_dir: Path) -> dict[str, Any]:
             model = build_model(settings, regime, law)
             outcomes = [pipeline.sets[(law, regime)][s] for s in range(settings.calibration_sets)]
             merged = _merged_groups(pipeline.groups[(law, regime)])
-            record = _scales_record(settings, model, pipeline.tables.get(regime), outcomes, merged)
+            table = pipeline.tables.get(regime) if law == "student_t" else None
+            record = _scales_record(settings, model, table, outcomes, merged)
             path = out_dir / SCALES_FOLDER / f"{law}-{regime}.json"
             _dump(path, record, compact=True)
             written.append(path)

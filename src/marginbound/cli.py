@@ -6,6 +6,7 @@ from marginbound import __version__
 from marginbound.calibration.cli import app as calibrate_app
 from marginbound.config.cli import app as config_app
 from marginbound.counterparty.calibrate import app as intensity_app
+from marginbound.counterparty.dependence import app as run_app
 from marginbound.data.cli import app as data_app
 from marginbound.sizing.cli import app as sizing_app
 
@@ -15,6 +16,7 @@ app.add_typer(calibrate_app, name="calibrate")
 app.add_typer(intensity_app, name="intensity")
 app.add_typer(config_app, name="config")
 app.add_typer(sizing_app, name="sizing")
+app.add_typer(run_app, name="run")
 
 
 @app.callback()

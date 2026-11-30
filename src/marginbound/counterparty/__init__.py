@@ -8,8 +8,9 @@ without importing the engine. The parts are imported by their full paths:
 distress index and the matched intensity), ``calibrate`` (the stored calibration and its
 command line), ``closeout`` and ``default`` (dealer default and close-out in the event
 engine), ``sampling``, ``jump`` and ``estimators`` (default sampling, the default-contingent
-move and the estimators), and ``study``, the pipeline from a configuration and the
-calibrated parameters to exposure, default timing and the integrated run with defaults.
+move and the estimators), ``study``, the pipeline from a configuration and the
+calibrated parameters to exposure, default timing and the integrated run with defaults, and
+``dependence``, the study record of the dependence measure and its command line.
 """
 
 from marginbound.counterparty.types import (
@@ -62,6 +63,7 @@ from marginbound.counterparty.types import (
     DefaultSchedule,
     DistressIndex,
     ExposureBasis,
+    IndependentAmountOutcome,
     IntensityPaths,
     IntensityPreset,
     MatchingCase,
@@ -125,6 +127,7 @@ __all__ = [
     "DefaultSchedule",
     "DistressIndex",
     "ExposureBasis",
+    "IndependentAmountOutcome",
     "IntensityPaths",
     "IntensityPreset",
     "MatchingCase",

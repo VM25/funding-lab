@@ -23,7 +23,13 @@ from marginbound.counterparty.calibrate import (
     run_calibration,
 )
 from marginbound.counterparty.distress import distress_index
-from marginbound.counterparty.estimators import dependence_measure, joint_default
+from marginbound.counterparty.estimators import (
+    SMALL_UNMET_AMOUNT,
+    dependence_measure,
+    expected_credit_loss,
+    joint_default,
+    path_outcome,
+)
 from marginbound.counterparty.exposure import netting_set_paths
 from marginbound.counterparty.intensity import ProductAccumulator, joint_ratio_matrix
 from marginbound.counterparty.sampling import (
@@ -33,11 +39,13 @@ from marginbound.counterparty.sampling import (
 )
 from marginbound.counterparty.study import (
     CounterpartyModel,
+    CounterpartyPaths,
     DealerIntensity,
     ScaleChoice,
     frozen_curve,
     paired_default_effect,
     run_integrated,
+    spread_over_calibration_sets,
 )
 from marginbound.counterparty.types import (
     DEPENDENCE_TOLERANCE,
@@ -50,7 +58,7 @@ from marginbound.counterparty.types import (
 )
 from marginbound.market.paths import market_states, simulate
 from marginbound.market.streams import PRODUCTION, PathBlock
-from marginbound.simulation import PathStatus
+from marginbound.simulation import PathRecord, PathStatus
 
 TOL = 1e-9
 SETTINGS = CalibrationSettings(
@@ -249,7 +257,24 @@ def test_paired_default_effect_end_to_end(directory: Path) -> None:
     model = _model(directory, 1.0, 1.0)
     paths = model.simulate(PathBlock(PRODUCTION, 0, 30), exposures=False)
     funding = conditions("tightened", model.configuration)
-    result = paired_default_effect(paths, DEALER_A, funding, "waterfall", move=-0.05, batches=10)
+    records: list[PathRecord] = []
+
+    def recorded(record: PathRecord) -> float:
+        records.append(record)
+        return path_outcome(record)
+
+    result = paired_default_effect(
+        paths, DEALER_A, funding, "waterfall", move=-0.05, batches=10, outcome=recorded
+    )
+    small = [
+        r
+        for r in records
+        if r.status is PathStatus.LIQUIDITY_FAILURE
+        and r.failure is not None
+        and r.failure.unmet_amount < SMALL_UNMET_AMOUNT
+    ]
+    assert len(records) == 60
+    assert result.small_failures_with_default + result.small_failures_without_default == len(small)
     sample = result.sample
     assert sample.n_paths == 30
     forced = np.asarray(sample.days)
@@ -298,3 +323,33 @@ def test_one_joint_default_ratio_in_both_parts(directory: Path) -> None:
         accumulator.add(probabilities[start : start + 50])
     means, products = accumulator.means()
     assert joint_ratio_matrix(means, products)[0, 1] == pytest.approx(joint.ratio, rel=1e-12)
+
+
+def test_spread_across_calibration_sets(directory: Path) -> None:
+    """Set 0 reproduces the production value; every set's value is the estimator with that
+    set's frozen curves on the same paths; at beta = 0 the dependence measure is exactly
+    one with every set."""
+    model = _model(directory, 2.0, 0.0)
+    paths = model.simulate(PathBlock(PRODUCTION, 0, 300))
+
+    def loss(p: CounterpartyPaths) -> float:
+        return expected_credit_loss(p.intensities[DEALER_A], p.close_out(DEALER_A)).expected_loss
+
+    def measure(p: CounterpartyPaths) -> float:
+        return dependence_measure(p.intensities[DEALER_B], p.close_out(DEALER_B), batches=10).value
+
+    spread = spread_over_calibration_sets(paths, loss, sets=(0, 1))
+    assert spread.sets == (0, 1)
+    assert spread.production == loss(paths)
+    other = _model(directory, 2.0, 0.0, calibration_set=1).simulate(PathBlock(PRODUCTION, 0, 300))
+    assert spread.values[1] == pytest.approx(loss(other), rel=1e-12)
+    assert spread.values[0] != spread.values[1]
+    independent = spread_over_calibration_sets(paths, measure, sets=(0, 1))
+    assert independent.values == (1.0, 1.0) and independent.standard_deviation == 0.0
+    moved = paths.with_model(paths.model.with_calibration_set(1))
+    np.testing.assert_array_equal(moved.market.equity_index, paths.market.equity_index)
+    assert moved.model.curves[DEALER_A].calibration_set == 1
+    with pytest.raises(CounterpartyError):
+        spread_over_calibration_sets(paths, loss, sets=())
+    with pytest.raises(CounterpartyError):
+        paths.with_model(_model(directory, 2.0, 0.0))
