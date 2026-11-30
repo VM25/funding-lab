@@ -13,13 +13,19 @@ onset day every term is that of the normal point. From the onset day:
   ``haircut_lag_days`` after onset; the change is notified ``haircut_change_lag_days`` of
   the repo terms before it applies;
 * term renewal: a term tranche whose renewal notice falls on or after the onset day is
-  renewed only if the scenario renews; one noticed earlier is renewed. A renewed tranche
-  runs ``renewal_term_days`` more business days and is noticed again before its new
-  maturity;
+  renewed only if the scenario renews; one noticed earlier is renewed. The notice day is
+  ``term_renewal_notice_days`` before the maturity; a notice that would fall before day 1
+  is due at or before the as-of date, so it counts as given before onset whatever the
+  onset day, and is given on day 1. A renewed tranche runs ``renewal_term_days`` more
+  business days and is noticed again before its new maturity;
 * liquidation cost and the equity daily sale limit: the scenario's level from
   ``liquidation_lag_days`` (zero) after onset, so on the onset day itself; no notice;
-* independent-amount multiplier: notified ``ia_notice_offset_days`` after onset and
-  effective after the agreement's notice period;
+* independent-amount multiplier: a scenario whose multiplier differs from the normal
+  point's stresses it. The stressed multiplier, the larger of the scenario's and the
+  agreement's, is notified ``ia_notice_offset_days`` after onset and effective after the
+  agreement's notice period. A scenario at the normal point's multiplier, the normal and
+  tightened regimes among them, leaves every contractual multiplier unchanged, so a
+  contractual multiplier above 1 keeps its stress after onset; no scenario lowers it;
 * standby limit: from the as-of date.
 
 ``FundingConditions`` is the lender's and the market's side: any component may query it by
@@ -107,12 +113,15 @@ class NormalTerms:
         uncommitted_availability: Uncommitted availability fraction.
         term_renewal: Whether term tranches are renewed.
         liquidation_cost: Liquidation-cost level.
+        ia_multiplier: Independent-amount multiplier of the normal point; a scenario at
+            this level does not change any agreement's multiplier.
     """
 
     overnight_rollover: float = 1.0
     uncommitted_availability: float = 1.0
     term_renewal: bool = True
     liquidation_cost: CostLevel = CostLevel.NORMAL
+    ia_multiplier: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,8 +328,9 @@ class FundingConditions:
                 continue
             maturity = tranche.maturity.day
             while maturity <= horizon:
-                notice = max(1, maturity - notice_days)
-                renewed = terms.term_renewal if notice < onset else renew_after_onset
+                due = maturity - notice_days
+                notice = max(1, due)
+                renewed = terms.term_renewal if due < onset else renew_after_onset
                 renewal = maturity + config.repo.renewal_term_days if renewed else None
                 maturities.append(
                     TermMaturity(tranche.tranche_id, maturity, notice, renewed, renewal)
@@ -334,9 +344,13 @@ class FundingConditions:
             for agreement in config.agreements
         )
         changes: list[MultiplierChange] = []
+        stresses = ia_multiplier is not None and float(ia_multiplier) != terms.ia_multiplier
         for agreement in config.agreements:
             ia = agreement.independent_amount
-            if ia_multiplier is None or float(ia_multiplier) == ia.multiplier:
+            if ia_multiplier is None or not stresses:
+                continue
+            stressed = max(float(ia_multiplier), ia.multiplier)
+            if stressed == ia.multiplier:
                 continue
             notice = onset + ia_notice_offset_days
             changes.append(
@@ -344,7 +358,7 @@ class FundingConditions:
                     agreement.dealer_id,
                     notice,
                     notice + ia.multiplier_notice_days,
-                    float(ia_multiplier),
+                    stressed,
                 )
             )
         return cls(
@@ -432,6 +446,7 @@ class FundingConditions:
                 base.uncommitted_availability,
                 base.term_renewal,
                 base.liquidation_cost,
+                base.ia_multiplier,
             )
         except KeyError:
             normal = NormalTerms()
@@ -494,6 +509,7 @@ class FundingConditions:
                 point.uncommitted_availability,
                 point.term_renewal,
                 lattice.liquidation_cost(point.repo_haircut),
+                point.ia_multiplier,
             )
         except KeyError as error:
             raise FundingConditionsError(f"the lattice has no level for {error}") from None

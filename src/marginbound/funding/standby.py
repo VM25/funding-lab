@@ -104,6 +104,7 @@ from marginbound.funding.collateral import (
     standby_secured_amount,
     with_changes,
 )
+from marginbound.funding.coverage import check_funding_rates, standby_rate_spreads
 from marginbound.funding.regimes import FundingConditions
 from marginbound.institution.accounts import FREE_CASH, Account, AccountType
 from marginbound.institution.inventory import FREE, STANDBY_POOL, Location, SaleStage
@@ -117,6 +118,7 @@ from marginbound.institution.postings import (
 from marginbound.institution.reconciliation import Comparison, ReconciliationItem
 from marginbound.institution.state import InstitutionState, LineMark
 from marginbound.market.daycount import act_360, act_365
+from marginbound.market.state import MarketState
 from marginbound.simulation.components import (
     ActionHandler,
     Component,
@@ -713,6 +715,19 @@ class StandbyFacilityComponent(Component):
         return held + context.pending.cash(STANDBY_POOL)
 
     # Hooks ------------------------------------------------------------------------------
+
+    def check_inputs(self, configuration: FundConfig, market_path: Sequence[MarketState]) -> None:
+        """Refuse spreads that would make the drawn rate or the cash-margin rate negative at
+        an overnight rate of the path.
+
+        Raises:
+            NegativeRateError: If a rate would be negative.
+        """
+        check_funding_rates(
+            standby_rate_spreads(configuration),
+            (state.overnight_rate for state in market_path[:-1]),
+            self.name,
+        )
 
     def open(self, context: StepContext) -> None:
         """Accrue interest on the amount drawn, interest on cash margin and the commitment

@@ -248,3 +248,35 @@ def test_no_independent_amount_action_after_termination() -> None:
     assert [(a.accepted, a.reason) for a in record.actions] == [
         (False, f"the agreement with {DEALER_A} has terminated")
     ]
+
+
+@pytest.mark.parametrize("netting", [False, True])
+def test_amount_owed_to_the_fund_is_received_once(netting: bool) -> None:
+    """Dealer A alone terminates: index 90 at closes 1 and 2, 100 at close 3. The fund
+    returns the 1.00 dealer B paid on day 2 at the day-4 cash deadline, so with same-cutoff
+    netting the dealer receipts are taken early there, before that payment. Dealer A's
+    N_A = +2.00 is received once either way, from the close-out receivable, which ends at
+    zero; free cash ends at 10 + 2 = 12 and NAV is the same in both runs."""
+    config = config_with(
+        plain_config(),
+        {
+            "margin_settlement.same_cutoff_netting": netting,
+            "agreements.0.termination.nav_decline_enabled": True,
+            "agreements.0.termination.nav_decline_fraction": 0.995,
+        },
+    )
+    opened = open_plain_funding(config)
+    record, _, _ = run_margin(opened, path=walk(opened, [0.90, 0.90, 1.00]))
+    assert record.status is PathStatus.VALID
+    state = opened.state
+    receipts = [e for e in state.ledger.entries if e.category is EntryCategory.CLOSE_OUT_RECEIVED]
+    assert [(e.day, e.position, e.credit.kind) for e in receipts] == [
+        (4, CASH_DEADLINE, AccountType.CLOSE_OUT_RECEIVABLE)
+    ]
+    assert receipts[0].amount == pytest.approx(2.00, abs=TOLERANCE)
+    assert balance(state, AccountType.CLOSE_OUT_RECEIVABLE, DEALER_A) == pytest.approx(
+        0.0, abs=TOLERANCE
+    )
+    assert balance(state, AccountType.CLAIM_ON_ESTATE, DEALER_A) == 0.0
+    assert state.free_cash() == pytest.approx(12.00, abs=TOLERANCE)
+    assert record.daily[-1].nav == pytest.approx(102.00, abs=TOLERANCE)

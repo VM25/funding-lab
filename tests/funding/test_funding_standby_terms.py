@@ -251,6 +251,19 @@ def test_terms_built_for_another_configuration_are_invalid_input() -> None:
         StandbyFacilityComponent(object())  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("spread", ["standby.drawn_spread", "standby.cash_margin.interest_spread"])
+def test_a_negative_standby_rate_is_invalid_input_before_day_one(spread: str) -> None:
+    """At the plain setting's zero overnight rate a spread of -0.1% makes the drawn rate or
+    the cash-margin rate negative: the path is refused before day 1, whether or not an
+    amount is ever drawn."""
+    config = config_with(plain_config(), {spread: -0.001})
+    funding = conditions("normal", config)
+    record = run(open_plain_funding(config), [StandbyFacilityComponent(funding)], None, funding)
+    assert record.status is PathStatus.INVALID_INPUT
+    assert record.error is not None and record.error.error_type == "NegativeRateError"
+    assert record.error.day is None
+
+
 def test_terms_in_force_are_plain_data_on_every_day() -> None:
     funding = conditions()
     component = StandbyFacilityComponent(funding)

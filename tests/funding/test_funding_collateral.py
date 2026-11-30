@@ -526,6 +526,24 @@ def test_an_election_covering_the_deficit_discharges_its_cash_part() -> None:
     assert cash.discharged and cash.status is ObligationStatus.PAID
 
 
+def test_an_election_short_of_the_deficit_by_rounding_residue_discharges_it() -> None:
+    """An elected value one unit in the last place below the cash amount leaves no cash
+    remainder: the cash part is discharged and the securities obligation is for the whole
+    amount."""
+    amount = 1.0076008270989258
+    value = math.nextafter(amount, 0.0)
+    opened = open_plain_funding()
+    injector = InjectingComponent([(2, repo_deficit_cash("deficit", 2, amount))])
+    record = run(opened, [injector, _Election(value)], RecordingPolicy(_elect))
+    assert record.status is PathStatus.VALID
+    by_id = {r.obligation.identifier: r for r in record.obligations}
+    cash, securities = by_id["deficit"], by_id["deficit.securities"]
+    assert cash.discharged and cash.status is ObligationStatus.PAID
+    assert cash.reductions == 0
+    assert securities.obligation.amount == amount
+    assert opened.state.ledger.balance(Account(AccountType.CASH_MARGIN_REPO_LENDER)) == 0.0
+
+
 def test_an_election_outside_the_decision_or_beyond_the_deficit_is_refused() -> None:
     opened = open_plain_funding()
     injector = InjectingComponent([(2, repo_deficit_cash("deficit", 2, 0.5))])

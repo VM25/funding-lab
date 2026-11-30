@@ -127,6 +127,71 @@ def period_interest(
     return balance * annual_rate * accrual_fraction(day_count, start, end)
 
 
+class NegativeRateError(InvalidInputError):
+    """Raised for terms under which a funding or cash-margin rate would be negative on the
+    path; ends the path with status ``invalid_input`` before day 1."""
+
+
+def repo_rate_spreads(config: FundConfig) -> dict[str, float]:
+    """Spread over the overnight rate of every repo funding and cash-margin rate, by name:
+    each tranche's contractual spread, the renewal spread when a term tranche exists, the
+    spread of incremental borrowing and that of interest on cash margin, decimals."""
+    repo = config.repo
+    spreads = {f"repo.{tranche.tranche_id}": tranche.spread for tranche in repo.tranches}
+    if committed_tranches(config):
+        spreads["repo.renewal"] = repo.renewal_spread
+    spreads[INCREMENTAL] = config.uncommitted.spread
+    spreads["repo.cash_margin"] = repo.cash_margin.interest_spread
+    return spreads
+
+
+def standby_rate_spreads(config: FundConfig) -> dict[str, float]:
+    """Spread over the overnight rate of the standby drawn rate and of interest on its cash
+    margin, by name, decimals."""
+    standby = config.standby
+    return {
+        "standby.drawn": standby.drawn_spread,
+        "standby.cash_margin": standby.cash_margin.interest_spread,
+    }
+
+
+def check_funding_rates(
+    spreads: Mapping[str, float], overnight_rates: Iterable[float], where: str
+) -> None:
+    """Refuse terms under which a funding or cash-margin rate can be negative on the path.
+
+    Interest accrues at the open of each day at the overnight rate of the previous close
+    (the base rate plus the scenario's add-on in force) plus the contract's spread; the
+    accrual entries carry no negative funding cost. Every rate is therefore checked at the
+    lowest overnight rate of the closes from the as-of date to the day before the last day
+    of the horizon.
+
+    Args:
+        spreads: Spread of each rate, by name, decimals.
+        overnight_rates: Overnight rate of each close that sets an accrual, decimals.
+        where: Contract named in the error.
+
+    Raises:
+        NegativeRateError: If a rate is negative at the lowest overnight rate, or a rate is
+            not finite.
+    """
+    rates = tuple(overnight_rates)
+    if not rates:
+        return
+    if not all(math.isfinite(rate) for rate in rates):
+        raise NegativeRateError(f"{where}: an overnight rate of the path is not finite")
+    lowest = min(rates)
+    negative = {
+        name: lowest + spread for name, spread in sorted(spreads.items()) if lowest + spread < 0.0
+    }
+    if negative:
+        detail = ", ".join(f"{name} {rate!r}" for name, rate in negative.items())
+        raise NegativeRateError(
+            f"{where}: at the path's lowest overnight rate {lowest!r} these rates are "
+            f"negative, which the accrual of funding cost does not support: {detail}"
+        )
+
+
 # Accounts secured by the pool -----------------------------------------------------------
 
 

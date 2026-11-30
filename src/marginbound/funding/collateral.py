@@ -717,7 +717,10 @@ def elect_securities(
     obligation, at the decision position.
 
     The cash obligation, notified at the notifications of the day, is reduced by the
-    elected value, or discharged when the election covers it; the securities obligation
+    elected value, or discharged when the election covers it to within ``CALL_TOLERANCE``:
+    a value short of the cash amount by no more than that representation guard is taken as
+    the whole amount, so that no cash remainder of rounding residue is left due, paid and
+    carried as cash collateral earning interest. The securities obligation
     of the matching class (repo pool top-up, standby pool top-up or independent-amount
     delivery), with the same day, counterparty and contract, is notified for the elected
     value. Called once per election; a second election on the same deficit reduces what
@@ -748,7 +751,8 @@ def elect_securities(
         raise CollateralError(
             f"an election of {value!r} must be positive and at most the deficit {cash.amount!r}"
         )
-    value = min(value, cash.amount)
+    if value >= cash.amount - CALL_TOLERANCE:
+        value = cash.amount
     securities = Obligation(
         identifier=identifier,
         day=cash.day,

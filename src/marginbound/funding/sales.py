@@ -25,10 +25,10 @@ Settlement. On the settlement day (``sales.settlement_lag_days``, or
   free cash, atomically with delivery from the pool.
 
 The component keeps as private state only what the shared state cannot hold: the coupon
-receivables of sales across a coupon date, and the running totals of the current decision
-used for the equity limit and for the joint acceptance of unwinds. A running total counts
-every action its handler accepted, one the engine then rejects on the joint check of cash
-and inventory included, so that the limit and the joint acceptance are then conservative.
+receivables of sales across a coupon date. The running totals of the current decision used
+for the equity limit and for the joint acceptance of unwinds are kept in the decision's
+pending record (``StepContext.pending``), so that the engine discards the total of an action
+it rejects on the joint check of cash and inventory with the action's other changes.
 Amounts are USD millions; quantities are line units.
 """
 
@@ -39,8 +39,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from marginbound.config.schema import FundConfig
 from marginbound.funding.actions import SALES, SELL, UNWIND, Sell, Unwind, resource_claim
-from marginbound.funding.regimes import FundingConditions, FundingConditionsError
+from marginbound.funding.regimes import (
+    FundingConditions,
+    FundingConditionsError,
+    NotifiedFunding,
+)
 from marginbound.funding.saleterms import (
     SALE_SETTLEMENT,
     SaleCostInForce,
@@ -57,6 +62,7 @@ from marginbound.funding.saleterms import (
 from marginbound.funding.unwind import (
     UNWIND_CONTRACT,
     assess_unwind,
+    check_unwind_terms,
     pool_quantity_after,
     settle_unwind,
 )
@@ -75,12 +81,17 @@ from marginbound.institution.postings import settle_coupon_receivable
 from marginbound.institution.reconciliation import ReconciliationItem
 from marginbound.institution.revaluation import RevaluationError
 from marginbound.institution.state import STATE_TOLERANCE
+from marginbound.market.state import MarketState
 from marginbound.simulation.components import ActionHandler, Component, StepContext
 from marginbound.simulation.plain import PlainValue
 from marginbound.simulation.policy import Action, TermValue, Validation
 
 SALE_CONTRACT: Final = SALES
 """Contract reference of the entries of a sale of free securities."""
+EQUITY_SOLD: Final = "equity_sold"
+"""Running total of a decision: equity accepted for sale, index units."""
+UNWIND_NET: Final = "unwind_net"
+"""Running total of a decision: net proceeds of the unwinds accepted, USD millions."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +132,9 @@ class SalesComponent(Component):
 
     Args:
         conditions: Funding conditions of the path: the liquidation-cost level and sale
-            limit of each execution day, and the repo haircut of each settlement day.
+            limit of each execution day, and the haircut of the day's repo coverage test.
+            An unwind is tested at the haircut notified, by the decision that accepts it,
+            for its settlement day.
 
     Raises:
         FundingConditionsError: If ``conditions`` is not a FundingConditions, or on day 1
@@ -133,9 +146,6 @@ class SalesComponent(Component):
         if not isinstance(conditions, FundingConditions):
             raise FundingConditionsError("the sales component needs FundingConditions")
         self.conditions = conditions
-        self._decision_day: int | None = None
-        self._equity_validated = 0.0
-        self._unwind_net_validated = 0.0
         self._receivables: list[CouponReceivable] = []
         self._settled_receivables: list[CouponReceivable] = []
 
@@ -153,13 +163,6 @@ class SalesComponent(Component):
         return self.cost_in_force(context).equity_daily_limit(
             state.portfolio.opening_quantity(line)
         )
-
-    def _begin(self, day: int) -> None:
-        """Start the running totals of a decision."""
-        if self._decision_day != day:
-            self._decision_day = day
-            self._equity_validated = 0.0
-            self._unwind_net_validated = 0.0
 
     def terms_in_force(self, context: StepContext) -> Mapping[str, TermValue]:
         """Terms of today's sales, observed by the policy.
@@ -194,6 +197,14 @@ class SalesComponent(Component):
         return {SELL: _SellHandler(self), UNWIND: _UnwindHandler(self)}
 
     # Hooks ----------------------------------------------------------------------------
+
+    def check_inputs(self, configuration: FundConfig, market_path: Sequence[MarketState]) -> None:
+        """Refuse unwind terms other than the contract's T+1 settlement.
+
+        Raises:
+            InvalidInputError: If unwinds settle with another lag.
+        """
+        check_unwind_terms(configuration)
 
     def open(self, context: StepContext) -> None:
         """Check on day 1 that the conditions were built for the path's configuration."""
@@ -404,12 +415,8 @@ class SalesComponent(Component):
         return tuple(items)
 
     def export(self) -> dict[str, PlainValue]:
-        """Private state as plain data: coupon receivables outstanding and settled, and the
-        running totals of the last decision."""
+        """Private state as plain data: coupon receivables outstanding and settled."""
         return {
-            "decision_day": self._decision_day,
-            "equity_validated": self._equity_validated,
-            "unwind_net_validated": self._unwind_net_validated,
             "coupon_receivables": [r.as_record() for r in self._receivables],
             "coupon_receivables_settled": [r.as_record() for r in self._settled_receivables],
         }
@@ -442,7 +449,6 @@ class _SellHandler:
         if not isinstance(action, Sell):
             return Validation.reject(f"a sell handler takes Sell actions, not {action.kind}")
         component = self.component
-        component._begin(context.day)
         state = context.state
         line, quantity = action.line, action.quantity
         if line not in state.portfolio.line_ids:
@@ -454,7 +460,9 @@ class _SellHandler:
         equity = is_equity(state, line)
         if equity:
             limit = component.equity_limit(context)
-            sold = state.inventory.at(line, PENDING_SALE) + component._equity_validated
+            sold = state.inventory.at(line, PENDING_SALE) + context.pending.total(
+                SALES, EQUITY_SOLD
+            )
             capacity = remaining_equity_capacity(limit, sold)
             if quantity > capacity + QUANTITY_TOLERANCE:
                 return Validation.reject(
@@ -467,7 +475,7 @@ class _SellHandler:
         except RevaluationError as error:
             return Validation.reject(f"sale of {line} cannot settle on day {settlement}: {error}")
         if equity:
-            component._equity_validated += quantity
+            context.pending.add(SALES, EQUITY_SOLD, quantity)
         return Validation.accept(resource_claim(action))
 
     def accept(self, action: Action, context: StepContext) -> None:
@@ -492,7 +500,6 @@ class _UnwindHandler:
         if not isinstance(action, Unwind):
             return Validation.reject(f"an unwind handler takes Unwind actions, not {action.kind}")
         component = self.component
-        component._begin(context.day)
         state = context.state
         config = state.configuration
         line, quantity = action.line, action.quantity
@@ -525,9 +532,11 @@ class _UnwindHandler:
                 line,
                 quantity,
                 cost=component.cost_in_force(context),
-                haircut=component.conditions.repo_haircut_on(settlement),
+                haircut=NotifiedFunding.from_notices(
+                    context.journal.notices, config, context.day
+                ).repo_haircut(settlement),
                 deficit_haircut=component.conditions.repo_haircut_on(context.day),
-                earlier_net=component._unwind_net_validated,
+                earlier_net=context.pending.total(SALES, UNWIND_NET),
             )
         except RevaluationError as error:
             return Validation.reject(f"unwind of {line} cannot settle on day {settlement}: {error}")
@@ -540,7 +549,7 @@ class _UnwindHandler:
             )
         for change in assessment.pending_changes():
             context.pending.record(change)
-        component._unwind_net_validated += assessment.quote.net
+        context.pending.add(SALES, UNWIND_NET, assessment.quote.net)
         return Validation.accept(resource_claim(action))
 
     def accept(self, action: Action, context: StepContext) -> None:

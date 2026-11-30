@@ -76,6 +76,7 @@ from marginbound.margin.termination import (
     CLOSE_OUT_AMOUNT,
     TERMINATION,
     TerminationSchedule,
+    close_out_account,
     close_out_balances,
     close_out_entries,
     nav_decline_triggered,
@@ -580,7 +581,7 @@ class IndependentAmountComponent(Component):
         self._interest_receipts = kept
         for dealer, close_out in self._close_outs.items():
             amount = close_out.amount
-            if amount is None or amount <= 0.0 or close_out.settled:
+            if amount is None or amount <= 0.0 or close_out.received or close_out.settled:
                 continue
             if context.day < close_out.schedule.settlement_day:
                 continue
@@ -590,7 +591,7 @@ class IndependentAmountComponent(Component):
                     position=context.position,
                     category=EntryCategory.CLOSE_OUT_RECEIVED,
                     debit=FREE_CASH,
-                    credit=Account(AccountType.CLAIM_ON_ESTATE, dealer),
+                    credit=close_out_account(dealer, amount),
                     amount=amount,
                     contract=dealer,
                     memo="close-out amount received",

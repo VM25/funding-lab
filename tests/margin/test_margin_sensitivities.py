@@ -156,3 +156,30 @@ def test_same_cutoff_netting_on_receipts_fund_dealer_payments() -> None:
         if e.category is EntryCategory.VARIATION_MARGIN_RECEIVED and e.day == 2
     ]
     assert [e.amount for e in inflows] == [pytest.approx(6.00)]
+
+
+def test_a_failure_under_grace_is_measured_at_the_missed_deadline() -> None:
+    """Index 160 at close 1: on day 2 the fund owes A 12.00 and B 6.00 against 10.00. With
+    no grace A's 12.00 fails with 2.00 unmet against 10.00 of free cash. With one day of
+    grace for both dealers it is overdue, B's 6.00 is paid, and on day 3 it is unmet by
+    8.00 against 4.00; the failure is recorded at the day-2 deadline with the same
+    measurements as without grace, the day-3 ones beside them."""
+    records = {}
+    for days in (0, 1):
+        config = config_with(
+            plain_config(),
+            {f"agreements.{i}.termination.grace_period_days": days for i in (0, 1)},
+        )
+        opened = open_plain_funding(config)
+        records[days], _, _ = run_margin(opened, path=walk(opened, [1.60]))
+    plain, graced = records[0].failure, records[1].failure
+    assert plain is not None and graced is not None
+    for failure in (plain, graced):
+        assert (failure.day, failure.obligation) == (2, _vm_id(2, DEALER_A))
+        assert failure.unmet_amount == pytest.approx(2.00, abs=TOLERANCE)
+        assert failure.free_cash == pytest.approx(10.00, abs=TOLERANCE)
+    assert graced.nav == pytest.approx(plain.nav, abs=TOLERANCE)
+    assert plain.grace_expiry_day is None and plain.expiry_unmet_amount is None
+    assert graced.grace_expiry_day == 3
+    assert graced.expiry_unmet_amount == pytest.approx(8.00, abs=TOLERANCE)
+    assert graced.expiry_free_cash == pytest.approx(4.00, abs=TOLERANCE)

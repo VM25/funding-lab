@@ -17,7 +17,8 @@ with delivery from the pool, in the configured order (``repo.unwind_application_
 Acceptance. The unwind of quantity ``q`` of a line decided on day ``t`` is accepted only if
 the repo pool covers the amount secured after the security is removed and its net proceeds
 are applied, at the marks of the close of ``t - 1``, ex-coupon for a coupon paid on or
-before ``s``, at the haircut of the coverage test of ``s``:
+before ``s``, at the haircut of the coverage test of ``s`` as notified by the decision (the
+haircut known to apply then; at the contract's T+1 a change for ``s`` is notified on ``t``):
 
     sum_i q_i u_i (1 - h_s) + K  >=  R_s - A,
 
@@ -90,6 +91,7 @@ from marginbound.institution.inventory import REPO_POOL, STANDBY_POOL
 from marginbound.institution.ledger import Entry, EntryCategory
 from marginbound.institution.positions import EventPosition
 from marginbound.simulation.components import PendingChange, StepContext
+from marginbound.simulation.errors import InvalidInputError
 from marginbound.simulation.obligations import Obligation, ObligationKind
 
 UNWIND_CONTRACT: Final = f"{SALES}.unwind"
@@ -110,6 +112,28 @@ _REPO_KINDS: Final = frozenset(
 _STANDBY_KINDS: Final = frozenset(
     {ObligationKind.STANDBY_INTEREST, ObligationKind.STANDBY_PRINCIPAL}
 )
+
+
+UNWIND_SETTLEMENT_LAG_DAYS: Final = 1
+"""Business days from the execution of an unwind to its settlement: the contract's T+1."""
+
+
+def check_unwind_terms(config: FundConfig) -> None:
+    """Refuse an unwind settlement lag other than the contract's T+1.
+
+    At T+1 the haircut of the settlement day is notified by the decision that accepts the
+    unwind, and the common validator values the dues of that day; a longer lag would make
+    the acceptance depend on terms not yet notified.
+
+    Raises:
+        InvalidInputError: If unwinds are allowed with another settlement lag.
+    """
+    lag = config.repo.unwind_settlement_lag_days
+    if config.repo.dvp_unwind_allowed and lag != UNWIND_SETTLEMENT_LAG_DAYS:
+        raise InvalidInputError(
+            f"an unwind settles T+{UNWIND_SETTLEMENT_LAG_DAYS} under the contract; a "
+            f"settlement lag of {lag} business days cannot be honoured"
+        )
 
 
 def _amount(value: float, name: str) -> float:

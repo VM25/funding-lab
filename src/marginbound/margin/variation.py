@@ -14,7 +14,9 @@ so that at most one of ``R_k`` and ``Q_k`` is non-zero after the transfer. Both 
 cash at the cash deadline of ``t + 1``: what the fund owes is an obligation paid in the
 variation-margin order (larger amount first, ties by dealer identifier); what the dealer
 owes arrives after every payment of the deadline and is usable from the next business day,
-or is held as restricted cash when the agreement restricts received margin.
+or is held as restricted cash when the agreement restricts received margin. The return of
+margin held restricted is settled from restricted cash atomically with the call's
+obligation, at the call's rank: it is made exactly when the call is paid.
 
 Collateral interest. Cash margin earns the overnight rate plus the agreement's spread,
 ACT/360, accrued at the open of each business day on the balance at the open for the
@@ -71,6 +73,7 @@ from marginbound.simulation.obligations import (
     ObligationKind,
     ObligationStatus,
     SettlementLeg,
+    TransferLeg,
 )
 from marginbound.simulation.plain import PlainValue
 from marginbound.simulation.policy import TermValue
@@ -441,16 +444,6 @@ class CollateralInterest:
 
 
 @dataclass(frozen=True, slots=True)
-class _RestrictedReturn:
-    """Received margin held restricted and returned at the cash deadline of a call."""
-
-    dealer: str
-    amount: float
-    obligation: str | None
-    """The call's cash obligation, when it has a delivery part; the return follows it."""
-
-
-@dataclass(frozen=True, slots=True)
 class _InterestReceipt:
     dealer: str
     through: str
@@ -481,9 +474,10 @@ class VariationMarginComponent(Component):
     Cash receipts: the dealers' payments and collateral interest owed to the fund. Open:
     collateral-interest accruals.
 
-    Private state: the dealers' payments due at today's cash deadline, returns of
-    restricted margin awaiting their call's settlement, and the split of accrued collateral
-    interest by accrual month; ``export_state`` gives it as plain data.
+    Private state: the dealers' payments due at today's cash deadline and the split of
+    accrued collateral interest by accrual month; ``export_state`` gives it as plain data.
+    The return of received margin held restricted is a transfer leg of the call's
+    obligation, so it settles with the call or not at all.
 
     Terms in force, by dealer: ``value``, ``required_balance``, ``balance`` (``C_k`` as if
     every overdue payment were made), ``call`` (signed, positive when the dealer pays),
@@ -495,7 +489,6 @@ class VariationMarginComponent(Component):
         super().__init__(name)
         self._calls: dict[str, MarginTransfer] = {}
         self._receipts: dict[str, MarginTransfer] = {}
-        self._restricted_returns: list[_RestrictedReturn] = []
         self._interest: dict[str, CollateralInterest] = {}
         self._interest_receipts: list[_InterestReceipt] = []
         self._interest_payments: dict[str, tuple[str, str]] = {}
@@ -524,9 +517,6 @@ class VariationMarginComponent(Component):
                 self._account(dealer).clear()
                 self._receipts.pop(dealer, None)
                 self._interest_receipts = [r for r in self._interest_receipts if r.dealer != dealer]
-                self._restricted_returns = [
-                    r for r in self._restricted_returns if r.dealer != dealer
-                ]
 
     def _pro_forma(self, context: StepContext, dealer: str) -> tuple[float, float]:
         """``(R_k, Q_k)`` as if every overdue payment to the dealer were made."""
@@ -541,9 +531,8 @@ class VariationMarginComponent(Component):
                     received -= leg.amount
                 elif leg.category is EntryCategory.VARIATION_MARGIN_POSTED:
                     posted += leg.amount
-        for pending in self._restricted_returns:
-            if pending.dealer == dealer:
-                received -= pending.amount
+            for transfer in obligation.transfers:
+                received -= transfer.amount
         return _clean(received), _clean(posted)
 
     # Hooks --------------------------------------------------------------------------------
@@ -609,14 +598,32 @@ class VariationMarginComponent(Component):
     def _notify_payment(
         self, context: StepContext, agreement: DerivativesAgreement, transfer: MarginTransfer
     ) -> None:
+        """Notify the fund's payment of a call as one variation-margin obligation.
+
+        Cash legs: the return of margin received, when it is usable, and the new delivery.
+        When received margin is restricted its return is a transfer leg from restricted
+        cash, settled atomically with the cash legs at the call's rank; a call that only
+        returns restricted margin is an obligation of that transfer alone, with a cash
+        amount of zero.
+        """
         dealer = agreement.dealer_id
         restricted = _restricted(agreement)
         legs: list[SettlementLeg] = []
+        transfers: list[TransferLeg] = []
         if transfer.returned > 0.0 and not restricted:
             legs.append(
                 SettlementLeg(
                     EntryCategory.VARIATION_MARGIN_RETURNED_BY_FUND,
                     Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer),
+                    transfer.returned,
+                )
+            )
+        if transfer.returned > 0.0 and restricted:
+            transfers.append(
+                TransferLeg(
+                    EntryCategory.RESTRICTED_MARGIN_RETURNED,
+                    Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer),
+                    Account(AccountType.RESTRICTED_CASH, dealer),
                     transfer.returned,
                 )
             )
@@ -628,27 +635,23 @@ class VariationMarginComponent(Component):
                     transfer.delivered,
                 )
             )
-        identifier: str | None = None
-        if legs:
-            identifier = obligation_identifier(
-                VARIATION_MARGIN, ObligationKind.VARIATION_MARGIN, context.day, dealer
+        if not (legs or transfers):
+            return
+        context.add_obligation(
+            Obligation(
+                identifier=obligation_identifier(
+                    VARIATION_MARGIN, ObligationKind.VARIATION_MARGIN, context.day, dealer
+                ),
+                day=context.day,
+                kind=ObligationKind.VARIATION_MARGIN,
+                counterparty=dealer,
+                amount=math.fsum(leg.amount for leg in legs),
+                form=ObligationForm.CASH,
+                contract=contract_of(dealer),
+                settlement=tuple(legs),
+                transfers=tuple(transfers),
             )
-            context.add_obligation(
-                Obligation(
-                    identifier=identifier,
-                    day=context.day,
-                    kind=ObligationKind.VARIATION_MARGIN,
-                    counterparty=dealer,
-                    amount=math.fsum(leg.amount for leg in legs),
-                    form=ObligationForm.CASH,
-                    contract=contract_of(dealer),
-                    settlement=tuple(legs),
-                )
-            )
-        if transfer.returned > 0.0 and restricted:
-            self._restricted_returns.append(
-                _RestrictedReturn(dealer, transfer.returned, identifier)
-            )
+        )
 
     def receive_at_cutoff(self, context: StepContext) -> None:
         """Receive the dealers' payments early at the cash deadline (same-cutoff netting)."""
@@ -656,29 +659,8 @@ class VariationMarginComponent(Component):
         self._receive(context, final=False)
 
     def cash_receipts(self, context: StepContext) -> None:
-        """Return restricted margin with its call and receive the dealers' payments."""
+        """Receive the dealers' payments and the collateral interest owed to the fund."""
         self._sync(context)
-        entries: list[Entry] = []
-        kept: list[_RestrictedReturn] = []
-        for pending in self._restricted_returns:
-            status = None if pending.obligation is None else context.book.status(pending.obligation)
-            if status is None or status is ObligationStatus.PAID:
-                entries.append(
-                    Entry(
-                        day=context.day,
-                        position=context.position,
-                        category=EntryCategory.RESTRICTED_MARGIN_RETURNED,
-                        debit=Account(AccountType.VARIATION_MARGIN_RECEIVED, pending.dealer),
-                        credit=Account(AccountType.RESTRICTED_CASH, pending.dealer),
-                        amount=pending.amount,
-                        contract=contract_of(pending.dealer),
-                        memo="restricted margin returned",
-                    )
-                )
-            elif status in (ObligationStatus.OUTSTANDING, ObligationStatus.OVERDUE):
-                kept.append(pending)
-        context.post(entries)
-        self._restricted_returns = kept
         self._receive(context, final=True)
 
     def _receive(self, context: StepContext, *, final: bool) -> None:
@@ -820,10 +802,6 @@ class VariationMarginComponent(Component):
         return {
             "calls": {dealer: t.as_record() for dealer, t in sorted(self._calls.items())},
             "receipts": {dealer: t.as_record() for dealer, t in sorted(self._receipts.items())},
-            "restricted_returns": [
-                {"dealer": r.dealer, "amount": r.amount, "obligation": r.obligation}
-                for r in self._restricted_returns
-            ],
             "interest": [account.export() for _, account in sorted(self._interest.items())],
             "interest_receipts": [
                 {"dealer": r.dealer, "through": r.through} for r in self._interest_receipts

@@ -302,4 +302,6 @@ def test_uncured_deficit_fails_at_its_original_deadline() -> None:
     assert failure.obligation == _deficit_id(SEVERE_DAY, DEALER_A)
     assert (failure.day, failure.grace_expiry_day) == (SEVERE_DAY, SEVERE_DAY + 1)
     assert record.survival_days == SEVERE_DAY
-    assert failure.unmet_amount == pytest.approx(1.725 - (1.00 - 0.945), abs=TOLERANCE)
+    assert failure.unmet_amount == pytest.approx(1.725 - 1.00, abs=TOLERANCE)
+    assert failure.free_cash == pytest.approx(1.00, abs=TOLERANCE)
+    assert failure.expiry_unmet_amount == pytest.approx(1.725 - (1.00 - 0.945), abs=TOLERANCE)

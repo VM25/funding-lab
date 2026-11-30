@@ -103,12 +103,14 @@ from marginbound.funding.coverage import (
     PoolPosition,
     RepoConfigurationError,
     RepoError,
+    check_funding_rates,
     committed_tranches,
     legs_paying,
     lender_window_dues,
     period_interest,
     pool_position,
     pro_forma,
+    repo_rate_spreads,
     secured_accounts,
     uncommitted_tranches,
 )
@@ -131,6 +133,7 @@ from marginbound.institution.postings import (
     net_collateral_interest,
 )
 from marginbound.institution.reconciliation import Comparison, ReconciliationItem
+from marginbound.market.state import MarketState
 from marginbound.simulation.components import (
     ActionHandler,
     Component,
@@ -168,6 +171,10 @@ CASH_MARGIN_INTEREST_ACCOUNT: Final = Account(
 """Interest earned on cash margin and not yet netted or paid."""
 _DEBT_TOLERANCE: Final = 1e-12
 """Repo debt at or below which every repo debt is repaid, USD millions."""
+_ELECTED: Final = "elected"
+"""Running total of the decision: value elected against today's deficit, USD millions."""
+_REPAID: Final = "repaid"
+"""Running total of the decision, by facility: principal repaid, USD millions."""
 
 
 def _principal_account(tranche: str) -> Account:
@@ -258,19 +265,6 @@ class ScheduledCash:
     reason: str
 
 
-@dataclass(frozen=True, slots=True)
-class _DecisionTally:
-    """What the handlers have accepted so far at one decision: elections anticipated
-    against today's deficit and repayments by facility."""
-
-    day: int
-    elected: float
-    repaid: tuple[tuple[str, float], ...]
-
-    def repaid_on(self, facility: str) -> float:
-        return math.fsum(amount for name, amount in self.repaid if name == facility)
-
-
 # Handlers --------------------------------------------------------------------------------
 
 
@@ -332,7 +326,6 @@ class RepoComponent(Component):
         self._cash_releases: list[ScheduledCash] = []
         self._interest_payments: list[ScheduledCash] = []
         self._elections: dict[str, tuple[SecurityQuantity, ...]] = {}
-        self._tally = _DecisionTally(0, 0.0, ())
         self._sequence = (0, 0)
         self._checked = False
 
@@ -382,10 +375,13 @@ class RepoComponent(Component):
         self._sequence = (day, sequence)
         return sequence
 
-    def _tally_for(self, day: int) -> _DecisionTally:
-        if self._tally.day != day:
-            self._tally = _DecisionTally(day, 0.0, ())
-        return self._tally
+    def _elected_today(self, context: StepContext) -> float:
+        """Value elected so far at the decision against today's deficit."""
+        return context.pending.total(self.name, _ELECTED)
+
+    def _repaid_today(self, context: StepContext, facility: str) -> float:
+        """Principal of a facility repaid so far at the decision."""
+        return context.pending.total(self.name, f"{_REPAID}.{facility}")
 
     # Views -----------------------------------------------------------------------------
 
@@ -449,10 +445,11 @@ class RepoComponent(Component):
     def _decision_pool(self, context: StepContext) -> PoolPosition:
         """The pool at the decision with the changes recorded so far and the forthcoming
         cash part of today's deficit."""
-        tally = self._tally_for(context.day)
         deficit = self._deficit_cash(context)
         forthcoming = (
-            0.0 if deficit is None else forthcoming_deficit_cash(deficit.amount, tally.elected)
+            0.0
+            if deficit is None
+            else forthcoming_deficit_cash(deficit.amount, self._elected_today(context))
         )
         base = self._pool(context, self._requirement(context), forthcoming)
         pending = context.pending
@@ -465,6 +462,19 @@ class RepoComponent(Component):
         )
 
     # Hooks -----------------------------------------------------------------------------
+
+    def check_inputs(self, configuration: FundConfig, market_path: Sequence[MarketState]) -> None:
+        """Refuse spreads that would make a repo, incremental or cash-margin rate negative at
+        an overnight rate of the path.
+
+        Raises:
+            NegativeRateError: If a rate would be negative.
+        """
+        check_funding_rates(
+            repo_rate_spreads(configuration),
+            (state.overnight_rate for state in market_path[:-1]),
+            self.name,
+        )
 
     def open(self, context: StepContext) -> None:
         """Accrue repo, incremental and cash-margin interest since the previous business
@@ -1005,8 +1015,7 @@ class RepoComponent(Component):
             return f"term tranche {action.facility} cannot be prepaid"
         else:
             return f"no repo facility {action.facility!r}"
-        tally = self._tally_for(day)
-        room = rolled - tally.repaid_on(action.facility)
+        room = rolled - self._repaid_today(context, action.facility)
         if action.amount > room + COVERAGE_TOLERANCE:
             return (
                 f"repayment of {action.amount!r} exceeds the {max(room, 0.0)!r} of "
@@ -1050,9 +1059,7 @@ class RepoComponent(Component):
             secured=-action.amount,
             contract=action.facility,
         )
-        self._tally = _DecisionTally(
-            tally.day, tally.elected, (*tally.repaid, (action.facility, action.amount))
-        )
+        context.pending.add(self.name, f"{_REPAID}.{action.facility}", action.amount)
         return None
 
     def _validate_pledge(self, action: PledgeRepo, context: StepContext) -> str | None:
@@ -1061,10 +1068,9 @@ class RepoComponent(Component):
             return reason
         deficit = self._deficit_cash(context)
         if deficit is not None:
-            tally = self._tally_for(context.day)
-            remaining = forthcoming_deficit_cash(deficit.amount, tally.elected)
+            remaining = forthcoming_deficit_cash(deficit.amount, self._elected_today(context))
             elected = _elected(remaining, self._election_value(context, action.securities))
-            self._tally = _DecisionTally(tally.day, tally.elected + elected, tally.repaid)
+            context.pending.add(self.name, _ELECTED, elected)
         self._record(context, PLEDGE_REPO, add=action.securities)
         return None
 

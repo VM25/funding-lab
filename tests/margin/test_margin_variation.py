@@ -33,13 +33,22 @@ from margin_testing import (
 )
 from simulation_testing import repo_deficit_cash
 
+from marginbound.config.schema import FundConfig
 from marginbound.funding.actions import obligation_identifier
-from marginbound.institution.accounts import FREE_CASH, AccountType
+from marginbound.institution.accounts import FREE_CASH, Account, AccountType
 from marginbound.institution.ledger import EntryCategory
 from marginbound.institution.positions import EventPosition
 from marginbound.instruments.context import OvernightFixings, ValuationContext
 from marginbound.instruments.forward import EquityForward
-from marginbound.simulation import ObligationKind, ObligationStatus, PathRecord, PathStatus
+from marginbound.simulation import (
+    Obligation,
+    ObligationForm,
+    ObligationKind,
+    ObligationStatus,
+    PathRecord,
+    PathStatus,
+    SettlementLeg,
+)
 
 CASH_DEADLINE = EventPosition.CASH_DEADLINE
 VM = ObligationKind.VARIATION_MARGIN
@@ -201,7 +210,8 @@ def test_received_margin_is_free_cash_from_the_next_day_only() -> None:
 def test_restricted_received_margin() -> None:
     """Received margin restricted: the 2.00 and 1.00 received on day 2 go to restricted
     cash; free cash stays 10.00. When the index returns to 100 the fund returns them on
-    day 3 from restricted cash, with no free-cash obligation."""
+    day 3 from restricted cash: each call is an obligation of a cash amount of zero whose
+    transfer from restricted cash settles at its rank, larger transfer first."""
     config = config_with(
         plain_config(),
         {
@@ -220,7 +230,10 @@ def test_restricted_received_margin() -> None:
     record, _, _ = run_margin(opened, path=walk(opened, [0.90, 1.00]))
     state = opened.state
     assert record.status is PathStatus.VALID
-    assert _vm_obligations(record) == []
+    assert _vm_obligations(record) == [(3, DEALER_A, 0.0), (3, DEALER_B, 0.0)]
+    calls = [item for item in record.obligations if item.obligation.kind is VM]
+    assert [item.obligation.transferred for item in calls] == pytest.approx([2.00, 1.00])
+    assert {item.status for item in calls} == {ObligationStatus.PAID}
     assert balance(state, AccountType.RESTRICTED_CASH, DEALER_A) == pytest.approx(
         0.0, abs=TOLERANCE
     )
@@ -230,6 +243,78 @@ def test_restricted_received_margin() -> None:
         e for e in state.ledger.entries if e.category is EntryCategory.RESTRICTED_MARGIN_RETURNED
     ]
     assert [(e.day, e.position) for e in returned] == [(3, CASH_DEADLINE), (3, CASH_DEADLINE)]
+
+
+def _restricted_config() -> FundConfig:
+    return config_with(
+        plain_config(),
+        {
+            "agreements.0.variation_margin.received_cash_use": "restricted",
+            "agreements.1.variation_margin.received_cash_use": "restricted",
+        },
+    )
+
+
+def test_restricted_return_settles_with_its_call_before_a_failure() -> None:
+    """Received margin restricted. Index 90 at close 1: R_A = 2.00 and R_B = 1.00 held
+    restricted from day 2. Index 140 at close 2: dealer A's transfer of -10.00 returns the
+    2.00 from restricted cash and delivers 8.00; dealer B's of -5.00 returns 1.00 and
+    delivers 4.00. A's call ranks first and is paid from the 10.00 of free cash, its return
+    with it; B's 4.00 then fails with 2.00 unmet, and its return is not made. A liquidity
+    failure, with at most one of R_k and Q_k non-zero for each dealer."""
+    opened = open_plain_funding(_restricted_config())
+    record, _, _ = run_margin(opened, path=walk(opened, [0.90, 1.40]))
+    state = opened.state
+    assert record.status is PathStatus.LIQUIDITY_FAILURE
+    assert record.failure is not None
+    assert record.failure.counterparty == DEALER_B
+    assert record.failure.unmet_amount == pytest.approx(2.00, abs=TOLERANCE)
+    assert statuses(record)[_vm_id(3, DEALER_A)] is ObligationStatus.PAID
+    assert received(state, DEALER_A) == pytest.approx(0.0, abs=TOLERANCE)
+    assert posted(state, DEALER_A) == pytest.approx(8.00, abs=TOLERANCE)
+    assert balance(state, AccountType.RESTRICTED_CASH, DEALER_A) == pytest.approx(
+        0.0, abs=TOLERANCE
+    )
+    assert received(state, DEALER_B) == pytest.approx(1.00, abs=TOLERANCE)
+    assert posted(state, DEALER_B) == 0.0
+    for dealer in (DEALER_A, DEALER_B):
+        assert received(state, dealer) * posted(state, dealer) == 0.0
+    assert record.reconciliation_violations == 0
+
+
+def test_restricted_return_alone_settles_at_its_rank() -> None:
+    """Index 90 at close 1, back to 100 at close 2: on day 3 the fund owes only the returns
+    of the 2.00 and 1.00 held restricted. A commitment fee of 20.00 at the same deadline,
+    a later class, fails against 10.00 of free cash; the returns rank before it and are
+    made."""
+    fee = Obligation(
+        identifier="fee",
+        day=3,
+        kind=ObligationKind.COMMITMENT_FEE,
+        counterparty="standby_lender",
+        amount=20.0,
+        form=ObligationForm.CASH,
+        contract="test_fee",
+        settlement=(
+            SettlementLeg(
+                EntryCategory.COMMITMENT_FEE_PAID,
+                Account(AccountType.ACCRUED_INTEREST_AND_FEES_PAYABLE, "commitment_fee"),
+                20.0,
+            ),
+        ),
+    )
+    opened = open_plain_funding(_restricted_config())
+    injector = InjectingComponent([(3, fee)])
+    record, _, _ = run_margin(opened, path=walk(opened, [0.90, 1.00]), before=[injector])
+    state = opened.state
+    assert record.failure is not None and record.failure.obligation == "fee"
+    assert statuses(record)[_vm_id(3, DEALER_A)] is ObligationStatus.PAID
+    assert statuses(record)[_vm_id(3, DEALER_B)] is ObligationStatus.PAID
+    for dealer in (DEALER_A, DEALER_B):
+        assert received(state, dealer) == pytest.approx(0.0, abs=TOLERANCE)
+        assert balance(state, AccountType.RESTRICTED_CASH, dealer) == pytest.approx(
+            0.0, abs=TOLERANCE
+        )
 
 
 def test_interest_on_posted_cash_margin_reference() -> None:

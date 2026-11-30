@@ -641,16 +641,41 @@ def test_terms_the_component_cannot_honour_give_invalid_input() -> None:
         RepoComponent("normal")  # type: ignore[arg-type]
 
 
-def test_a_negative_funding_rate_ends_the_path_as_computational() -> None:
+def test_a_negative_funding_rate_on_the_path_is_invalid_input_before_day_one() -> None:
+    """An overnight rate of -2% from the close of day 3 would make every repo rate negative
+    from the accrual of day 4: the path is refused before day 1, not ended there."""
     opened = open_reference_funding()
     path = tuple(
         dataclasses.replace(state, base_overnight_rate=-0.02) if state.day >= 3 else state
         for state in flat(opened)
     )
     record = run_repo(opened, conditions("normal", reference_config()), path=path).record
-    assert record.status is PathStatus.COMPUTATIONAL_ERROR
-    assert record.error is not None and record.error.day == 4
-    assert "negative funding rate" in record.error.message
+    assert record.status is PathStatus.INVALID_INPUT
+    assert record.error is not None and record.error.day is None
+    assert "repo.overnight" in record.error.message
+    assert record.daily == ()
+
+
+@pytest.mark.parametrize(
+    "spread",
+    [
+        "repo.tranches.0.spread",
+        "repo.renewal_spread",
+        "uncommitted.spread",
+        "repo.cash_margin.interest_spread",
+    ],
+)
+def test_a_negative_rate_from_a_spread_is_invalid_input(spread: str) -> None:
+    """The schema admits spreads down to -5%; at the plain setting's zero overnight rate a
+    spread of -0.1% makes its rate negative, which is refused before day 1."""
+    config = config_with(plain_config(), {spread: -0.001})
+    record = run_repo(open_plain_funding(config), conditions("normal", config)).record
+    assert record.status is PathStatus.INVALID_INPUT
+    assert record.error is not None and "negative" in record.error.message
+    assert record.daily == ()
+    reference = config_with(reference_config(), {spread: -0.001})
+    record = run_repo(open_reference_funding(reference), conditions("normal", reference)).record
+    assert record.status is PathStatus.VALID
 
 
 def test_repo_paths_are_deterministic() -> None:

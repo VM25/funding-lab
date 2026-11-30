@@ -16,11 +16,13 @@ or collateral interest moves with it. The close-out value is fixed at the close 
 with ``U_k`` the collateral interest accrued and unpaid, owed to the fund less owed by it,
 and no credit loss. At the valuation the netting set's derivative balances, ``R_k``,
 ``Q_k`` and the collateral-interest balances are reclassified into one close-out balance:
-a close-out payable ``-N_k`` when ``N_k <= 0``, a close-out claim on the dealer ``N_k``
-otherwise; NAV is unchanged. The trades leave the portfolio and are no longer revalued.
-Either party pays its amount at the cash deadline on ``t + nav_decline_settlement_lag_days``;
-non-payment by the fund is a liquidity failure. The independent amount is released after
-the payment and is free from ``t + nav_decline_ia_free_lag_days``.
+a close-out payable ``-N_k`` when ``N_k <= 0``, a close-out receivable ``N_k`` otherwise;
+NAV is unchanged. The dealer has not defaulted, so the receivable is an ordinary unsigned
+asset, received once in cash, and not a claim on an estate. The trades leave the portfolio
+and are no longer revalued. Either party pays its amount at the cash deadline on
+``t + nav_decline_settlement_lag_days``; non-payment by the fund is a liquidity failure. The
+independent amount is released after the payment and is free from
+``t + nav_decline_ia_free_lag_days``.
 
 Amounts are USD millions.
 """
@@ -313,11 +315,11 @@ def close_out_balances(state: InstitutionState, dealer: str) -> CloseOutBalances
 
 
 def close_out_account(dealer: str, amount: float) -> Account:
-    """Account carrying a fixed close-out amount: the close-out payable when the fund owes
-    it (``N_k <= 0``), the close-out claim on the dealer otherwise."""
+    """Account carrying a fixed NAV-decline close-out amount: the close-out payable when the
+    fund owes it (``N_k <= 0``), the close-out receivable from the dealer otherwise."""
     if amount <= 0.0:
         return Account(AccountType.CLOSE_OUT_PAYABLE, dealer)
-    return Account(AccountType.CLAIM_ON_ESTATE, dealer)
+    return Account(AccountType.CLOSE_OUT_RECEIVABLE, dealer)
 
 
 def close_out_entries(

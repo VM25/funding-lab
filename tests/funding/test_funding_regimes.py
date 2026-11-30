@@ -27,7 +27,7 @@ from funding_testing import (
     run,
 )
 
-from marginbound.config.schema import CostLevel
+from marginbound.config.schema import CostLevel, FundConfig
 from marginbound.funding.actions import FUNDING_CONDITIONS
 from marginbound.funding.regimes import (
     COMPLETE_WITHDRAWAL,
@@ -44,6 +44,7 @@ from marginbound.funding.regimes import (
     TermMaturity,
 )
 from marginbound.institution.positions import EventPosition
+from marginbound.margin.independent import requirement_on
 from marginbound.simulation import Action, Notice, Observation, PathStatus
 
 DAYS = range(1, 31)
@@ -311,3 +312,82 @@ def test_runs_are_deterministic() -> None:
     assert first == second
     assert conditions("severe").as_record() == conditions("severe").as_record()
     assert isinstance(FundingConditionsComponent(conditions("normal")).name, str)
+
+
+def _built(config: FundConfig, onset: int, *, renew: bool) -> FundingConditions:
+    return FundingConditions.build(
+        config,
+        name="probe",
+        onset_day=onset,
+        overnight_rollover_onset=1.0,
+        overnight_rollover_after=1.0,
+        uncommitted_availability=1.0,
+        availability_lag_days=0,
+        term_renewal=renew,
+        repo_haircut=config.repo.haircut,
+        haircut_lag_days=0,
+        liquidation_cost=CostLevel.NORMAL,
+        liquidation_lag_days=0,
+        ia_multiplier=None,
+        ia_notice_offset_days=0,
+    )
+
+
+@pytest.mark.parametrize("onset", [1, 2, 3])
+def test_a_notice_due_before_day_one_counts_as_given_before_onset(onset: int) -> None:
+    """Term 1 matures on day 2 (2026-01-05) with two days' notice: the notice falls due at
+    or before the as-of date, before any onset. It is given on day 1 and the tranche is
+    renewed as under normal terms, for an onset on day 1 as for a later one, although the
+    scenario does not renew."""
+    config = config_with(
+        plain_config(),
+        {"repo.tranches.1.maturity.date": "2026-01-05", "repo.tranches.1.maturity.day": 2},
+    )
+    maturity = _built(config, onset, renew=False).maturity("term_1", 2)
+    assert maturity == TermMaturity("term_1", 2, 1, True, 2 + config.repo.renewal_term_days)
+
+
+def test_a_notice_on_day_one_at_onset_one_follows_the_scenario() -> None:
+    """A notice that falls on day 1 itself, with onset on day 1, is given on or after onset:
+    the scenario's non-renewal applies."""
+    config = config_with(
+        plain_config(),
+        {"repo.tranches.1.maturity.date": "2026-01-06", "repo.tranches.1.maturity.day": 3},
+    )
+    assert _built(config, 1, renew=False).maturity("term_1", 3) == TermMaturity(
+        "term_1", 3, 1, False, None
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "stressed"), [("normal", 1.02), ("tightened", 1.02), ("severe", 1.5)]
+)
+def test_a_contractual_multiplier_is_kept_unless_the_scenario_stresses_it(
+    name: str, stressed: float
+) -> None:
+    """Dealer A's agreement sets a multiplier of 1.02. The normal and tightened regimes,
+    at the normal multiplier of 1.0, leave it in force after onset; the severe regime
+    stresses it to 1.5, effective the day after onset. Dealer B keeps 1.0 or moves to 1.5."""
+    config = config_with(plain_config(), {"agreements.0.independent_amount.multiplier": 1.02})
+    funding = conditions(name, config)
+    days = (1, ONSET, ONSET + 1, ONSET + 2)
+    assert [funding.ia_multiplier_on("dealer_a", d) for d in days] == [
+        1.02,
+        1.02,
+        stressed,
+        stressed,
+    ]
+    assert [requirement_on(config, "dealer_a", d, funding) for d in days] == pytest.approx(
+        [3.672, 3.672, 3.60 * stressed, 3.60 * stressed]
+    )
+    expected_b = 1.5 if name == "severe" else 1.0
+    assert funding.ia_multiplier_on("dealer_b", ONSET + 1) == expected_b
+    if name != "severe":
+        assert [c for c in funding.multiplier_changes if c.dealer == "dealer_a"] == []
+
+
+def test_no_scenario_lowers_a_contractual_multiplier() -> None:
+    config = config_with(plain_config(), {"agreements.0.independent_amount.multiplier": 2.0})
+    funding = conditions("severe", config)
+    assert funding.ia_multiplier_on("dealer_a", ONSET + 1) == 2.0
+    assert funding.ia_multiplier_on("dealer_b", ONSET + 1) == 1.5

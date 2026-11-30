@@ -527,24 +527,19 @@ def test_proceeds_pay_interest_then_principal_then_standby(
     assert overnight_item.discharged is (quantity >= 4.1)
 
 
-def test_settlement_lag_of_two_days() -> None:
+def test_a_settlement_lag_other_than_t_plus_one_is_invalid_input() -> None:
+    """The contract settles an unwind T+1. At a lag of two days an unwind decided on day 8
+    would be accepted on the haircut of day 10, notified only on day 9: the terms are
+    refused before day 1 instead."""
     config = config_with(
         plain_config(),
         {"repo.unwind_settlement_lag_days": 2, "repo.unwind_term_maturity_lead_days": 2},
     )
     days = {8: [sell("T5", 25.0, REPO_POOL)]}
-    opened, record, policy = _run(days, config=config, extra=[_maturing()])
-    assert _accepted(record, 8) == [True]
-    assert record.status is PathStatus.VALID
-    assert policy.observations[8].terms["sales"]["unwind_settlement_day"] == 11
-    assert opened.state.inventory.at("T5", REPO_POOL) == 0.0
-    assert record.daily[8].free_cash == pytest.approx(OPENING_CASH)
-    assert _balance(opened, AccountType.REPO_PRINCIPAL, "term_1") == pytest.approx(
-        0.0, abs=TOLERANCE
-    )
-    assert _balance(opened, AccountType.REPO_PRINCIPAL, "overnight") == pytest.approx(
-        OVERNIGHT - (25.0 - TERM), abs=TOLERANCE
-    )
+    _, record, _ = _run(days, config=config, extra=[_maturing()])
+    assert record.status is PathStatus.INVALID_INPUT
+    assert record.error is not None and "T+1" in record.error.message
+    assert record.daily == ()
 
 
 def test_allocation_and_its_errors() -> None:
