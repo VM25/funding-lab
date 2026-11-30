@@ -1,0 +1,299 @@
+{
+ "schema_version": 1,
+ "content": "frozen default-intensity scales and distress-index tables",
+ "root_seed": 20251231,
+ "meets_declared_sample_sizes": true,
+ "parameter_file": {
+  "path": "data/calibration/parameters.json",
+  "sha256": "b48a7e935131986927aaf69487867a9c867bc18ec75ca5d8c1b05f42fb4a43b9"
+ },
+ "configuration_file": {
+  "path": "config/reference.json",
+  "sha256": "33d3b0e2d0a15e2ac49aef7dade0bdacebfae4805409237641cb571da83dc4da"
+ },
+ "grid": {
+  "dates": [
+   "2025-12-31",
+   "2026-01-02",
+   "2026-01-05",
+   "2026-01-06",
+   "2026-01-07",
+   "2026-01-08",
+   "2026-01-09",
+   "2026-01-12",
+   "2026-01-13",
+   "2026-01-14",
+   "2026-01-15",
+   "2026-01-16",
+   "2026-01-20",
+   "2026-01-21",
+   "2026-01-22",
+   "2026-01-23",
+   "2026-01-26",
+   "2026-01-27",
+   "2026-01-28",
+   "2026-01-29",
+   "2026-01-30",
+   "2026-02-02",
+   "2026-02-03",
+   "2026-02-04",
+   "2026-02-05",
+   "2026-02-06",
+   "2026-02-09",
+   "2026-02-10",
+   "2026-02-11",
+   "2026-02-12",
+   "2026-02-13",
+   "2026-02-17",
+   "2026-02-18",
+   "2026-02-19",
+   "2026-02-20",
+   "2026-02-23",
+   "2026-02-24",
+   "2026-02-25",
+   "2026-02-26",
+   "2026-02-27",
+   "2026-03-02"
+  ],
+  "horizon": 30,
+  "index_horizon": 30
+ },
+ "laws": [
+  "student_t",
+  "gaussian"
+ ],
+ "regimes": [
+  "full",
+  "equity_stressed",
+  "rate_stressed",
+  "calm"
+ ],
+ "presets": [
+  {
+   "name": "low",
+   "annual_intensity": 0.001,
+   "comparison": "long-run default rates of A-rated issuers",
+   "synthetic": true
+  },
+  {
+   "name": "medium",
+   "annual_intensity": 0.02,
+   "comparison": "a credit spread near 120 bp at 40% recovery",
+   "synthetic": true
+  },
+  {
+   "name": "high",
+   "annual_intensity": 0.1,
+   "comparison": "a distressed dealer",
+   "synthetic": true
+  }
+ ],
+ "betas": [
+  -2.0,
+  -1.0,
+  -0.5,
+  0.0,
+  0.5,
+  1.0,
+  2.0
+ ],
+ "samples": {
+  "source": "market.equity",
+  "distress_table": {
+   "purpose": "distress_table",
+   "slot": 3,
+   "first_path_id": 3298534883328,
+   "n_paths": 10000000
+  },
+  "calibration": [
+   {
+    "purpose": "intensity_calibration.0",
+    "slot": 4,
+    "first_path_id": 4398046511104,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.1",
+    "slot": 5,
+    "first_path_id": 5497558138880,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.2",
+    "slot": 6,
+    "first_path_id": 6597069766656,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.3",
+    "slot": 7,
+    "first_path_id": 7696581394432,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.4",
+    "slot": 8,
+    "first_path_id": 8796093022208,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.5",
+    "slot": 9,
+    "first_path_id": 9895604649984,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.6",
+    "slot": 10,
+    "first_path_id": 10995116277760,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.7",
+    "slot": 11,
+    "first_path_id": 12094627905536,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.8",
+    "slot": 12,
+    "first_path_id": 13194139533312,
+    "n_paths": 4000000
+   },
+   {
+    "purpose": "intensity_calibration.9",
+    "slot": 13,
+    "first_path_id": 14293651161088,
+    "n_paths": 4000000
+   }
+  ],
+  "verification": {
+   "purpose": "intensity_verification",
+   "slot": 2,
+   "first_path_id": 2199023255552,
+   "n_paths": 4000000
+  }
+ },
+ "numerics": {
+  "root_residual_tolerance": 1e-13,
+  "verification_relative_tolerance": 0.005,
+  "verification_standard_errors": 3.0,
+  "verification_batch_paths": 100000,
+  "distress_index_clip": 5.612,
+  "table_tail_spacing": 0.01,
+  "table_body_spacing": 2000,
+  "fourier_points": 1048576,
+  "fourier_step": 0.004
+ },
+ "versions": {
+  "python": "3.12.13",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "marginbound": "0.1.0",
+  "platform": "darwin-arm64"
+ },
+ "verification_summary": [
+  {
+   "law": "student_t",
+   "regime": "full",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.2859006208788059,
+   "max_relative_gap": 0.002167327293955694,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "student_t",
+   "regime": "equity_stressed",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.2859006208788059,
+   "max_relative_gap": 0.002167327293955694,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "student_t",
+   "regime": "rate_stressed",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.2859006208788059,
+   "max_relative_gap": 0.002167327293955694,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "student_t",
+   "regime": "calm",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.2859006208788059,
+   "max_relative_gap": 0.002167327293955694,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "gaussian",
+   "regime": "full",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.3684639282619825,
+   "max_relative_gap": 0.002914593307816569,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "gaussian",
+   "regime": "equity_stressed",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.3684639282619825,
+   "max_relative_gap": 0.002914593307816569,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "gaussian",
+   "regime": "rate_stressed",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.3684639282619825,
+   "max_relative_gap": 0.002914593307816569,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  },
+  {
+   "law": "gaussian",
+   "regime": "calm",
+   "cases": 21,
+   "passed": 21,
+   "max_bound_ratio": 0.3684639282619825,
+   "max_relative_gap": 0.002914593307816569,
+   "max_residual": 6.938893903907228e-18,
+   "all_unique": true
+  }
+ ],
+ "files": {
+  "distress/student_t-full.json": "000c2fac4ac5fea138434e0e731c2eaf4abd21f8d6b5596c5196c7c993eaa57d",
+  "distress/student_t-full.ranks.npy": "06fa965da969514d3ace26ea3102bc6eeb0d60fa419fc69aca6c8301240ecf9b",
+  "distress/student_t-full.values.npy": "34213a16f1adf4ceeb8ee9052152db92c2e3e2e05d744d97f20fc680f104aded",
+  "distress/student_t-equity_stressed.json": "04f6760d247cc139ecaf080e6e5e1f6bda13f673481551cca3d07fe3d6da603e",
+  "distress/student_t-equity_stressed.ranks.npy": "06fa965da969514d3ace26ea3102bc6eeb0d60fa419fc69aca6c8301240ecf9b",
+  "distress/student_t-equity_stressed.values.npy": "af862cf113de4f6c97ad19979976e7ae397a2e5936610ef00b7d1aea51517615",
+  "distress/student_t-rate_stressed.json": "498891f0412635ebdfa14a36b6a7d7ec465286b5036995f6f32c51b35486b986",
+  "distress/student_t-rate_stressed.ranks.npy": "06fa965da969514d3ace26ea3102bc6eeb0d60fa419fc69aca6c8301240ecf9b",
+  "distress/student_t-rate_stressed.values.npy": "0278b9778489c74d80ef61ff4eed65b6ce532040154a290dd00eeb8e6e4e774c",
+  "distress/student_t-calm.json": "23a3cebb040be13dc4b779e26370dbd3dcd5d770734f31bde32e0a00e981d3a8",
+  "distress/student_t-calm.ranks.npy": "06fa965da969514d3ace26ea3102bc6eeb0d60fa419fc69aca6c8301240ecf9b",
+  "distress/student_t-calm.values.npy": "eb1478b1e5393ecbc77de75ea2c3dee29662d40952e822e7e3d5cca6dbe3df76",
+  "scales/student_t-full.json": "67f28cdaea6f5e24d57e7ae18cb5445c6cc7563f78fea94d1d3b25b88c800906",
+  "scales/student_t-equity_stressed.json": "c42f6db9067ca7928897d5c0c5a687ab3d4a676f6229a4d4683bcb1f4a8c0a83",
+  "scales/student_t-rate_stressed.json": "fd13d94e202faf83823c94efb754314713a41ec5576a73699e1eab9fec213cfc",
+  "scales/student_t-calm.json": "a51a7f93a1d28a4444c202f4712a56e11c5866013f40f800c92022ff097638d3",
+  "scales/gaussian-full.json": "8afaa0609d74054aa9c9ef4f6b0797ce3854a6a3ae2f0cc7004d54855bd17656",
+  "scales/gaussian-equity_stressed.json": "327ba37147969e54f10c4dacec5d395296fd60226d247c44a9da7df08004fcfe",
+  "scales/gaussian-rate_stressed.json": "7541f82c4f7523bc6b539fa9a7ee608d20d3d45b3280a36e819cbb054cce5680",
+  "scales/gaussian-calm.json": "2c7ff9be5f5b5fa9c123686a05099136e0ccbd07120707cace9e5f798bff77a7"
+ }
+}

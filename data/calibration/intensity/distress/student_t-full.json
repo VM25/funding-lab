@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "law": "student_t",
+  "regime": "full",
+  "n_paths": 10000000,
+  "scale": 0.008783036356176194,
+  "nu": 3.8074825772137926,
+  "root_seed": 20251231,
+  "first_path_id": 3298534883328,
+  "n_days": 40,
+  "n_knots": 6642,
+  "plotting_position": "(rank - 0.5) / n_paths",
+  "interpolation": "linear between stored order statistics, clipped to the range",
+  "ks_distance": 0.0005087174402154115,
+  "days": [
+    {
+      "day": 1,
+      "sample_ks_distance": 0.0005100552295013716,
+      "table_ks_distance": 0.0005087174402154115,
+      "interpolation_error": 1.001860787996911e-05,
+      "smallest": -1.2646958814917755,
+      "largest": 0.9329827931320595
+    },
+    {
+      "day": 2,
+      "sample_ks_distance": 0.0002741331481456166,
+      "table_ks_distance": 0.0002729127994125502,
+      "interpolation_error": 9.91622540427034e-06,
+      "smallest": -1.2509257683857598,
+      "largest": 0.9269789746599666
+    },
+    {
+      "day": 3,
+      "sample_ks_distance": 0.00019937957568616493,
+      "table_ks_distance": 0.00019773594286942586,
+      "interpolation_error": 9.810833596080037e-06,
+      "smallest": -1.275635520260403,
+      "largest": 0.9242892692683965
+    },
+    {
+      "day": 4,
+      "sample_ks_distance": 0.00024678228334595875,
+      "table_ks_distance": 0.000244596537946562,
+      "interpolation_error": 1.013690936690903e-05,
+      "smallest": -1.277991704922297,
+      "largest": 1.4276908931159664
+    },
+    {
+      "day": 5,
+      "sample_ks_distance": 0.0002239129510918092,
+      "table_ks_distance": 0.0002210933798653114,
+      "interpolation_error": 1.0665821551514298e-05,
+      "smallest": -1.282211505643389,
+      "largest": 1.433422460830267
+    },
+    {
+      "day": 6,
+      "sample_ks_distance": 0.00025761409436320104,
+      "table_ks_distance": 0.0002555982557804759,
+      "interpolation_error": 9.664121745245335e-06,
+      "smallest": -1.2820991617121769,
+      "largest": 1.437255468657563
+    },
+    {
+      "day": 7,
+      "sample_ks_distance": 0.00020084582976176435,
+      "table_ks_distance": 0.00019960857214074146,
+      "interpolation_error": 9.132740572015408e-06,
+      "smallest": -1.293315304488221,
+      "largest": 1.4837442621298758
+    },
+    {
+      "day": 8,
+      "sample_ks_distance": 0.00023561406750660652,
+      "table_ks_distance": 0.00022912458319424012,
+      "interpolation_error": 9.44097135446853e-06,
+      "smallest": -1.2947978904415027,
+      "largest": 1.474952676531953
+    },
+    {
+      "day": 9,
+      "sample_ks_distance": 0.0001526924972880539,
+      "table_ks_distance": 0.0001511179327167711,
+      "interpolation_error": 9.393899475518275e-06,
+      "smallest": -1.2774475217044117,
+      "largest": 1.4828314971624739
+    },
+    {
+      "day": 10,
+      "sample_ks_distance": 0.0002183288600213773,
+      "table_ks_distance": 0.00021771121363817203,
+      "interpolation_error": 9.49759999324673e-06,
+      "smallest": -1.265073654795412,
+      "largest": 1.4727447693652456
+    },
+    {
+      "day": 11,
+      "sample_ks_distance": 0.00020362254655831302,
+      "table_ks_distance": 0.00019866060513262784,
+      "interpolation_error": 1.0961821571897623e-05,
+      "smallest": -1.2875809711694537,
+      "largest": 1.473582872391244
+    },
+    {
+      "day": 12,
+      "sample_ks_distance": 0.00028875144549106446,
+      "table_ks_distance": 0.0002868408318146831,
+      "interpolation_error": 9.68657026576003e-06,
+      "smallest": -1.287148949764977,
+      "largest": 1.476874336053624
+    },
+    {
+      "day": 13,
+      "sample_ks_distance": 0.0002731674247195004,
+      "table_ks_distance": 0.00027155188584437884,
+      "interpolation_error": 9.909471560709537e-06,
+      "smallest": -1.2939863669208909,
+      "largest": 1.4712628202066513
+    },
+    {
+      "day": 14,
+      "sample_ks_distance": 0.00019637944965608667,
+      "table_ks_distance": 0.00019507233736193452,
+      "interpolation_error": 8.785398104116382e-06,
+      "smallest": -1.2855667132186035,
+      "largest": 1.4829751311374142
+    },
+    {
+      "day": 15,
+      "sample_ks_distance": 0.00019521230637126186,
+      "table_ks_distance": 0.0001921442132831741,
+      "interpolation_error": 9.207080335693618e-06,
+      "smallest": -1.2778131805276454,
+      "largest": 1.4747689717330175
+    },
+    {
+      "day": 16,
+      "sample_ks_distance": 0.00018606054236580682,
+      "table_ks_distance": 0.00018253666234380184,
+      "interpolation_error": 8.996125949845002e-06,
+      "smallest": -1.267078120328833,
+      "largest": 1.4831538146272853
+    },
+    {
+      "day": 17,
+      "sample_ks_distance": 0.00015507982582885216,
+      "table_ks_distance": 0.00015318170966394096,
+      "interpolation_error": 9.167921003139234e-06,
+      "smallest": -1.2509926603090922,
+      "largest": 1.4780288782725641
+    },
+    {
+      "day": 18,
+      "sample_ks_distance": 0.00015955078249207943,
+      "table_ks_distance": 0.00015576823688490116,
+      "interpolation_error": 1.039491657739422e-05,
+      "smallest": -1.2496932464252921,
+      "largest": 1.4854434086601174
+    },
+    {
+      "day": 19,
+      "sample_ks_distance": 0.00016554471029717188,
+      "table_ks_distance": 0.00016225140902070834,
+      "interpolation_error": 9.946772735636156e-06,
+      "smallest": -1.2639847748484034,
+      "largest": 1.4835984954169648
+    },
+    {
+      "day": 20,
+      "sample_ks_distance": 0.00026333531499156404,
+      "table_ks_distance": 0.00026186374482273234,
+      "interpolation_error": 1.0379001191725135e-05,
+      "smallest": -1.25249825828295,
+      "largest": 1.4930262645161487
+    },
+    {
+      "day": 21,
+      "sample_ks_distance": 0.0002881524094110466,
+      "table_ks_distance": 0.00028561795481030217,
+      "interpolation_error": 1.041272981505692e-05,
+      "smallest": -1.2640722519145626,
+      "largest": 1.4827265308353157
+    },
+    {
+      "day": 22,
+      "sample_ks_distance": 0.00017899905616836076,
+      "table_ks_distance": 0.0001779531029139081,
+      "interpolation_error": 9.493364278467809e-06,
+      "smallest": -1.2697651969308574,
+      "largest": 1.4967309890557647
+    },
+    {
+      "day": 23,
+      "sample_ks_distance": 0.00017390986788268226,
+      "table_ks_distance": 0.00017084439152570408,
+      "interpolation_error": 9.81791334497828e-06,
+      "smallest": -1.266380334021912,
+      "largest": 1.4912933663317094
+    },
+    {
+      "day": 24,
+      "sample_ks_distance": 0.0002173225275698687,
+      "table_ks_distance": 0.0002138489163736601,
+      "interpolation_error": 1.0522444004179565e-05,
+      "smallest": -1.2619430140941723,
+      "largest": 1.493724425185308
+    },
+    {
+      "day": 25,
+      "sample_ks_distance": 0.0002581446930626785,
+      "table_ks_distance": 0.0002563423367944462,
+      "interpolation_error": 1.0055575612955003e-05,
+      "smallest": -1.2532601144243212,
+      "largest": 1.4765107962592126
+    },
+    {
+      "day": 26,
+      "sample_ks_distance": 0.00029141129340581884,
+      "table_ks_distance": 0.00029015459567799384,
+      "interpolation_error": 9.078163470510603e-06,
+      "smallest": -1.2824858829483416,
+      "largest": 1.4775443739264749
+    },
+    {
+      "day": 27,
+      "sample_ks_distance": 0.00018442453589528895,
+      "table_ks_distance": 0.0001813875692280309,
+      "interpolation_error": 9.324955362766119e-06,
+      "smallest": -1.2787745116001175,
+      "largest": 1.4790898142352784
+    },
+    {
+      "day": 28,
+      "sample_ks_distance": 0.00019022158074677442,
+      "table_ks_distance": 0.00018955976263657082,
+      "interpolation_error": 9.718160073779458e-06,
+      "smallest": -1.2801950488757314,
+      "largest": 1.488009227065804
+    },
+    {
+      "day": 29,
+      "sample_ks_distance": 0.00021183781676981095,
+      "table_ks_distance": 0.00020932679917301522,
+      "interpolation_error": 9.35830161363782e-06,
+      "smallest": -1.282122299553489,
+      "largest": 1.4830785030314735
+    },
+    {
+      "day": 30,
+      "sample_ks_distance": 0.00018290325780340178,
+      "table_ks_distance": 0.00017773720103975155,
+      "interpolation_error": 9.42610475651584e-06,
+      "smallest": -1.2630432862249668,
+      "largest": 1.473517620048722
+    },
+    {
+      "day": 31,
+      "sample_ks_distance": 0.00024197993977315146,
+      "table_ks_distance": 0.00024175339254084438,
+      "interpolation_error": 9.448377404130959e-06,
+      "smallest": -1.2773212093828379,
+      "largest": 1.4847021722363722
+    },
+    {
+      "day": 32,
+      "sample_ks_distance": 0.0002631509697176848,
+      "table_ks_distance": 0.00025974824431496124,
+      "interpolation_error": 9.916863481694571e-06,
+      "smallest": -1.2644667615860712,
+      "largest": 1.4842546891389645
+    },
+    {
+      "day": 33,
+      "sample_ks_distance": 0.00023754646815310476,
+      "table_ks_distance": 0.00023355432865712622,
+      "interpolation_error": 1.0960911329016554e-05,
+      "smallest": -1.2594036164262026,
+      "largest": 1.4727887236877826
+    },
+    {
+      "day": 34,
+      "sample_ks_distance": 0.00024361288647897772,
+      "table_ks_distance": 0.00024249843788348713,
+      "interpolation_error": 1.0142216779085445e-05,
+      "smallest": -1.2665398730967397,
+      "largest": 1.4782456715989802
+    },
+    {
+      "day": 35,
+      "sample_ks_distance": 0.0002468828895507702,
+      "table_ks_distance": 0.0002432772746046863,
+      "interpolation_error": 9.467923762107588e-06,
+      "smallest": -1.2656979266907704,
+      "largest": 1.4882641085227148
+    },
+    {
+      "day": 36,
+      "sample_ks_distance": 0.00028422572036579385,
+      "table_ks_distance": 0.0002811798527304621,
+      "interpolation_error": 9.496823999033399e-06,
+      "smallest": -1.2759353083116831,
+      "largest": 1.4988896604006903
+    },
+    {
+      "day": 37,
+      "sample_ks_distance": 0.0002799137217470993,
+      "table_ks_distance": 0.0002756782250289136,
+      "interpolation_error": 9.175495158664226e-06,
+      "smallest": -1.2501217846802917,
+      "largest": 1.5115859157109275
+    },
+    {
+      "day": 38,
+      "sample_ks_distance": 0.00028381847623620837,
+      "table_ks_distance": 0.00028005605846420645,
+      "interpolation_error": 1.0069136631041253e-05,
+      "smallest": -1.2514819955171856,
+      "largest": 1.4970134395860637
+    },
+    {
+      "day": 39,
+      "sample_ks_distance": 0.00028506020043933544,
+      "table_ks_distance": 0.0002828387805550725,
+      "interpolation_error": 9.069130518346569e-06,
+      "smallest": -1.2415620805521106,
+      "largest": 1.4868918194907979
+    },
+    {
+      "day": 40,
+      "sample_ks_distance": 0.00026884141549865515,
+      "table_ks_distance": 0.0002652320095506422,
+      "interpolation_error": 9.309163798709719e-06,
+      "smallest": -1.2431102995528955,
+      "largest": 1.4677630475975927
+    }
+  ]
+}
