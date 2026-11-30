@@ -64,13 +64,18 @@ from marginbound.institution.positions import (
     order_key,
 )
 from marginbound.institution.postings import (
+    NettingSetBalances,
     book_coupon_receivable,
     coupon_received,
+    estate_claim_change,
+    estate_claim_to_payable,
+    loss_allowance_change,
     netting_set_balances,
     opening_balance,
     revalue_netting_set,
     revalue_security,
     settle_coupon_receivable,
+    termination_entries,
 )
 from marginbound.institution.reconciliation import (
     Comparison,
@@ -98,7 +103,10 @@ from marginbound.institution.state import (
     InstitutionState,
     LineMark,
     LiquidityFailureRecord,
+    NettingSetTermination,
     StateError,
+    TerminationBalance,
+    estate_allowance,
 )
 
 __all__ = [
@@ -147,7 +155,9 @@ __all__ = [
     "Moment",
     "MomentError",
     "NegativeBalanceError",
+    "NettingSetBalances",
     "NettingSetRevaluation",
+    "NettingSetTermination",
     "NormalSide",
     "OpenedInstitution",
     "OpeningInfeasibleError",
@@ -163,10 +173,15 @@ __all__ = [
     "SequenceError",
     "SoldQuantityError",
     "StateError",
+    "TerminationBalance",
     "book_coupon_receivable",
     "check_entry_reference",
     "coupon_received",
     "custodian",
+    "estate_allowance",
+    "estate_claim_change",
+    "estate_claim_to_payable",
+    "loss_allowance_change",
     "netting_set_balances",
     "open_institution",
     "opening_balance",
@@ -178,5 +193,6 @@ __all__ = [
     "revalue_netting_set",
     "revalue_security",
     "settle_coupon_receivable",
+    "termination_entries",
     "unit_accrued_interest",
 ]

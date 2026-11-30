@@ -6,11 +6,21 @@ constructors take the contract reference that keys their accounts.
 Each constructor is a pure function returning the entries to post, in posting order. All
 amounts are USD millions. A zero change yields no entry. Invalid arguments raise EntryError,
 or AccountError for an invalid account key, including when no entry would be produced.
+
+Termination of a netting set. ``NettingSetBalances`` holds the balances of one dealer's
+netting set and variation margin; ``termination_entries`` reclassifies them into one
+balance: the signed claim on a defaulted dealer's estate, ``V_k - R_k + Q_k + U_k``, or the
+close-out payable (``N_k <= 0``) or receivable (``N_k > 0``) of a termination without
+default. ``loss_allowance_change``, ``estate_claim_change`` and ``estate_claim_to_payable``
+are the later entries of a dealer default: the allowance re-measured against credit loss,
+the claim re-marked against derivative value, and a claim fixed at ``N_k <= 0`` recognised
+as the close-out payable.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from marginbound.institution.accounts import (
     FREE_CASH,
@@ -427,3 +437,235 @@ def settle_coupon_receivable(
         memo="coupon receivable settled",
     )
     return (*difference, settlement)
+
+
+# Termination of a netting set -------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class NettingSetBalances:
+    """Balances of one dealer's netting set and variation margin, USD millions.
+
+    Attributes:
+        dealer: Dealer of the netting set.
+        value: ``V_k`` at the last valuation, positive for a claim of the fund.
+        derivative_receivable: Ledger balance ``max(V_k, 0)``.
+        derivative_payable: Ledger balance ``max(-V_k, 0)``.
+        received: ``R_k``, variation margin received and not returned.
+        posted: ``Q_k``, variation margin posted and not returned.
+        interest_receivable: Collateral interest accrued and unpaid, owed to the fund.
+        interest_payable: Collateral interest accrued and unpaid, owed by the fund.
+        interest_contract: Contract key of the collateral-interest balances.
+    """
+
+    dealer: str
+    value: float
+    derivative_receivable: float
+    derivative_payable: float
+    received: float
+    posted: float
+    interest_receivable: float
+    interest_payable: float
+    interest_contract: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "value",
+            "derivative_receivable",
+            "derivative_payable",
+            "received",
+            "posted",
+            "interest_receivable",
+            "interest_payable",
+        ):
+            _finite(getattr(self, name), name)
+        for name in (
+            "derivative_receivable",
+            "derivative_payable",
+            "received",
+            "posted",
+            "interest_receivable",
+            "interest_payable",
+        ):
+            if getattr(self, name) < 0.0:
+                raise EntryError(f"{name} of {self.dealer} cannot be negative")
+
+    @property
+    def unpaid(self) -> float:
+        """``U_k``: collateral interest owed to the fund less interest owed by it."""
+        return self.interest_receivable - self.interest_payable
+
+    @property
+    def replacement_cost(self) -> float:
+        """``RC_k = V_k + U_k`` from the derivative balances."""
+        return math.fsum(
+            (
+                self.derivative_receivable,
+                -self.derivative_payable,
+                self.interest_receivable,
+                -self.interest_payable,
+            )
+        )
+
+    @property
+    def amount(self) -> float:
+        """``V_k + U_k - R_k + Q_k``, positive when owed to the fund."""
+        return math.fsum(
+            (
+                self.derivative_receivable,
+                -self.derivative_payable,
+                self.interest_receivable,
+                -self.interest_payable,
+                -self.received,
+                self.posted,
+            )
+        )
+
+    def as_record(self) -> dict[str, str | float]:
+        """Plain-data form."""
+        return {
+            "dealer": self.dealer,
+            "value": self.value,
+            "received": self.received,
+            "posted": self.posted,
+            "unpaid": self.unpaid,
+            "amount": self.amount,
+        }
+
+
+def termination_entries(
+    day: int, position: EventPosition, balances: NettingSetBalances, target: Account
+) -> tuple[Entry, ...]:
+    """Reclassification of a netting set's balances into one target balance.
+
+    The derivative receivable, margin posted and interest receivable move to the target,
+    and the derivative payable, margin received and interest payable from it, so the target
+    carries ``V_k - R_k + Q_k + U_k`` (as a liability, its negative). Entries that raise the
+    target come first, so an unsigned target never passes below zero; NAV is unchanged.
+
+    Raises:
+        EntryError: If the target is not the dealer's claim on the estate, close-out
+            payable or close-out receivable, or a reference is invalid.
+    """
+    dealer = balances.dealer
+    allowed = {
+        AccountType.CLAIM_ON_ESTATE,
+        AccountType.CLOSE_OUT_PAYABLE,
+        AccountType.CLOSE_OUT_RECEIVABLE,
+    }
+    if not isinstance(target, Account) or target.kind not in allowed or target.key != dealer:
+        raise EntryError(f"{target!r} is not a termination balance of {dealer}")
+    check_entry_reference(day, position, dealer, "")
+    owed_by_fund = target.account_class is AccountClass.LIABILITY
+    contract = balances.interest_contract
+    assets = (
+        (Account(AccountType.DERIVATIVE_RECEIVABLE, dealer), balances.derivative_receivable),
+        (Account(AccountType.VARIATION_MARGIN_POSTED, dealer), balances.posted),
+        (
+            Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, contract),
+            balances.interest_receivable,
+        ),
+    )
+    liabilities = (
+        (Account(AccountType.DERIVATIVE_PAYABLE, dealer), balances.derivative_payable),
+        (Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer), balances.received),
+        (Account(AccountType.COLLATERAL_INTEREST_PAYABLE, contract), balances.interest_payable),
+    )
+    destination = (
+        "the claim on the estate"
+        if target.kind is AccountType.CLAIM_ON_ESTATE
+        else "the close-out balance"
+    )
+    raising: list[Entry] = []
+    lowering: list[Entry] = []
+
+    def entry(debit: Account, credit: Account, value: float, moved: Account) -> Entry:
+        return Entry(
+            day=day,
+            position=position,
+            category=EntryCategory.RECLASSIFICATION,
+            debit=debit,
+            credit=credit,
+            amount=value,
+            contract=dealer,
+            memo=f"{moved.label()} into {destination}",
+        )
+
+    for account, value in assets:
+        if value > 0.0:
+            (lowering if owed_by_fund else raising).append(entry(target, account, value, account))
+    for account, value in liabilities:
+        if value > 0.0:
+            (raising if owed_by_fund else lowering).append(entry(account, target, value, account))
+    return (*raising, *lowering)
+
+
+def loss_allowance_change(
+    day: int, position: EventPosition, dealer: str, change: float
+) -> tuple[Entry, ...]:
+    """Re-measurement of the loss allowance against a dealer's estate claim.
+
+    A positive change raises the allowance against credit loss; a negative change releases
+    it. A zero change yields no entry.
+    """
+    change = _finite(change, "change")
+    check_entry_reference(day, position, dealer, "")
+    return _change(
+        day,
+        position,
+        Account(AccountType.LOSS_ALLOWANCE, dealer),
+        change,
+        AttributionCategory.CREDIT_LOSS,
+        EntryCategory.REVALUATION,
+        dealer,
+        "loss allowance re-measured",
+    )
+
+
+def estate_claim_change(
+    day: int, position: EventPosition, dealer: str, change: float
+) -> tuple[Entry, ...]:
+    """Re-mark of a dealer's signed estate claim by a change in the value of its terminated
+    transactions, against derivative value. A zero change yields no entry."""
+    change = _finite(change, "change")
+    check_entry_reference(day, position, dealer, "")
+    return _change(
+        day,
+        position,
+        Account(AccountType.CLAIM_ON_ESTATE, dealer),
+        change,
+        AttributionCategory.DERIVATIVE_VALUE,
+        EntryCategory.REVALUATION,
+        dealer,
+        "estate claim re-marked",
+    )
+
+
+def estate_claim_to_payable(
+    day: int, position: EventPosition, dealer: str, amount: float
+) -> tuple[Entry, ...]:
+    """Recognition of a fixed settlement amount owed by the fund, ``-N_k >= 0``, as the
+    close-out payable: the negative estate claim moves to the payable, NAV unchanged. A
+    zero amount yields no entry.
+
+    Raises:
+        EntryError: If the amount is negative or a reference is invalid.
+    """
+    amount = _finite(amount, "amount")
+    check_entry_reference(day, position, dealer, "")
+    if amount < 0.0:
+        raise EntryError(f"an amount owed by the fund is non-negative, got {amount}")
+    if amount == 0.0:
+        return ()
+    return (
+        Entry(
+            day=day,
+            position=position,
+            category=EntryCategory.RECOGNITION,
+            debit=Account(AccountType.CLAIM_ON_ESTATE, dealer),
+            credit=Account(AccountType.CLOSE_OUT_PAYABLE, dealer),
+            amount=amount,
+            contract=dealer,
+            memo="settlement amount owed to the estate recognised as close-out payable",
+        ),
+    )

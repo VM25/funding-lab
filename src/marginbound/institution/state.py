@@ -8,14 +8,23 @@ note, index units for the equity line).
 Only the ledger changes balances and only the inventory changes quantities. The marks are
 replaced by revaluation and lowered by coupon payments; the flags are set by reconciliation
 and by the record of a liquidity failure. Everything else on the state is a read-only view.
+
+A netting set is terminated once, by ``terminate_netting_set``: its derivative balances,
+variation margin and collateral interest are reclassified into one balance (the signed
+claim on a defaulted dealer's estate with its loss allowance, or the close-out payable or
+receivable of a termination without default) and its trades leave the portfolio, so no
+later revaluation or reconciliation values them. The terminated trades are kept on the
+state so that the claim on an estate can be re-marked until the close-out valuation.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Final
 
@@ -29,10 +38,15 @@ from marginbound.institution.inventory import (
     Location,
     SaleStage,
 )
-from marginbound.institution.ledger import Ledger
-from marginbound.institution.positions import EventPosition
-from marginbound.instruments.context import OvernightFixings, ValuationContext
-from marginbound.instruments.portfolio import Portfolio
+from marginbound.institution.ledger import Entry, Ledger, LedgerError
+from marginbound.institution.positions import EventPosition, OrderingError
+from marginbound.institution.postings import (
+    NettingSetBalances,
+    loss_allowance_change,
+    termination_entries,
+)
+from marginbound.instruments.context import InstrumentError, OvernightFixings, ValuationContext
+from marginbound.instruments.portfolio import Derivative, Portfolio
 from marginbound.market.calendar import BusinessCalendar
 from marginbound.market.curves import SofrSpread
 from marginbound.market.state import MarketState
@@ -203,6 +217,72 @@ class DailySummary:
         return record
 
 
+class TerminationBalance(StrEnum):
+    """Balance into which a terminated netting set is crystallised."""
+
+    ESTATE_CLAIM = "estate_claim"
+    """Dealer default: the signed claim on the estate, ``V_k - R_k + Q_k + U_k``, with a
+    loss allowance of ``(1 - recovery) max(claim, 0)``."""
+    CLOSE_OUT = "close_out"
+    """Termination without default: the close-out payable ``-N_k`` when ``N_k <= 0``, the
+    close-out receivable ``N_k`` otherwise; no credit loss."""
+
+
+@dataclass(frozen=True, slots=True)
+class NettingSetTermination:
+    """A terminated netting set.
+
+    Attributes:
+        dealer: Dealer of the netting set.
+        day: Day of the termination.
+        position: Position of the termination in the event order.
+        balance: Kind of the balance the netting set was crystallised into.
+        account: The account carrying it.
+        balances: Balances reclassified, at the last valuation before the termination.
+        recovery_rate: Recovery rate of an estate claim; None for a close-out balance.
+        allowance: Loss allowance booked at the termination, USD millions.
+        trades: The trades removed from the portfolio.
+        entries: Entries posted at the termination.
+    """
+
+    dealer: str
+    day: int
+    position: EventPosition
+    balance: TerminationBalance
+    account: Account
+    balances: NettingSetBalances
+    recovery_rate: float | None
+    allowance: float
+    trades: tuple[Derivative, ...]
+    entries: tuple[Entry, ...]
+
+    @property
+    def amount(self) -> float:
+        """``V_k + U_k - R_k + Q_k`` at the termination, positive when owed to the fund."""
+        return self.balances.amount
+
+    def value(self, context: ValuationContext) -> float:
+        """Value of the terminated trades to the fund at a close, USD millions.
+
+        Raises:
+            InstrumentError: If a trade cannot be valued in the context.
+        """
+        return math.fsum(trade.value(context) for trade in self.trades)
+
+
+def estate_allowance(claim: float, recovery_rate: float) -> float:
+    """Loss allowance ``(1 - recovery) max(claim, 0)`` of an estate claim, USD millions.
+
+    Raises:
+        StateError: If an input is not finite or the recovery rate is outside [0, 1].
+    """
+    if not math.isfinite(claim):
+        raise StateError("an estate claim must be finite")
+    if not (math.isfinite(recovery_rate) and 0.0 <= recovery_rate <= 1.0):
+        raise StateError(f"a recovery rate is in [0, 1], got {recovery_rate!r}")
+    return (1.0 - recovery_rate) * max(claim, 0.0)
+
+
 @dataclass(slots=True)
 class InstitutionState:
     """Configuration, instruments, ledger, inventory, last marks and flags of the fund.
@@ -232,6 +312,7 @@ class InstitutionState:
     _first_insolvent_day: int | None = None
     _nav_history: dict[int, float] = field(default_factory=dict)
     _coupons_settled: dict[tuple[str, dt.date], CouponRecord] = field(default_factory=dict)
+    _terminated: dict[str, NettingSetTermination] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if set(self._line_marks) != set(self.portfolio.line_ids):
@@ -350,6 +431,165 @@ class InstitutionState:
                 self._coupons_settled.items(), key=lambda item: (item[0][1], item[0][0])
             )
         )
+
+    # Termination ----------------------------------------------------------------------
+
+    def netting_set_balances(self, dealer: str, interest_contract: str) -> NettingSetBalances:
+        """Balances of a dealer's netting set and variation margin, read from the ledger and
+        the last valuation.
+
+        Args:
+            dealer: Dealer of a netting set in the portfolio.
+            interest_contract: Contract key of the collateral interest on the dealer's
+                variation margin.
+
+        Raises:
+            StateError: If the dealer has no netting set in the portfolio or the derivative
+                balances differ from the last valuation by more than the state tolerance.
+        """
+        if dealer not in self.portfolio.netting_sets:
+            raise StateError(f"{dealer} has no netting set in the portfolio")
+        ledger = self.ledger
+        balances = NettingSetBalances(
+            dealer=dealer,
+            value=self._netting_set_values[dealer],
+            derivative_receivable=ledger.balance(
+                Account(AccountType.DERIVATIVE_RECEIVABLE, dealer)
+            ),
+            derivative_payable=ledger.balance(Account(AccountType.DERIVATIVE_PAYABLE, dealer)),
+            received=ledger.balance(Account(AccountType.VARIATION_MARGIN_RECEIVED, dealer)),
+            posted=ledger.balance(Account(AccountType.VARIATION_MARGIN_POSTED, dealer)),
+            interest_receivable=ledger.balance(
+                Account(AccountType.COLLATERAL_INTEREST_RECEIVABLE, interest_contract)
+            ),
+            interest_payable=ledger.balance(
+                Account(AccountType.COLLATERAL_INTEREST_PAYABLE, interest_contract)
+            ),
+            interest_contract=interest_contract,
+        )
+        booked = balances.derivative_receivable - balances.derivative_payable
+        if abs(booked - balances.value) > STATE_TOLERANCE:
+            raise StateError(
+                f"{dealer}: derivative balances {booked!r} differ from the valuation "
+                f"{balances.value!r}"
+            )
+        return balances
+
+    def terminate_netting_set(
+        self,
+        dealer: str,
+        *,
+        day: int,
+        position: EventPosition,
+        interest_contract: str,
+        into: TerminationBalance,
+        recovery_rate: float | None = None,
+    ) -> NettingSetTermination:
+        """Terminate a dealer's netting set at a position of a day.
+
+        The balances at the last valuation are reclassified into one balance and the entries
+        posted atomically; the dealer's trades then leave the portfolio and its value leaves
+        the marks, so later revaluations and reconciliations leave it out.
+
+        * ``ESTATE_CLAIM`` (dealer default, at the open of the default day): the derivative
+          receivable or payable, ``R_k``, ``Q_k`` and the collateral-interest balances move
+          into the signed claim on the estate, ``V_k - R_k + Q_k + U_k``; a loss allowance
+          of ``(1 - recovery_rate) max(claim, 0)`` is booked against credit loss.
+        * ``CLOSE_OUT`` (termination without default, at its valuation): the same balances
+          move into the close-out payable ``-N_k`` when ``N_k <= 0``, the close-out
+          receivable ``N_k`` otherwise; no credit loss.
+
+        Restricted cash, independent amount and inventory are not touched.
+
+        Args:
+            dealer: Dealer of a netting set in the portfolio.
+            day: Day of the termination.
+            position: Position of the termination in the event order.
+            interest_contract: Contract key of the collateral interest on the dealer's
+                variation margin.
+            into: Balance the netting set is crystallised into.
+            recovery_rate: Recovery rate of an estate claim, in [0, 1]; None for a close-out
+                balance.
+
+        Returns:
+            The termination, with the trades removed.
+
+        Raises:
+            StateError: If the dealer has no netting set (or was terminated before), the
+                balances disagree with the valuation, the recovery rate is missing, given for
+                a close-out balance or outside [0, 1], or the ledger refuses the entries; the
+                state is then unchanged.
+        """
+        if not isinstance(into, TerminationBalance):
+            raise StateError(f"termination balance must be a TerminationBalance, got {into!r}")
+        if dealer in self._terminated:
+            raise StateError(f"{dealer}: the netting set is already terminated")
+        balances = self.netting_set_balances(dealer, interest_contract)
+        allowance = 0.0
+        if into is TerminationBalance.ESTATE_CLAIM:
+            if recovery_rate is None:
+                raise StateError("an estate claim needs a recovery rate")
+            target = Account(AccountType.CLAIM_ON_ESTATE, dealer)
+            allowance = estate_allowance(balances.amount, recovery_rate)
+        else:
+            if recovery_rate is not None:
+                raise StateError("a close-out balance carries no recovery rate")
+            kind = (
+                AccountType.CLOSE_OUT_PAYABLE
+                if balances.amount <= 0.0
+                else AccountType.CLOSE_OUT_RECEIVABLE
+            )
+            target = Account(kind, dealer)
+        try:
+            entries = termination_entries(day, position, balances, target)
+            if allowance > 0.0:
+                entries = (*entries, *loss_allowance_change(day, position, dealer, allowance))
+            self.ledger.post_all(entries)
+        except (LedgerError, OrderingError) as error:
+            raise StateError(f"{dealer}: termination entries rejected: {error}") from error
+        portfolio = self.portfolio
+        trades = portfolio.netting_set_trades(dealer)
+        self.portfolio = dataclasses.replace(
+            portfolio,
+            forwards=tuple(trade for trade in portfolio.forwards if trade.dealer != dealer),
+            swaps=tuple(trade for trade in portfolio.swaps if trade.dealer != dealer),
+        )
+        del self._netting_set_values[dealer]
+        termination = NettingSetTermination(
+            dealer=dealer,
+            day=day,
+            position=position,
+            balance=into,
+            account=target,
+            balances=balances,
+            recovery_rate=recovery_rate,
+            allowance=allowance,
+            trades=trades,
+            entries=entries,
+        )
+        self._terminated[dealer] = termination
+        return termination
+
+    def terminated_netting_sets(self) -> Mapping[str, NettingSetTermination]:
+        """Every terminated netting set, by dealer, in order of termination."""
+        return MappingProxyType(dict(self._terminated))
+
+    def terminated_value(self, dealer: str, context: ValuationContext | None = None) -> float:
+        """Value of a terminated netting set's trades at a close, USD millions; at the last
+        valuation when no context is given.
+
+        Raises:
+            StateError: If the dealer's netting set is not terminated or a trade cannot be
+                valued.
+        """
+        try:
+            termination = self._terminated[dealer]
+        except KeyError:
+            raise StateError(f"{dealer}: no terminated netting set") from None
+        try:
+            return termination.value(self.context() if context is None else context)
+        except InstrumentError as error:
+            raise StateError(f"{dealer}: terminated trades cannot be valued: {error}") from error
 
     # Flags ----------------------------------------------------------------------------
 
