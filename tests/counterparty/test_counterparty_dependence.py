@@ -4,6 +4,7 @@ calibration sets; on a small calibration written for the test."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +251,8 @@ def test_settings_are_checked(calibration: Path) -> None:
 
 
 def test_the_command_line_offers_the_study() -> None:
-    result = CliRunner().invoke(cli, ["run", "study", "--help"])
+    plain = {"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"}
+    result = CliRunner().invoke(cli, ["run", "study", "--help"], env=plain)
     assert result.exit_code == 0
-    assert "--paths" in result.output and "--protocol" in result.output
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--paths" in text and "--protocol" in text
