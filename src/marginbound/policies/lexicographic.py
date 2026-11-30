@@ -12,13 +12,23 @@ settlement order, then each location's unmet coverage in the program's variable 
 A solution is accepted (``SolveStatus.OPTIMAL``) only when every stage is reported optimal,
 every stage value recomputed from its solution agrees with the solver's value within
 ``CHECK_TOLERANCE``, and the independent check (``marginbound.policies.checker``) finds
-every constraint of the program, hold rows included, and every bound satisfied within
-``CHECK_TOLERANCE`` at the values of the last stage. Any other outcome is a computational
-status; ``require_accepted`` turns it into a ``SolverError``.
+every constraint of the program solved at that stage, hold rows included, and every bound
+satisfied within ``CHECK_TOLERANCE`` at the values of every stage: an earlier stage's point
+is checked before its value is held, so that every stage value recorded, held and compared
+comes from a checked point. Any other outcome is a computational status;
+``require_accepted`` turns it into a ``SolverError``.
+
+The program is feasible by construction, so a held stage reported infeasible, or a point
+outside ``CHECK_TOLERANCE``, can come from a stage optimum computed at the solver's default
+feasibility tolerances: a hold of ``1e-6`` is only as good as the optimum it holds. Such an
+outcome is followed by one repeat of the whole sequence, cold, with the primal and dual
+feasibility tolerances at ``REFINED_TOLERANCE``; the repeat's outcome is the result and the
+first attempt is kept in the run. The hold and check tolerances are never changed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -52,7 +62,12 @@ from marginbound.policies.plantypes import (
     unmet_name,
     unmet_stage,
 )
-from marginbound.policies.solver import DEFAULT_OPTIONS, SolverOptions, StageSolve, solve_stage
+from marginbound.policies.solver import (
+    DEFAULT_OPTIONS,
+    SolverOptions,
+    StageSolve,
+    solve_stage,
+)
 from marginbound.simulation.plain import PlainValue
 
 type StageSolver = Callable[[LinearProgram, str, SolverOptions], StageSolve]
@@ -139,11 +154,7 @@ def with_rows(program: LinearProgram, rows: Sequence[Constraint]) -> LinearProgr
     Raises:
         ProgramError: If a name repeats or a row refers to a variable out of range.
     """
-    return LinearProgram(
-        variables=program.variables,
-        constraints=(*program.constraints, *rows),
-        objectives=program.objectives,
-    )
+    return program.with_rows(rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +170,10 @@ class LexicographicRun:
         check: Independent check of ``solution.values`` against ``program``; ``None`` when
             no stage produced values.
         options: Solver options.
+        stage_checks: Largest residual of the independent check of each stage's point
+            against the program it was solved on, by stage, for each stage checked.
+        first_attempt: The first attempt, when the sequence was repeated with refined
+            tolerances; ``None`` otherwise.
     """
 
     solution: PlanSolution
@@ -167,11 +182,28 @@ class LexicographicRun:
     reconciliations: tuple[StageReconciliation, ...]
     check: CheckReport | None
     options: SolverOptions = field(default=DEFAULT_OPTIONS)
+    stage_checks: Mapping[str, float] = field(default_factory=dict)
+    first_attempt: LexicographicRun | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "stage_checks", MappingProxyType(dict(self.stage_checks)))
 
     @property
     def seconds(self) -> float:
-        """Wall-clock time of the stage solves."""
-        return math.fsum(s.seconds for s in self.stage_solves)
+        """Wall-clock time of the stage solves, those of a first attempt included."""
+        first = self.first_attempt.seconds if self.first_attempt is not None else 0.0
+        return math.fsum((first, *(s.seconds for s in self.stage_solves)))
+
+    @property
+    def solves(self) -> int:
+        """Stage solves, those of a first attempt included."""
+        first = self.first_attempt.solves if self.first_attempt is not None else 0
+        return first + len(self.stage_solves)
+
+    @property
+    def repeated(self) -> bool:
+        """Whether the sequence was repeated with refined tolerances."""
+        return self.first_attempt is not None
 
     @property
     def stage_values_by_solve(self) -> Mapping[str, Mapping[str, float]]:
@@ -185,17 +217,27 @@ class LexicographicRun:
             }
         )
 
-    def as_record(self) -> dict[str, PlainValue]:
-        """Plain-data form of the diagnostics."""
+    def diagnostics(self) -> dict[str, PlainValue]:
+        """Plain-data form of the diagnostics, the solution excluded: every stage solve,
+        the reconciliation gap of every stage, the largest residual of every stage's point
+        and of the final point, the options, the time and any first attempt."""
+        first = self.first_attempt
         return {
-            "solution": self.solution.as_record(),
             "stages": [dict(s.as_record()) for s in self.stage_solves],
             "reconciliation_gaps": {r.stage: r.gap for r in self.reconciliations},
+            "stage_residuals": dict(self.stage_checks),
             "max_residual": self.check.max_residual if self.check is not None else None,
             "worst_residual": self.check.worst if self.check is not None else "",
             "options": dict(self.options.as_record()),
             "seconds": self.seconds,
+            "first_attempt": None
+            if first is None
+            else {"message": first.solution.message, **first.diagnostics()},
         }
+
+    def as_record(self) -> dict[str, PlainValue]:
+        """Plain-data form of the solution and the diagnostics."""
+        return {"solution": self.solution.as_record(), **self.diagnostics()}
 
 
 def _validate_stages(program: LinearProgram) -> tuple[str, ...]:
@@ -216,8 +258,11 @@ def _finish(
     options: SolverOptions,
     status: SolveStatus | None,
     message: str,
+    stage_checks: Mapping[str, float],
+    check: CheckReport | None = None,
 ) -> LexicographicRun:
-    check = check_point(program, values) if values else None
+    if check is None and values:
+        check = check_point(program, values)
     if status is None:
         if check is not None and check.passed:
             status, message = SolveStatus.OPTIMAL, ""
@@ -240,36 +285,41 @@ def _finish(
         reconciliations=tuple(reconciliations),
         check=check,
         options=options,
+        stage_checks=stage_checks,
     )
 
 
-def solve_lexicographic(
-    program: LinearProgram,
-    options: SolverOptions = DEFAULT_OPTIONS,
-    *,
-    stage_solver: StageSolver = solve_stage,
+def _repeatable(run: LexicographicRun) -> bool:
+    """Whether the outcome may come from a stage optimum computed at the solver's default
+    feasibility tolerances: a held stage reported infeasible, or a point outside the check
+    tolerance."""
+    status = run.solution.status
+    if status is SolveStatus.CHECK_FAILURE:
+        return True
+    return status is SolveStatus.INFEASIBLE and len(run.stage_solves) > 1
+
+
+def _sequence(
+    program: LinearProgram, stages: Sequence[str], options: SolverOptions, stage_solver: StageSolver
 ) -> LexicographicRun:
-    """Solve the stages of ``program`` in order by sequential cold solves, holding each
-    earlier stage and the day-0 unmet amounts, then check the final values independently.
-
-    A stage that is not solved optimally ends the solve with its status; the solution then
-    holds the values of the last stage solved, if any. A stage value that does not
-    reconcile, a non-finite value, or a failed independent check gives
-    ``SolveStatus.CHECK_FAILURE``.
-
-    Raises:
-        ProgramError: If the program has no stage, or the tie-break stage is not last.
-    """
-    stages = _validate_stages(program)
     current = program
     solves: list[StageSolve] = []
     reconciliations: list[StageReconciliation] = []
     stage_values: dict[str, float] = {}
+    stage_checks: dict[str, float] = {}
     values: tuple[float, ...] = ()
 
     def stop(status: SolveStatus, message: str) -> LexicographicRun:
         return _finish(
-            current, solves, reconciliations, values, stage_values, options, status, message
+            current,
+            solves,
+            reconciliations,
+            values,
+            stage_values,
+            options,
+            status,
+            message,
+            stage_checks,
         )
 
     for position, stage in enumerate(stages):
@@ -291,8 +341,25 @@ def solve_lexicographic(
             return stop(SolveStatus.CHECK_FAILURE, reconciliation.describe())
         if not all(math.isfinite(v) for v in values):
             return stop(SolveStatus.CHECK_FAILURE, f"stage {stage}: a value is not finite")
+        check = check_point(current, values)
+        stage_checks[stage] = check.max_residual
         if position == len(stages) - 1:
-            break
+            return _finish(
+                current,
+                solves,
+                reconciliations,
+                values,
+                stage_values,
+                options,
+                None,
+                "",
+                stage_checks,
+                check,
+            )
+        if not check.passed:
+            return stop(
+                SolveStatus.CHECK_FAILURE, f"stage {stage}: independent check: {check.describe()}"
+            )
         holds = [stage_hold(current, stage, reconciliation.recomputed)]
         if stage == unmet_stage(0):
             holds.extend(
@@ -300,7 +367,37 @@ def solve_lexicographic(
                 for row, variable in day_zero_unmet_holds(current)
             )
         current = with_rows(current, holds)
-    return _finish(current, solves, reconciliations, values, stage_values, options, None, "")
+    raise ProgramError("the program has no stage objective")
+
+
+def solve_lexicographic(
+    program: LinearProgram,
+    options: SolverOptions = DEFAULT_OPTIONS,
+    *,
+    stage_solver: StageSolver = solve_stage,
+) -> LexicographicRun:
+    """Solve the stages of ``program`` in order by sequential cold solves, holding each
+    earlier stage and the day-0 unmet amounts, checking each stage's point independently
+    before it is held and the final point at the end.
+
+    A stage that is not solved optimally ends the solve with its status; the solution then
+    holds the values of the last stage solved, if any. A stage value that does not
+    reconcile, a non-finite value, or a failed independent check gives
+    ``SolveStatus.CHECK_FAILURE``. A held stage reported infeasible or a failed check is
+    followed by one repeat of the sequence with ``options.refined()``, unless the options
+    are already refined; the repeat's outcome is returned with the first attempt in
+    ``first_attempt``.
+
+    Raises:
+        ProgramError: If the program has no stage, or the tie-break stage is not last.
+    """
+    stages = _validate_stages(program)
+    run = _sequence(program, stages, options, stage_solver)
+    refined = options.refined()
+    if not _repeatable(run) or refined == options:
+        return run
+    repeat = _sequence(program, stages, refined, stage_solver)
+    return dataclasses.replace(repeat, first_attempt=run)
 
 
 def solve_plan(program: LinearProgram, options: SolverOptions = DEFAULT_OPTIONS) -> PlanSolution:

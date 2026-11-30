@@ -10,7 +10,10 @@ on, the dual simplex method and no solver output.
 The solver's outcome is mapped to a ``SolveStatus``. ``OPTIMAL`` here means only that HiGHS
 reports an optimal model status; whether the point is accepted is decided by the
 independent check (``marginbound.policies.checker``) and the lexicographic procedure
-(``marginbound.policies.lexicographic``).
+(``marginbound.policies.lexicographic``). Presolve can declare a feasible program
+infeasible or unbounded, so a solve with presolve on that reports infeasible, unbounded or
+either is repeated, cold, without presolve, and the repeat's status is reported with the
+first one recorded beside it.
 
 HiGHS writes a one-time copyright banner to standard output when the first solver instance
 of a process is created; solve logs are switched off by the options.
@@ -18,6 +21,7 @@ of a process is created; solve logs are switched off by the options.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from collections.abc import Mapping
@@ -53,6 +57,8 @@ class SolverOptions:
         time_limit: Wall-clock limit of one solve, seconds; ``math.inf`` for none.
         iteration_limit: Simplex iteration limit of one solve; ``None`` for the HiGHS
             default.
+        feasibility_tolerance: HiGHS primal and dual feasibility tolerance; ``None`` for
+            the HiGHS defaults.
 
     Raises:
         ProgramError: If an option is out of range.
@@ -62,6 +68,7 @@ class SolverOptions:
     presolve: str = "on"
     time_limit: float = math.inf
     iteration_limit: int | None = None
+    feasibility_tolerance: float | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.random_seed, bool) or not isinstance(self.random_seed, int):
@@ -78,6 +85,19 @@ class SolverOptions:
             or self.iteration_limit < 0
         ):
             raise ProgramError(f"invalid iteration_limit {self.iteration_limit!r}")
+        tolerance = self.feasibility_tolerance
+        if tolerance is not None and (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, int | float)
+            or not (math.isfinite(tolerance) and tolerance > 0.0)
+        ):
+            raise ProgramError(f"invalid feasibility_tolerance {tolerance!r}")
+
+    def refined(self) -> SolverOptions:
+        """The same options with the feasibility tolerances at ``REFINED_TOLERANCE``, the
+        options of the one repeat of a lexicographic solve that a solver tolerance may have
+        made fail."""
+        return dataclasses.replace(self, feasibility_tolerance=REFINED_TOLERANCE)
 
     def highs_options(self) -> Mapping[str, OptionValue]:
         """Every HiGHS option set on a solver instance, in the order it is set."""
@@ -94,6 +114,9 @@ class SolverOptions:
             options["time_limit"] = float(self.time_limit)
         if self.iteration_limit is not None:
             options["simplex_iteration_limit"] = self.iteration_limit
+        if self.feasibility_tolerance is not None:
+            options["primal_feasibility_tolerance"] = float(self.feasibility_tolerance)
+            options["dual_feasibility_tolerance"] = float(self.feasibility_tolerance)
         return MappingProxyType(options)
 
     def as_record(self) -> dict[str, OptionValue]:
@@ -102,6 +125,11 @@ class SolverOptions:
         record["highs_version"] = highs_version()
         return record
 
+
+REFINED_TOLERANCE: Final = 1e-10
+"""Primal and dual feasibility tolerance of a repeated lexicographic solve: four orders of
+magnitude inside the hold tolerance ``HOLD_ABSOLUTE``, so that a stage optimum is accurate
+well within the tolerance at which the next stage holds it."""
 
 DEFAULT_OPTIONS: Final = SolverOptions()
 """Options of every production solve."""
@@ -130,6 +158,9 @@ class StageSolve:
         iterations: Simplex iterations reported by HiGHS; ``-1`` when none is available.
         seconds: Wall-clock time of the solve, model transfer included.
         message: Diagnostics for a status other than ``OPTIMAL``; empty otherwise.
+        presolved_status: HiGHS model status text of the first solve, with presolve,
+            when it reported infeasible, unbounded or either and the stage was solved
+            again without presolve; empty otherwise.
     """
 
     stage: str
@@ -140,6 +171,7 @@ class StageSolve:
     iterations: int
     seconds: float
     message: str = ""
+    presolved_status: str = ""
 
     def __post_init__(self) -> None:
         if self.status is SolveStatus.CHECK_FAILURE:
@@ -162,6 +194,7 @@ class StageSolve:
             "iterations": self.iterations,
             "seconds": self.seconds,
             "message": self.message,
+            "presolved_status": self.presolved_status,
         }
 
 
@@ -174,7 +207,8 @@ _STATUS: Final[Mapping[highspy.HighsModelStatus, SolveStatus]] = MappingProxyTyp
     }
 )
 """HiGHS model statuses with a definite outcome; every other status is a solver failure,
-except ``kUnboundedOrInfeasible``, which is resolved by a solve without presolve."""
+except ``kUnboundedOrInfeasible``. A solve with presolve on that reports infeasible,
+unbounded or either is repeated without presolve."""
 
 
 def _model(program: LinearProgram, stage: str) -> highspy.HighsLp:
@@ -215,7 +249,7 @@ class _Run:
     model_status: str
     iterations: int
     message: str
-    ambiguous: bool
+    retry: bool
 
 
 def _run(model: highspy.HighsLp, settings: Mapping[str, OptionValue]) -> _Run:
@@ -256,7 +290,8 @@ def _run(model: highspy.HighsLp, settings: Mapping[str, OptionValue]) -> _Run:
         status = _STATUS.get(model_status, SolveStatus.SOLVER_FAILURE)
         if status is not SolveStatus.OPTIMAL:
             message = f"HiGHS model status {text}"
-            return _Run(status, (), math.nan, text, iterations, message, False)
+            retry = status in (SolveStatus.INFEASIBLE, SolveStatus.UNBOUNDED)
+            return _Run(status, (), math.nan, text, iterations, message, retry)
         solution = highs.getSolution()
         values = tuple(float(v) for v in solution.col_value)
         if model.num_col_ and (not solution.value_valid or len(values) != model.num_col_):
@@ -288,19 +323,22 @@ def solve_stage(
     """Solve one stage objective of ``program`` with a cold HiGHS solve.
 
     The program is passed with its variables and constraints in declared order and the
-    stage's sense and constant. When HiGHS cannot tell an unbounded program from an
-    infeasible one, the stage is solved again, cold, without presolve, and that solve's
-    status is reported.
+    stage's sense and constant. When a solve with presolve on reports the program
+    infeasible, unbounded, or one of the two without telling which, the stage is solved
+    again, cold, without presolve: that solve's status is reported and the first one is
+    kept in ``presolved_status``.
 
     Raises:
         ProgramError: If the program has no such stage or is too large for HiGHS.
     """
     model = _model(program, stage)
     start = time.perf_counter()
+    presolved = ""
     try:
         settings = options.highs_options()
         result = _run(model, settings)
-        if result.ambiguous and settings["presolve"] != "off":
+        if result.retry and settings["presolve"] != "off":
+            presolved = result.model_status
             result = _run(model, {**settings, "presolve": "off"})
     except (RuntimeError, ValueError, TypeError, HighsError) as error:
         return StageSolve(
@@ -312,6 +350,7 @@ def solve_stage(
             iterations=-1,
             seconds=time.perf_counter() - start,
             message=f"HiGHS raised {type(error).__name__}: {error}",
+            presolved_status=presolved,
         )
     return StageSolve(
         stage=stage,
@@ -322,4 +361,5 @@ def solve_stage(
         iterations=result.iterations,
         seconds=time.perf_counter() - start,
         message=result.message,
+        presolved_status=presolved,
     )

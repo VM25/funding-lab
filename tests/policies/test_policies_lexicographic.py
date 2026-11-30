@@ -57,7 +57,7 @@ from marginbound.policies.plantypes import (
     unmet_stage,
     unmet_weight,
 )
-from marginbound.policies.solver import SolverOptions, StageSolve, solve_stage
+from marginbound.policies.solver import REFINED_TOLERANCE, SolverOptions, StageSolve, solve_stage
 from marginbound.simulation.errors import OptimiserError
 from marginbound.simulation.obligations import ObligationKind
 
@@ -459,6 +459,105 @@ def corrupting(name: str, shift: float) -> StageSolver:
         return dataclasses.replace(result, values=tuple(values), objective=objective)
 
     return solve
+
+
+def test_an_earlier_stage_point_is_checked_before_it_is_held() -> None:
+    """A first-stage point that breaks a row by 1e-4, with an objective consistent with
+    it, fails the independent check of that stage: the solve stops there with a check
+    failure naming the stage, before its value is held or compared."""
+
+    def corrupt_first(program: LinearProgram, stage: str, options: SolverOptions) -> StageSolve:
+        result = solve_stage(program, stage, options)
+        if stage != "min":
+            return result
+        values = list(result.values)
+        values[program.index("x[0]")] -= 1e-4
+        objective = program.objective_value(stage, values)
+        return dataclasses.replace(result, values=tuple(values), objective=objective)
+
+    run = solve_lexicographic(corner_program(), stage_solver=corrupt_first)
+    solution = run.solution
+    assert solution.status is SolveStatus.CHECK_FAILURE
+    assert "stage min: independent check" in solution.message
+    assert "r[1]" in solution.message
+    assert len(run.stage_solves) == 1
+    assert hold_row("min") not in run.program.constraint_names
+    assert run.stage_checks["min"] > CHECK_TOLERANCE
+    assert run.first_attempt is not None
+    assert run.first_attempt.solution.status is SolveStatus.CHECK_FAILURE
+
+
+def test_every_stage_point_is_checked_on_an_accepted_solve() -> None:
+    run = solve_lexicographic(corner_program())
+    assert run.solution.accepted and run.first_attempt is None
+    assert set(run.stage_checks) == {"min", "max"}
+    assert all(r <= CHECK_TOLERANCE for r in run.stage_checks.values())
+    record = run.as_record()
+    assert record["stage_residuals"] == dict(run.stage_checks)
+    gaps = record["reconciliation_gaps"]
+    assert isinstance(gaps, dict) and set(gaps) == {"min", "max"}
+    assert record["first_attempt"] is None
+
+
+def _infeasible_with_default_tolerances(stage_name: str) -> StageSolver:
+    """A stage solver that reports ``stage_name`` infeasible unless the feasibility
+    tolerances are refined, as HiGHS does when an earlier stage optimum computed at its
+    default tolerances lies more than the hold tolerance below the true optimum."""
+
+    def solve(program: LinearProgram, stage: str, options: SolverOptions) -> StageSolve:
+        if stage == stage_name and options.feasibility_tolerance is None:
+            return StageSolve(
+                stage,
+                SolveStatus.INFEASIBLE,
+                (),
+                math.nan,
+                "Infeasible",
+                5,
+                0.0,
+                "HiGHS model status Infeasible",
+            )
+        return solve_stage(program, stage, options)
+
+    return solve
+
+
+def test_a_held_stage_reported_infeasible_is_solved_again_with_refined_tolerances() -> None:
+    """The program is feasible by construction, so a held stage reported infeasible is
+    followed by one repeat of the whole sequence with the feasibility tolerances refined;
+    the repeat is accepted and the first attempt is kept in the run and its record. The
+    hold and check tolerances are unchanged."""
+    run = solve_lexicographic(
+        corner_program(), stage_solver=_infeasible_with_default_tolerances("max")
+    )
+    assert run.solution.accepted
+    assert run.repeated and run.first_attempt is not None
+    assert run.options.feasibility_tolerance == REFINED_TOLERANCE
+    assert run.first_attempt.solution.status is SolveStatus.INFEASIBLE
+    assert run.first_attempt.options == SolverOptions()
+    assert run.solves == 4
+    assert run.solution.max_residual <= CHECK_TOLERANCE
+    record = run.as_record()
+    first = record["first_attempt"]
+    assert isinstance(first, dict) and "stage max" in str(first["message"])
+
+
+def test_only_tolerance_failures_are_repeated() -> None:
+    """A first stage reported infeasible (the program itself), an iteration limit and an
+    unbounded stage are not repeated; options already refined are not refined again."""
+    assert solve_lexicographic(infeasible_program()).first_attempt is None
+    assert solve_lexicographic(unbounded_program()).first_attempt is None
+    limited = solve_lexicographic(corner_program(), SolverOptions(iteration_limit=0))
+    assert limited.solution.status is SolveStatus.SOLVER_FAILURE
+    assert limited.first_attempt is None
+    refined = SolverOptions().refined()
+
+    def always_infeasible(program: LinearProgram, stage: str, options: SolverOptions) -> StageSolve:
+        default_tolerances = dataclasses.replace(options, feasibility_tolerance=None)
+        return _infeasible_with_default_tolerances("max")(program, stage, default_tolerances)
+
+    failing = solve_lexicographic(corner_program(), refined, stage_solver=always_infeasible)
+    assert failing.solution.status is SolveStatus.INFEASIBLE
+    assert failing.first_attempt is None
 
 
 def test_corrupted_solution_fails_the_check() -> None:

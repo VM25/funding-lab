@@ -30,6 +30,7 @@ from marginbound.policies.plantypes import (
 from marginbound.policies.solver import (
     DEFAULT_OPTIONS,
     DUAL_SIMPLEX,
+    REFINED_TOLERANCE,
     OptionValue,
     SolverOptions,
     StageSolve,
@@ -210,6 +211,10 @@ def test_limits_enter_the_options() -> None:
         {"time_limit": math.nan},
         {"iteration_limit": -1},
         {"iteration_limit": 1.5},
+        {"feasibility_tolerance": 0.0},
+        {"feasibility_tolerance": -1e-9},
+        {"feasibility_tolerance": math.inf},
+        {"feasibility_tolerance": True},
     ],
 )
 def test_invalid_options_are_refused(kwargs: Mapping[str, OptionValue]) -> None:
@@ -335,6 +340,63 @@ def test_time_limit_is_a_solver_failure() -> None:
     assert "Time limit" in result.message
 
 
+def test_refined_options_set_the_feasibility_tolerances() -> None:
+    """The refined options differ from the default only in the primal and dual feasibility
+    tolerances, at ``REFINED_TOLERANCE``; the default options leave HiGHS's own."""
+    refined = DEFAULT_OPTIONS.refined()
+    assert refined.feasibility_tolerance == REFINED_TOLERANCE <= 1e-9
+    settings = dict(refined.highs_options())
+    assert settings.pop("primal_feasibility_tolerance") == REFINED_TOLERANCE
+    assert settings.pop("dual_feasibility_tolerance") == REFINED_TOLERANCE
+    assert settings == dict(DEFAULT_OPTIONS.highs_options())
+    assert refined.refined() == refined
+    result = solve_stage(corner_program(), "min", refined)
+    assert result.optimal and result.objective == pytest.approx(2.8, abs=AGREEMENT)
+
+
+def _presolve_reports(status: SolveStatus, text: str) -> object:
+    original = solver_module._run
+
+    def run(model: object, settings: Mapping[str, OptionValue]) -> object:
+        if settings["presolve"] == "on":
+            return solver_module._Run(
+                status, (), math.nan, text, 0, f"HiGHS model status {text}", True
+            )
+        return original(model, settings)  # type: ignore[arg-type]
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [(SolveStatus.INFEASIBLE, "Infeasible"), (SolveStatus.UNBOUNDED, "Unbounded")],
+)
+def test_a_definite_status_with_presolve_is_checked_without_it(
+    monkeypatch: pytest.MonkeyPatch, status: SolveStatus, text: str
+) -> None:
+    """Presolve declaring a feasible, bounded stage infeasible or unbounded does not give a
+    computational status: the stage is solved again, cold, without presolve, and that
+    solve's optimum is reported with the first status kept beside it."""
+    monkeypatch.setattr(solver_module, "_run", _presolve_reports(status, text))
+    result = solve_stage(corner_program(), "min")
+    assert result.optimal
+    assert result.objective == pytest.approx(2.8, abs=AGREEMENT)
+    assert result.presolved_status == text
+    assert result.as_record()["presolved_status"] == text
+
+
+def test_a_confirmed_infeasibility_keeps_both_statuses() -> None:
+    """A program that is infeasible stays infeasible without presolve; the presolved status
+    is recorded. With presolve off there is no second solve."""
+    result = solve_stage(infeasible_program(), "s")
+    assert result.status is SolveStatus.INFEASIBLE
+    assert result.presolved_status != ""
+    off = solve_stage(infeasible_program(), "s", SolverOptions(presolve="off"))
+    assert off.status is SolveStatus.INFEASIBLE and off.presolved_status == ""
+    optimal = solve_stage(corner_program(), "min")
+    assert optimal.presolved_status == ""
+
+
 def test_ambiguous_status_is_resolved_without_presolve(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[OptionValue] = []
     original = solver_module._run
@@ -357,6 +419,7 @@ def test_ambiguous_status_is_resolved_without_presolve(monkeypatch: pytest.Monke
     result = solve_stage(infeasible_program(), "s")
     assert calls == ["on", "off"]
     assert result.status is SolveStatus.INFEASIBLE
+    assert result.presolved_status == "Primal infeasible or unbounded"
 
 
 def test_solver_exception_is_a_solver_failure(monkeypatch: pytest.MonkeyPatch) -> None:
