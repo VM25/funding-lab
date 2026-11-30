@@ -3,7 +3,12 @@
 ``ActionValidator`` is the common validator applied to every policy: it checks proposed
 actions against the observation and the contract terms and jointly against free cash and
 inventory. The rule policies (no sales, waterfall, buffer, borrowed buffer) are pure
-functions of the observation and the fund configuration.
+functions of the observation and the fund configuration. ``plantypes`` holds the types,
+constants and naming convention shared by the parts of the rolling-horizon program;
+``planning`` derives its inputs from the observation with the shared forecasts of
+``forecast`` and the margin forecast of ``marginforecast``; ``program`` formulates it;
+``solver``, ``checker`` and ``lexicographic`` solve and check it; ``optimised`` is the
+rolling-horizon policy, which executes planning day 0 of each solution.
 """
 
 from marginbound.policies.buffer import (
@@ -13,6 +18,49 @@ from marginbound.policies.buffer import (
     buffer_target,
     rule_policy,
 )
+from marginbound.policies.lexicographic import (
+    LexicographicRun,
+    require_accepted,
+    solve_lexicographic,
+    solve_plan,
+)
+from marginbound.policies.marginforecast import FULL_SAMPLE, MarginForecast, MarginForecastModel
+from marginbound.policies.optimised import (
+    ACTION_FLOOR,
+    ROLLING_HORIZON,
+    PlannedDecision,
+    PlanVariant,
+    RollingHorizonPolicy,
+    RollingHorizonSettings,
+    RoundedDecision,
+)
+from marginbound.policies.planning import PlanningSettings, planning_inputs
+from marginbound.policies.plantypes import (
+    CHECK_TOLERANCE,
+    CUSHION,
+    MAX_PLANNING_DAYS,
+    PLANNING_DAY_SENSITIVITIES,
+    PLANNING_DAYS,
+    ROUNDING_GRID,
+    CouponFlow,
+    DayZeroCoverage,
+    DayZeroDecision,
+    InflowPosition,
+    KnownInflow,
+    KnownObligation,
+    LinearProgram,
+    ObjectiveSense,
+    PlanningError,
+    PlanningInputError,
+    PlanningInputs,
+    PlanSolution,
+    ProgramBuilder,
+    ProgramError,
+    RowSense,
+    SolverError,
+    SolveStatus,
+)
+from marginbound.policies.program import build_program, jointly_curable
 from marginbound.policies.rules import (
     AMOUNT_FLOOR,
     RELEASE_CUSHION,
@@ -27,6 +75,7 @@ from marginbound.policies.rules import (
     pledge_order,
     unwind_order,
 )
+from marginbound.policies.solver import DEFAULT_OPTIONS, SolverOptions
 from marginbound.policies.validator import (
     CLIP_TOLERANCE,
     VALIDATION_TOLERANCE,
@@ -49,9 +98,19 @@ from marginbound.policies.validator import (
 )
 
 __all__ = [
+    "ACTION_FLOOR",
     "AMOUNT_FLOOR",
+    "CHECK_TOLERANCE",
     "CLIP_TOLERANCE",
+    "CUSHION",
+    "DEFAULT_OPTIONS",
+    "FULL_SAMPLE",
+    "MAX_PLANNING_DAYS",
+    "PLANNING_DAYS",
+    "PLANNING_DAY_SENSITIVITIES",
     "RELEASE_CUSHION",
+    "ROLLING_HORIZON",
+    "ROUNDING_GRID",
     "RULE_POLICIES",
     "UNWIND_ORDER",
     "VALIDATION_TOLERANCE",
@@ -63,14 +122,41 @@ __all__ = [
     "CheckedAction",
     "Clip",
     "ContractRules",
+    "CouponFlow",
+    "DayZeroCoverage",
+    "DayZeroDecision",
     "DecisionDraft",
     "DecisionValidation",
     "DecisionView",
     "Forecast",
+    "InflowPosition",
+    "KnownInflow",
+    "KnownObligation",
     "LenderDues",
+    "LexicographicRun",
+    "LinearProgram",
+    "MarginForecast",
+    "MarginForecastModel",
     "NoSalesPolicy",
+    "ObjectiveSense",
+    "PlanSolution",
+    "PlanVariant",
+    "PlannedDecision",
+    "PlanningError",
+    "PlanningInputError",
+    "PlanningInputs",
+    "PlanningSettings",
     "PolicyName",
+    "ProgramBuilder",
+    "ProgramError",
+    "RollingHorizonPolicy",
+    "RollingHorizonSettings",
+    "RoundedDecision",
+    "RowSense",
     "RuleResult",
+    "SolveStatus",
+    "SolverError",
+    "SolverOptions",
     "StandbyStatus",
     "UncommittedForecast",
     "ValidatedAction",
@@ -78,10 +164,16 @@ __all__ = [
     "WaterfallPolicy",
     "apply_unwind_proceeds",
     "buffer_target",
+    "build_program",
     "contract_rules",
+    "jointly_curable",
     "margin_receipts",
+    "planning_inputs",
     "pledge_order",
+    "require_accepted",
     "rule_policy",
+    "solve_lexicographic",
+    "solve_plan",
     "unwind_edges",
     "unwind_order",
 ]
