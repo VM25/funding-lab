@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
+
+import numpy as np
 
 from marginbound.policies.plantypes import (
     CHECK_TOLERANCE,
@@ -80,21 +82,27 @@ class CheckReport:
     constraint_residuals: Mapping[str, float]
     bound_residuals: Mapping[str, float]
     tolerance: float = CHECK_TOLERANCE
+    _residuals: Mapping[str, float] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "constraint_residuals", MappingProxyType(dict(self.constraint_residuals))
         )
         object.__setattr__(self, "bound_residuals", MappingProxyType(dict(self.bound_residuals)))
-        if set(self.constraint_residuals) & set(self.bound_residuals):
+        if not self.constraint_residuals.keys().isdisjoint(self.bound_residuals.keys()):
             raise ProgramError("a constraint and a variable share a name")
         if not (math.isfinite(self.tolerance) and self.tolerance >= 0.0):
             raise ProgramError(f"invalid tolerance {self.tolerance!r}")
+        object.__setattr__(
+            self,
+            "_residuals",
+            MappingProxyType({**self.constraint_residuals, **self.bound_residuals}),
+        )
 
     @property
     def residuals(self) -> Mapping[str, float]:
         """Every violation, constraints first, by name."""
-        return MappingProxyType({**self.constraint_residuals, **self.bound_residuals})
+        return self._residuals
 
     @property
     def max_residual(self) -> float:
@@ -142,10 +150,67 @@ def check_point(
     """
     x = _point(program, values)
     return CheckReport(
-        constraint_residuals={c.name: constraint_violation(c, x) for c in program.constraints},
-        bound_residuals={v.name: bound_violation(v, x[k]) for k, v in enumerate(program.variables)},
+        constraint_residuals=_constraint_residuals(program, x),
+        bound_residuals=_bound_residuals(program, x),
         tolerance=tolerance,
     )
+
+
+def _constraint_residuals(program: LinearProgram, x: tuple[float, ...]) -> dict[str, float]:
+    """``constraint_violation`` of every constraint at ``x``, by name, in order.
+
+    The products ``coefficient * x[k]`` are formed for every coefficient of the matrix at
+    once; each row's activity is then the exact sum of its own products, as in
+    ``constraint_violation``, so every residual is the same number."""
+    constraints = program.constraints
+    if not constraints:
+        return {}
+    rows, cols, vals = program.coefficient_triplets()
+    point = np.asarray(x, dtype=np.float64)
+    with np.errstate(all="ignore"):
+        products = vals * point[cols]
+    ends = np.cumsum(np.bincount(rows, minlength=len(constraints))).tolist()
+    broken = set(rows[~np.isfinite(products)].tolist())
+    terms = products.tolist()
+    residuals: dict[str, float] = {}
+    start = 0
+    for k, constraint in enumerate(constraints):
+        end = ends[k]
+        if k in broken:
+            residuals[constraint.name] = math.inf
+        else:
+            residuals[constraint.name] = _violation(constraint, math.fsum(terms[start:end]))
+        start = end
+    return residuals
+
+
+def _violation(constraint: Constraint, activity: float) -> float:
+    if not math.isfinite(activity):
+        return math.inf
+    if constraint.sense is RowSense.LE:
+        return max(activity - constraint.rhs, 0.0)
+    if constraint.sense is RowSense.GE:
+        return max(constraint.rhs - activity, 0.0)
+    return abs(activity - constraint.rhs)
+
+
+def _bound_residuals(program: LinearProgram, x: tuple[float, ...]) -> dict[str, float]:
+    """``bound_violation`` of every variable at ``x``, by name, in order: ``max(lower - x,
+    x - upper, 0.0)`` evaluated element-wise with the comparisons of ``max``, so that the
+    first of equal values is kept as ``max`` keeps it, and ``inf`` for a value that is not
+    finite."""
+    variables = program.variables
+    if not variables:
+        return {}
+    lower, upper = program.column_bounds()
+    point = np.asarray(x, dtype=np.float64)
+    with np.errstate(all="ignore"):
+        below = lower - point
+        above = point - upper
+        worst = np.where(above > below, above, below)
+        worst = np.where(worst < 0.0, 0.0, worst)
+    worst = np.where(np.isfinite(point), worst, math.inf)
+    return dict(zip((v.name for v in variables), worst.tolist(), strict=True))
 
 
 @dataclass(frozen=True, slots=True)

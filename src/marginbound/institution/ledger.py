@@ -288,6 +288,12 @@ def _floored(account: Account) -> bool:
     return account.kind.is_balance_sheet and not account.kind.is_signed
 
 
+_FLOORED: Final = frozenset(
+    kind for kind in AccountType if kind.is_balance_sheet and not kind.is_signed
+)
+"""Account types whose balances may not fall below zero (``_floored``)."""
+
+
 def check_entry_reference(
     day: int, position: EventPosition, contract: str | None, memo: str
 ) -> None:
@@ -506,12 +512,28 @@ class Ledger:
     validation leaves the ledger unchanged.
     """
 
-    __slots__ = ("_balances", "_entries", "_operating")
+    __slots__ = (
+        "_balances",
+        "_by_day",
+        "_entries",
+        "_flows",
+        "_negatives",
+        "_operating",
+        "_snapshot",
+        "_totals",
+    )
 
     def __init__(self) -> None:
         self._balances: dict[Account, float] = {}
         self._entries: list[Entry] = []
         self._operating = False
+        self._by_day: dict[int, list[Entry]] = {}
+        """Entries of each day, in posting order."""
+        self._flows: dict[EntryCategory, list[float]] = {}
+        """Non-zero free-cash flows by category, in posting order."""
+        self._snapshot: Mapping[Account, float] | None = None
+        self._totals: dict[AccountClass, float] = {}
+        self._negatives: tuple[tuple[Account, float], ...] | None = None
 
     def post(self, entry: Entry) -> None:
         """Post one entry.
@@ -560,6 +582,14 @@ class Ledger:
         self._balances = staged
         self._entries.extend(batch)
         self._operating = operating
+        self._snapshot = None
+        self._totals = {}
+        self._negatives = None
+        for entry in batch:
+            self._by_day.setdefault(entry.day, []).append(entry)
+            flow = _signed_flow(entry)
+            if flow != 0.0:
+                self._flows.setdefault(entry.category, []).append(flow)
 
     def balance(self, account: Account) -> float:
         """Balance of an account in its natural sign, USD millions.
@@ -573,14 +603,17 @@ class Ledger:
 
     def balances(self) -> Mapping[Account, float]:
         """Read-only snapshot of every account posted to, in natural sign, sorted."""
-        return MappingProxyType(dict(sorted(self._balances.items())))
+        if self._snapshot is None:
+            self._snapshot = MappingProxyType(dict(sorted(self._balances.items())))
+        return self._snapshot
 
     def _class_total(self, account_class: AccountClass) -> float:
-        return math.fsum(
-            balance
-            for account, balance in self._balances.items()
-            if account.account_class is account_class
-        )
+        if not self._totals:
+            parts: dict[AccountClass, list[float]] = {c: [] for c in AccountClass}
+            for account, balance in self._balances.items():
+                parts[account.kind.account_class].append(balance)
+            self._totals = {c: math.fsum(values) for c, values in parts.items()}
+        return self._totals[account_class]
 
     def total_assets(self) -> float:
         """Assets less the contra-asset, USD millions."""
@@ -623,6 +656,17 @@ class Ledger:
         """
         if since is not None and not isinstance(since, Moment):
             raise LedgerError(f"since must be a Moment or None, got {since!r}")
+        if since is None:
+            totals = {category: math.fsum(values) for category, values in self._flows.items()}
+            closing = self.balance(FREE_CASH)
+            opening = math.fsum(())
+            return CashIdentity(
+                since=None,
+                opening_free_cash=opening,
+                closing_free_cash=closing,
+                flows=MappingProxyType(totals),
+                residual=(closing - opening) - math.fsum(totals.values()),
+            )
         before = [e for e in self._entries if since is not None and e.moment < since]
         after = [e for e in self._entries if since is None or e.moment >= since]
         opening = math.fsum(entry.free_cash_effect() for entry in before)
@@ -653,9 +697,7 @@ class Ledger:
         except MomentError as error:
             raise LedgerError(str(error)) from error
         parts: dict[AttributionCategory, list[float]] = {c: [] for c in AttributionCategory}
-        for entry in self._entries:
-            if entry.day != day:
-                continue
+        for entry in self._by_day.get(day, ()):
             credit_category = entry.credit.kind.attribution
             if credit_category is not None:
                 parts[credit_category].append(float(entry.amount))
@@ -664,13 +706,27 @@ class Ledger:
                 parts[debit_category].append(-float(entry.amount))
         return MappingProxyType({c: math.fsum(values) for c, values in parts.items()})
 
+    def lowest_floored_balance(self) -> float:
+        """Lowest balance of an unsigned balance-sheet account below
+        ``-NEGATIVE_TOLERANCE``, as ``negative_balances``; zero when there is none."""
+        return min(
+            (
+                balance
+                for account, balance in self._balances.items()
+                if balance < -NEGATIVE_TOLERANCE and account.kind in _FLOORED
+            ),
+            default=0.0,
+        )
+
     def negative_balances(self) -> tuple[tuple[Account, float], ...]:
         """Unsigned balance-sheet accounts below ``-NEGATIVE_TOLERANCE``; empty when none."""
-        return tuple(
-            (account, balance)
-            for account, balance in sorted(self._balances.items())
-            if _floored(account) and balance < -NEGATIVE_TOLERANCE
-        )
+        if self._negatives is None:
+            self._negatives = tuple(
+                (account, balance)
+                for account, balance in sorted(self._balances.items())
+                if _floored(account) and balance < -NEGATIVE_TOLERANCE
+            )
+        return self._negatives
 
     def verify(self) -> Reconciliation:
         """Reconcile, check the free-cash identity from inception and the balance floors.
@@ -695,6 +751,15 @@ class Ledger:
     def entries(self) -> tuple[Entry, ...]:
         """Immutable log of posted entries in posting order."""
         return tuple(self._entries)
+
+    @property
+    def entry_count(self) -> int:
+        """Number of entries posted."""
+        return len(self._entries)
+
+    def entries_from(self, start: int) -> tuple[Entry, ...]:
+        """Entries posted from position ``start`` of the log on, in posting order."""
+        return tuple(self._entries[start:])
 
     def export_entries(self) -> list[dict[str, str | int | float | None]]:
         """Plain-data export of the entry log."""

@@ -1825,6 +1825,25 @@ def _row_triplets(
     )
 
 
+def _column_limits(variables: Sequence[Variable]) -> tuple[FloatArray, FloatArray]:
+    """Lower and upper bounds of ``variables``, in order."""
+    lower = np.array([v.lower for v in variables], dtype=np.float64)
+    upper = np.array([v.upper for v in variables], dtype=np.float64)
+    return lower, upper
+
+
+def _row_limits(constraints: Sequence[Constraint]) -> tuple[FloatArray, FloatArray]:
+    """Lower and upper activity bounds of ``constraints``, in order; ``-inf`` / ``inf``
+    where a side is open."""
+    lower = np.array(
+        [-math.inf if c.sense is RowSense.LE else c.rhs for c in constraints], dtype=np.float64
+    )
+    upper = np.array(
+        [math.inf if c.sense is RowSense.GE else c.rhs for c in constraints], dtype=np.float64
+    )
+    return lower, upper
+
+
 @dataclass(frozen=True, slots=True)
 class Variable:
     """A variable of the program.
@@ -1935,6 +1954,8 @@ class LinearProgram:
     _triplets: tuple[IntArray, IntArray, FloatArray] | None = field(
         init=False, repr=False, compare=False
     )
+    _columns: tuple[FloatArray, FloatArray] | None = field(init=False, repr=False, compare=False)
+    _limits: tuple[FloatArray, FloatArray] | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         variables = tuple(self.variables)
@@ -1961,6 +1982,8 @@ class LinearProgram:
         object.__setattr__(self, "_rows", MappingProxyType(rows))
         object.__setattr__(self, "_stages", MappingProxyType(stages))
         object.__setattr__(self, "_triplets", None)
+        object.__setattr__(self, "_columns", None)
+        object.__setattr__(self, "_limits", None)
 
     # Lookup -----------------------------------------------------------------------------
 
@@ -2060,21 +2083,34 @@ class LinearProgram:
 
     # Arrays for a solver ----------------------------------------------------------------
 
+    def _column_arrays(self) -> tuple[FloatArray, FloatArray]:
+        if self._columns is None:
+            object.__setattr__(self, "_columns", _column_limits(self.variables))
+        assert self._columns is not None
+        return self._columns
+
+    def _row_arrays(self) -> tuple[FloatArray, FloatArray]:
+        if self._limits is None:
+            object.__setattr__(self, "_limits", _row_limits(self.constraints))
+        assert self._limits is not None
+        return self._limits
+
     def column_bounds(self) -> tuple[FloatArray, FloatArray]:
         """Lower and upper bounds of the variables; ``inf`` for no upper bound."""
-        lower = np.array([v.lower for v in self.variables], dtype=np.float64)
-        upper = np.array([v.upper for v in self.variables], dtype=np.float64)
-        return lower, upper
+        lower, upper = self._column_arrays()
+        return lower.copy(), upper.copy()
 
     def row_bounds(self) -> tuple[FloatArray, FloatArray]:
         """Lower and upper activity bounds of the constraints; ``-inf`` / ``inf`` where a
         side is open."""
-        lower = np.empty(len(self.constraints), dtype=np.float64)
-        upper = np.empty(len(self.constraints), dtype=np.float64)
-        for k, c in enumerate(self.constraints):
-            lower[k] = -math.inf if c.sense is RowSense.LE else c.rhs
-            upper[k] = math.inf if c.sense is RowSense.GE else c.rhs
-        return lower, upper
+        lower, upper = self._row_arrays()
+        return lower.copy(), upper.copy()
+
+    def coefficient_triplets(self) -> tuple[IntArray, IntArray, FloatArray]:
+        """Every coefficient of the constraint matrix as ``(rows, columns, values)``, row by
+        row in order and by increasing column within a row; copies."""
+        rows, cols, vals = self._coefficients()
+        return rows.copy(), cols.copy(), vals.copy()
 
     def _coefficients(self) -> tuple[IntArray, IntArray, FloatArray]:
         """Every coefficient of the constraint matrix as ``(rows, columns, values)``, row by
@@ -2145,6 +2181,13 @@ class LinearProgram:
             extended,
             "_triplets",
             tuple(np.concatenate((a, b)) for a, b in zip(base, added, strict=True)),
+        )
+        object.__setattr__(extended, "_columns", self._column_arrays())
+        limits = _row_limits(tuple(rows))
+        object.__setattr__(
+            extended,
+            "_limits",
+            tuple(np.concatenate((a, b)) for a, b in zip(self._row_arrays(), limits, strict=True)),
         )
         return extended
 

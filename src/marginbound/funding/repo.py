@@ -756,9 +756,8 @@ class RepoComponent(Component):
         self._elections = {}
         config = state.configuration
         balances = state.ledger.balances()
-        debt = math.fsum(
-            balance for account, balance in balances.items() if account in secured_accounts(config)
-        )
+        secured = secured_accounts(config)
+        debt = math.fsum(balance for account, balance in balances.items() if account in secured)
         held = balances.get(CASH_MARGIN_ACCOUNT, 0.0) - self._released_cash()
         if debt <= _DEBT_TOLERANCE and held > COVERAGE_TOLERANCE:
             pay_day = day + config.repo.cash_margin.release_payment_lag_days
@@ -818,14 +817,13 @@ class RepoComponent(Component):
         cover = pool.coverage
         dues = lender_window_dues(context.book, day, config.repo.lender_id)
         uncommitted = frozenset(_principal_account(t) for t in uncommitted_tranches(config))
+        secured = secured_accounts(config)
         availability = self.conditions.uncommitted_availability_on(day)
         deficit = self._deficit_cash(context)
         return {
             "haircut": pool.haircut,
             "secured_amount": math.fsum(
-                balance
-                for account, balance in balances.items()
-                if account in secured_accounts(config)
+                balance for account, balance in balances.items() if account in secured
             ),
             "secured_amount_pro_forma": pool.requirement,
             "collateral_value": pool.collateral_value,

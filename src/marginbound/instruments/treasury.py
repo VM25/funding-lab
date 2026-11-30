@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import calendar as month_calendar
 import datetime as dt
+import functools
 import math
 from dataclasses import dataclass
 from typing import Final
@@ -51,6 +52,7 @@ _ROUNDING_GUARD: Final = 1e-9
 """Relative guard against a representation error just below a multiple of the increment."""
 
 
+@functools.lru_cache(maxsize=4096)
 def _months_before(maturity: dt.date, months: int) -> dt.date:
     """Date ``months`` months before maturity, month-end preserving."""
     month_index = maturity.year * 12 + maturity.month - 1 - months

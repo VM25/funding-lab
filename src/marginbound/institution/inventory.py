@@ -210,7 +210,15 @@ class Inventory:
     arguments raise InventoryError or one of its subclasses.
     """
 
-    __slots__ = ("_delivered", "_flags", "_quantities", "_received", "_records")
+    __slots__ = (
+        "_delivered",
+        "_flags",
+        "_flags_view",
+        "_holdings_view",
+        "_quantities",
+        "_received",
+        "_records",
+    )
 
     def __init__(self) -> None:
         self._quantities: dict[tuple[str, Location], float] = {}
@@ -218,6 +226,8 @@ class Inventory:
         self._received: dict[str, float] = {}
         self._delivered: dict[str, float] = {}
         self._records: list[InventoryRecord] = []
+        self._holdings_view: Mapping[tuple[str, Location], float] | None = None
+        self._flags_view: Mapping[tuple[str, Location, SaleStage], float] | None = None
 
     # Queries
 
@@ -263,16 +273,29 @@ class Inventory:
 
     def holdings(self) -> Mapping[tuple[str, Location], float]:
         """Read-only snapshot of quantities by (line, location), sorted."""
-        return MappingProxyType(dict(sorted(self._quantities.items())))
+        if self._holdings_view is None:
+            self._holdings_view = MappingProxyType(dict(sorted(self._quantities.items())))
+        return self._holdings_view
 
     def flags(self) -> Mapping[tuple[str, Location, SaleStage], float]:
         """Read-only snapshot of sold flags by (line, pool, stage), sorted."""
-        return MappingProxyType(dict(sorted(self._flags.items())))
+        if self._flags_view is None:
+            self._flags_view = MappingProxyType(dict(sorted(self._flags.items())))
+        return self._flags_view
 
     @property
     def records(self) -> tuple[InventoryRecord, ...]:
         """Immutable log of operations in order."""
         return tuple(self._records)
+
+    @property
+    def record_count(self) -> int:
+        """Number of operations recorded."""
+        return len(self._records)
+
+    def records_from(self, start: int) -> tuple[InventoryRecord, ...]:
+        """Operations recorded from position ``start`` of the log on, in order."""
+        return tuple(self._records[start:])
 
     def export_records(self) -> list[dict[str, str | int | float | None]]:
         """Plain-data export of the operation log."""
@@ -290,16 +313,21 @@ class Inventory:
         """Evaluate non-negativity, conservation and flag consistency."""
         negative = [
             (line, location.label(), q)
-            for (line, location), q in sorted(self._quantities.items())
-            if q < -QUANTITY_TOLERANCE
+            for (line, location), q in sorted(
+                item for item in self._quantities.items() if item[1] < -QUANTITY_TOLERANCE
+            )
         ]
         negative.extend(
             (line, f"{pool.label()}:{stage}", q)
-            for (line, pool, stage), q in sorted(self._flags.items())
-            if q < -QUANTITY_TOLERANCE
+            for (line, pool, stage), q in sorted(
+                item for item in self._flags.items() if item[1] < -QUANTITY_TOLERANCE
+            )
         )
+        held: dict[str, list[float]] = {}
+        for (line, _), q in self._quantities.items():
+            held.setdefault(line, []).append(q)
         gaps = {
-            line: self.total(line) - (self.received(line) - self.delivered(line))
+            line: math.fsum(held.get(line, ())) - (self.received(line) - self.delivered(line))
             for line in self.lines()
         }
         excess = []
@@ -510,6 +538,8 @@ class Inventory:
     # Internals
 
     def _start(self, day: int, position: EventPosition, reason: str) -> None:
+        self._holdings_view = None
+        self._flags_view = None
         if not isinstance(reason, str) or not reason.strip():
             raise InventoryError("every inventory operation states a reason")
         try:
@@ -561,6 +591,8 @@ class Inventory:
         destination: Location | None,
         reason: str,
     ) -> None:
+        self._holdings_view = None
+        self._flags_view = None
         self._records.append(
             InventoryRecord(
                 day=day,

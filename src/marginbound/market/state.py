@@ -128,11 +128,50 @@ class MarketState:
 
     def treasury_curve(self) -> ZeroCurve:
         """Treasury zero curve on the nodes."""
-        return ZeroCurve(self.node_maturities_years, self.node_rates)
+        key = (self.node_maturities_years, self.node_rates, _negative_zeros(self.node_rates))
+        curve = _TREASURY_CURVES.get(key)
+        if curve is None:
+            curve = ZeroCurve(self.node_maturities_years, self.node_rates)
+            _remember(_TREASURY_CURVES, key, curve)
+        return curve
 
     def sofr_curve(self, spread: SofrSpread) -> SofrCurve:
         """SOFR zero curve: the Treasury curve plus the given synthetic spread."""
-        return SofrCurve(self.treasury_curve(), spread)
+        terms = (spread.long_spread, spread.short_spread, spread.short_to_years)
+        key = (
+            self.node_maturities_years,
+            self.node_rates,
+            _negative_zeros(self.node_rates),
+            spread,
+            _negative_zeros(terms),
+        )
+        curve = _SOFR_CURVES.get(key)
+        if curve is None:
+            curve = SofrCurve(self.treasury_curve(), spread)
+            _remember(_SOFR_CURVES, key, curve)
+        return curve
+
+
+_CURVE_MEMO_SIZE: Final = 2048
+"""Curves kept per memo; the memo is cleared when full."""
+_TREASURY_CURVES: Final[dict[tuple[object, ...], ZeroCurve]] = {}
+"""Treasury curves by exact node rates. Curves are immutable values: a curve taken from the
+memo is equal, bit for bit, to one built afresh."""
+_SOFR_CURVES: Final[dict[tuple[object, ...], SofrCurve]] = {}
+"""SOFR curves by exact node rates and spread, as ``_TREASURY_CURVES``."""
+
+
+def _negative_zeros(values: tuple[float, ...]) -> tuple[int, ...]:
+    """Positions of the negative zeros among ``values``, which compare equal to positive
+    zeros: part of a memo key, so that a memo never returns a curve whose zeros differ in
+    sign from the requested ones."""
+    return tuple(i for i, v in enumerate(values) if v == 0.0 and math.copysign(1.0, v) < 0.0)
+
+
+def _remember[K, V](memo: dict[K, V], key: K, value: V) -> None:
+    if len(memo) >= _CURVE_MEMO_SIZE:
+        memo.clear()
+    memo[key] = value
 
 
 def step(

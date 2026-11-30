@@ -172,12 +172,11 @@ class MarkValuationError(InstitutionError):
 
 def _reconciled_day(state: InstitutionState, market_state: MarketState) -> int:
     days = [market_state.day]
-    entries = state.ledger.entries
-    if entries:
-        days.append(entries[-1].day)
-    records = state.inventory.records
-    if records:
-        days.append(records[-1].day)
+    ledger, inventory = state.ledger, state.inventory
+    if ledger.entry_count:
+        days.append(ledger.entries_from(ledger.entry_count - 1)[0].day)
+    if inventory.record_count:
+        days.append(inventory.records_from(inventory.record_count - 1)[0].day)
     return max(days)
 
 

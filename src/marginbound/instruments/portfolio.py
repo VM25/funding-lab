@@ -47,6 +47,26 @@ INDEX_LEVEL_TOLERANCE: Final = 1e-12
 
 Derivative = EquityForward | OvernightIndexSwap
 
+_VALUES_SIZE: Final = 512
+"""Valuations kept by ``_VALUES``; the memo is cleared when full."""
+_VALUES: Final[dict[tuple[object, ...], tuple[tuple[Portfolio, ValuationContext], float]]] = {}
+"""Values of portfolio lines and netting sets by the identity of the portfolio and of the
+market inputs of the context: market state, spread, calendar and fixings, every one
+immutable. Each entry keeps those objects alive, so no identity in a key is reused while
+the entry exists, and a value read from the memo is the value computed afresh."""
+
+
+def _context_key(context: ValuationContext) -> tuple[int, int, int, int]:
+    return (id(context.state), id(context.spread), id(context.calendar), id(context.fixings))
+
+
+def _remember(
+    key: tuple[object, ...], pinned: tuple[Portfolio, ValuationContext], value: float
+) -> None:
+    if len(_VALUES) >= _VALUES_SIZE:
+        _VALUES.clear()
+    _VALUES[key] = (pinned, value)
+
 
 class PortfolioError(InstrumentError):
     """Raised when a configuration cannot be built into instruments."""
@@ -234,7 +254,13 @@ class Portfolio:
         """
         if line_id == self.equity.line_id:
             return EquityHolding.unit_value(context)
-        return self.note(line_id).dirty_price(context) / PRICE_BASIS
+        key = (id(self), "line", line_id, *_context_key(context))
+        found = _VALUES.get(key)
+        if found is not None:
+            return found[1]
+        value = self.note(line_id).dirty_price(context) / PRICE_BASIS
+        _remember(key, (self, context), value)
+        return value
 
     def line_value(self, line_id: str, quantity: float, context: ValuationContext) -> float:
         """Value of a quantity of a line at the close, USD millions."""
@@ -276,7 +302,13 @@ class Portfolio:
 
     def netting_set_value(self, dealer: str, context: ValuationContext) -> float:
         """Value of one dealer's trades to the fund at the close, USD millions."""
-        return math.fsum(trade.value(context) for trade in self.netting_set_trades(dealer))
+        key = (id(self), "netting_set", dealer, *_context_key(context))
+        found = _VALUES.get(key)
+        if found is not None:
+            return found[1]
+        value = math.fsum(trade.value(context) for trade in self.netting_set_trades(dealer))
+        _remember(key, (self, context), value)
+        return value
 
     # Cash flows -----------------------------------------------------------------------
 

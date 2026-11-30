@@ -133,10 +133,18 @@ def requirement_on(
     Raises:
         ComputationalError: If the dealer has no agreement.
     """
+    return _requirement(config, dealer, _multiplier(config, dealer, day, conditions))
+
+
+def _multiplier(
+    config: FundConfig, dealer: str, day: int, conditions: FundingConditions | None
+) -> float:
     if conditions is None:
-        multiplier = config.agreement(dealer).independent_amount.multiplier
-    else:
-        multiplier = conditions.ia_multiplier_on(dealer, day)
+        return config.agreement(dealer).independent_amount.multiplier
+    return conditions.ia_multiplier_on(dealer, day)
+
+
+def _requirement(config: FundConfig, dealer: str, multiplier: float) -> float:
     for item in independent_amount_requirements(config, multiplier):
         if item.dealer_id == dealer:
             return item.requirement
@@ -253,6 +261,10 @@ class IndependentAmountComponent(Component):
         self._close_outs: dict[str, _CloseOut] = {}
         self._defaults: dict[str, _DefaultHold] = {}
         self._handlers = (_Pledge(self), _Release(self), _Delivery(self))
+        self._requirement_config: FundConfig | None = None
+        self._requirements: dict[tuple[str, float], float] = {}
+        """Requirement by dealer and multiplier, for ``_requirement_config``: a pure
+        function of the configuration, kept for the path."""
 
     # Shared reads -------------------------------------------------------------------------
 
@@ -275,7 +287,17 @@ class IndependentAmountComponent(Component):
 
     def requirement(self, context: StepContext, dealer: str) -> float:
         """Requirement of a dealer on the context's day."""
-        return requirement_on(context.state.configuration, dealer, context.day, self.conditions)
+        config = context.state.configuration
+        multiplier = _multiplier(config, dealer, context.day, self.conditions)
+        if self._requirement_config is not config:
+            self._requirement_config = config
+            self._requirements = {}
+        key = (dealer, multiplier)
+        found = self._requirements.get(key)
+        if found is None:
+            found = _requirement(config, dealer, multiplier)
+            self._requirements[key] = found
+        return found
 
     def pending_cash_release(self, dealer: str) -> float:
         """Cash released on request and not yet paid, USD millions."""

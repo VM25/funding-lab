@@ -227,9 +227,17 @@ class RunOptions:
 
     Attributes:
         event_log: Keep the event log in the path record.
+        stop_at_failure: End the run after the reconciliation of the day on which the
+            liquidity failure is determined, for evaluations that need only whether the
+            path fails and its failure record. Status, survival, the failure record, the
+            obligation and action records and every daily record up to that day are those
+            of the full run; the post-failure days are not computed, so the daily records,
+            the reconciliation counts and the first insolvent day cover only the days
+            computed. Off by default.
     """
 
     event_log: bool = False
+    stop_at_failure: bool = False
 
 
 def _status_of(error: SimulationError) -> PathStatus:
@@ -385,11 +393,12 @@ class _PathRun:
         self.day, self.position = day, position
         context = self._context(day, position, today)
         settled = context.post_failure
-        entries = len(self.state.ledger.entries)
-        operations = len(self.state.inventory.records)
+        ledger, inventory = self.state.ledger, self.state.inventory
+        entries = ledger.entry_count
+        operations = inventory.record_count
         work(context)
-        new_entries = self.state.ledger.entries[entries:]
-        new_operations = self.state.inventory.records[operations:]
+        new_entries = ledger.entries_from(entries)
+        new_operations = inventory.records_from(operations)
         for entry in new_entries:
             if entry.moment != context.moment:
                 raise ContextError(
@@ -423,7 +432,7 @@ class _PathRun:
     def _check_identities(self, context: StepContext) -> None:
         ledger, inventory = self.state.ledger, self.state.inventory
         totals = ledger.reconcile()
-        lowest = min((balance for _, balance in ledger.negative_balances()), default=0.0)
+        lowest = ledger.lowest_floored_balance()
         check = inventory.check()
         lowest_quantity = min((quantity for *_, quantity in check.negative), default=0.0)
         items = [
@@ -918,6 +927,8 @@ def run_path(
     try:
         for day in range(1, run.horizon + 1):
             run.run_day(day)
+            if options.stop_at_failure and run.failure is not None:
+                break
     except SimulationError as error:
         return run.record(_status_of(error), error)
     except ReconciliationBreachError as error:
