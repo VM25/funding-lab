@@ -27,6 +27,12 @@ import typer
 from marginbound.calibration.parameters import read_parameters
 from marginbound.counterparty.dependence import study as dependence_study_command
 from marginbound.reporting.manifest import ManifestError, code_digest, file_sha256
+from marginbound.reporting.release import (
+    DEFAULT_MANIFEST,
+    ReleaseError,
+    compare_release_manifest,
+    write_release_manifest,
+)
 from marginbound.reporting.results import ResultsBuilder, ResultsError
 from marginbound.stress.cells import (
     Cell,
@@ -1167,6 +1173,40 @@ def verify_reproduction_command(
     typer.echo(json.dumps(verification.as_record(), indent=1))
     typer.echo(f"This is {verification.statement}.")
     if not verification.passed:
+        raise typer.Exit(code=1)
+
+
+@verify_app.command("release")
+def verify_release(
+    manifest: Annotated[
+        str,
+        typer.Option("--manifest", help="Release manifest, relative to the repository root."),
+    ] = DEFAULT_MANIFEST,
+    write: Annotated[
+        bool, typer.Option("--write", help="Write the release manifest of the tree.")
+    ] = False,
+) -> None:
+    """Check the release manifest against the tree: every file git tracks, less the
+    manifest itself, with its size and SHA-256 checksum, and the package version, lock
+    file checksum, source digest, published-set checksum and tree digest. With --write,
+    write the manifest of the tree instead."""
+    try:
+        if write:
+            path = write_release_manifest(ROOT, manifest)
+            record = json.loads(path.read_text(encoding="utf-8"))
+            summary = {
+                "written": manifest,
+                "files": record["file_count"],
+                "total_bytes": record["total_bytes"],
+                "tree_sha256": record["tree_sha256"],
+            }
+            typer.echo(json.dumps(summary, indent=1))
+            return
+        comparison = compare_release_manifest(ROOT, manifest)
+    except ReleaseError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(json.dumps(comparison.as_record(), indent=1))
+    if not comparison.passed:
         raise typer.Exit(code=1)
 
 
