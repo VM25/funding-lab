@@ -1,0 +1,428 @@
+/* Overview view. Radius 0, no shadows; groups by space, bands and the payment line. */
+
+/* Answer: one heavy word, then the finding at statement scale */
+.overview-answer {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.overview-answer__word {
+  font-size: var(--text-poster);
+  font-stretch: var(--width-expanded);
+  font-weight: 900;
+  line-height: 0.86;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  /* the line under the answer is the payment line: solvent above, missed payment below */
+  padding-bottom: var(--space-3);
+  border-bottom: var(--headroom-weight) solid var(--headroom);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.overview-answer__finding {
+  font-size: var(--text-xl);
+  font-stretch: var(--width-wide);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  max-width: 34ch;
+}
+
+.overview-answer__finding .mb-n__value {
+  font-stretch: var(--width-condensed);
+  font-weight: 800;
+}
+
+.overview-standing {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+/* Blocks between bands */
+.overview-block {
+  padding-block: var(--space-8);
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.overview-block .mb-h2 {
+  max-width: 28ch;
+}
+
+.overview-controls {
+  margin-bottom: var(--space-5);
+}
+
+/* Opening position chart */
+.overview-op {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.overview-op__seg--free {
+  stroke: var(--ground);
+  stroke-width: 1.5;
+}
+
+.overview-op__seg--pledged {
+  stroke: var(--state-pledged);
+  stroke-width: 1.5;
+}
+
+.overview-op__seg--owed {
+  stroke: var(--ground);
+  stroke-width: 1.5;
+}
+
+.overview-op__text {
+  fill: var(--ink);
+  font-stretch: var(--width-condensed);
+}
+
+.overview-op__text.is-light {
+  fill: var(--on-field);
+}
+
+.overview-op__text.is-boxed {
+  paint-order: stroke;
+  stroke: var(--ground);
+  stroke-width: 4px;
+  stroke-linejoin: miter;
+}
+
+.overview-op__value {
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.overview-op__name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.overview-op__side {
+  fill: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-stretch: var(--width-condensed);
+}
+
+.overview-op__ledger {
+  display: grid;
+  gap: var(--space-5) var(--space-7);
+}
+
+@media (min-width: 768px) {
+  .overview-op__ledger {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.overview-op__ledger-h {
+  font-size: var(--text-sm);
+  font-weight: 750;
+  font-stretch: var(--width-condensed);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--rule-hair) solid var(--rule);
+}
+
+.overview-ledger {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.overview-ledger li,
+.overview-trades li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-4);
+  padding-block: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.overview-ledger li + li,
+.overview-trades li + li {
+  border-top: var(--rule-hair) solid var(--rule-soft);
+}
+
+.overview-ledger__name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5em;
+  min-width: 0;
+}
+
+.overview-ledger .mb-n,
+.overview-trades .mb-n {
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+/* The fund at a glance */
+.overview-glance__grid {
+  display: grid;
+  gap: var(--space-7);
+}
+
+@media (min-width: 900px) {
+  .overview-glance__grid {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: var(--space-8);
+  }
+}
+
+.overview-glance__lead {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+}
+
+.overview-glance__label {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.overview-facts {
+  display: grid;
+  margin-top: var(--space-4);
+}
+
+.overview-facts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-4);
+  padding-block: var(--space-2);
+  border-top: var(--rule-hair) solid var(--rule-soft);
+  font-size: var(--text-sm);
+}
+
+.overview-facts dt {
+  color: var(--ink-soft);
+}
+
+.overview-facts dd {
+  text-align: right;
+  font-weight: 650;
+}
+
+.overview-facts--tight > div {
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.overview-facts--tight dd {
+  text-align: left;
+}
+
+/* Balance sheet as two facing columns */
+.overview-bs {
+  display: grid;
+  gap: var(--space-6);
+  align-content: start;
+}
+
+@media (min-width: 640px) {
+  .overview-bs {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .overview-bs__unit {
+    grid-column: 1 / -1;
+  }
+}
+
+.overview-bs__list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-4);
+  padding-block: var(--space-2);
+  border-top: var(--rule-hair) solid var(--rule-soft);
+}
+
+.overview-bs__list dt {
+  font-size: var(--text-sm);
+}
+
+.overview-bs__list dd {
+  font-size: var(--text-md);
+  font-weight: 600;
+  font-stretch: var(--width-condensed);
+}
+
+.overview-bs__list > .is-total {
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.overview-bs__list > .is-total dt {
+  font-weight: 750;
+}
+
+.overview-bs__list > .is-total dd {
+  font-weight: 800;
+}
+
+.overview-bs__list > .is-nav dd {
+  font-size: var(--text-xl);
+  line-height: 1;
+}
+
+.overview-inventory {
+  margin-top: var(--space-8);
+  display: grid;
+  gap: var(--space-3);
+}
+
+.overview-inventory__lede {
+  margin-bottom: var(--space-2);
+}
+
+/* What is owed and when */
+.overview-owed {
+  display: grid;
+  gap: var(--space-7);
+}
+
+.overview-rs__bar {
+  stroke: var(--ground-deep);
+  stroke-width: 1;
+}
+
+.overview-rs__val {
+  fill: var(--on-field);
+  font-size: 12px;
+  font-weight: 750;
+  font-stretch: var(--width-condensed);
+}
+
+.overview-rs__stress line {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+
+.overview-rs__stress text {
+  fill: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-stretch: var(--width-condensed);
+  paint-order: stroke;
+  stroke: var(--ground-deep);
+  stroke-width: 4px;
+}
+
+.overview-dealers {
+  display: grid;
+  gap: var(--space-7);
+}
+
+@media (min-width: 768px) {
+  .overview-dealers {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.overview-dealer .mb-h3 {
+  font-size: var(--text-lg);
+  font-stretch: var(--width-wide);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--rule-strong) solid var(--rule);
+}
+
+.overview-trades {
+  list-style: none;
+  margin: 0 0 var(--space-3);
+  padding: 0;
+}
+
+.overview-trades__n {
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+/* Resilience indicators */
+.overview-res__lede {
+  margin-bottom: var(--space-6);
+}
+
+.overview-panels {
+  display: grid;
+  gap: var(--space-7);
+}
+
+.overview-panel--none {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.overview-notes {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-7) var(--space-5);
+}
+
+/* Onward questions on the field band */
+.overview-onward {
+  list-style: none;
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  display: grid;
+}
+
+@media (min-width: 900px) {
+  .overview-onward {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: var(--space-8);
+  }
+}
+
+.overview-onward li {
+  border-top: var(--rule-hair) solid var(--rule-soft);
+}
+
+.overview-onward__link {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-4);
+  min-height: 44px;
+  padding-block: var(--space-4);
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.overview-onward__q {
+  font-size: var(--text-lg);
+  font-stretch: var(--width-wide);
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+  text-decoration-color: var(--rule-soft);
+}
+
+.overview-onward__view {
+  flex: none;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  font-stretch: var(--width-condensed);
+  color: var(--ink-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .overview-onward__link:hover .overview-onward__q {
+    text-decoration-color: var(--on-field);
+  }
+}
+
+@media (max-width: 480px) {
+  .overview-onward__link {
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+}

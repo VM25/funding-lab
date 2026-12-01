@@ -1,0 +1,112 @@
+/*
+  Design tokens. One light theme. Radius 0 everywhere.
+  Colour carries state, never decoration:
+    free resources   solid teal        --state-free
+    pledged          the same teal, hatched (pattern, not colour alone)
+    obligations      graphite          --state-owed
+    shortfall/fail   vermilion         --state-fail (graphics) / --state-fail-text (text)
+    not computed     outline only      --state-none
+  Contrast against --ground (#c7d9dc): ink 10.8, ink-soft 5.9, muted 4.6,
+  fail-text 5.2, free 4.4 (graphics), fail 3.1 (graphics and the headroom line only).
+*/
+:root {
+  color-scheme: light;
+
+  /* Ground, ink and the field band */
+  --ground: #c7d9dc;
+  --ground-deep: #b3c9cd;
+  --ground-lift: #d6e4e6;
+  --ink: #0d2630;
+  --ink-soft: #33505b;
+  --ink-muted: #41606a;
+  --field: #0f4a4f;
+  --on-field: #e9f1f1;
+  --on-field-soft: #b9d0d0;
+  --on-field-fail: #ff9e8a;
+
+  /* States */
+  --state-free: #0f6a63;
+  --state-free-text: #0d5c56;
+  --state-pledged: #0f6a63;
+  --state-owed: #23323d;
+  --state-fail: #d8402a;
+  --state-fail-text: #9c2a17;
+  --state-none: #41606a;
+  --state-fail-deep: #7a2213; /* crossed headroom region, light text on it 8.9:1 */
+  /* Hatch for pledged or encumbered resources: same hue as free, striped */
+  --hatch-pledged: repeating-linear-gradient(135deg, var(--state-pledged) 0 2px, transparent 2px 6px);
+
+  /* The headroom line */
+  --headroom: #d8402a;
+  --headroom-weight: 6px;
+  --headroom-weight-chart: 3px;
+
+  /* Rules */
+  --rule: #0d2630;
+  --rule-strong: 2px;
+  --rule-hair: 1px;
+  --rule-soft: rgb(13 38 48 / 0.28);
+
+  /* Focus */
+  --focus: #d8402a;
+  --focus-width: 3px;
+  --focus-offset: 3px;
+
+  /* Five decision policies: hue plus line style plus marker, defined once.
+     Hues avoid the state colours; each passes 3:1 on the ground. */
+  --policy-never: #3b3b8f;     /* solid line, filled circle */
+  --policy-waterfall: #8a3c78; /* long dash, square */
+  --policy-buffer: #5f5800;    /* short dash, diamond */
+  --policy-borrowed: #1d6fa5;  /* dash-dot, triangle */
+  --policy-optimising: #7a4a12; /* long gap dash, hollow ring */
+
+  /* Type: Archivo Variable, width axis via font-stretch (62% to 125%) */
+  --font: "Archivo Variable", "Helvetica Neue", Arial, sans-serif;
+  --width-expanded: 125%;
+  --width-wide: 112%;
+  --width-normal: 100%;
+  --width-condensed: 75%;
+  --width-compressed: 66%;
+
+  --text-xs: 0.78rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.125rem;
+  --text-lg: clamp(1.2rem, 1.6vw, 1.45rem);
+  --text-xl: clamp(1.6rem, 2.6vw, 2.25rem);
+  --text-2xl: clamp(2.1rem, 4.4vw, 3.6rem);
+  --text-poster: clamp(3.4rem, 10vw, 8.5rem);
+  --text-figure: clamp(3rem, 8.5vw, 7rem);
+
+  --leading-tight: 0.98;
+  --leading-snug: 1.2;
+  --leading-body: 1.5;
+
+  /* Spacing scale (4px base) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --space-9: 6.5rem;
+
+  /* Page geometry */
+  --gutter: clamp(1rem, 4vw, 3.5rem);
+  --measure: 40rem;
+  --page-max: 90rem;
+  --nav-height: 64px;
+  --target-min: 24px;
+
+  /* Motion: transform and opacity only, 150 to 250ms */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --dur-press: 160ms;
+  --dur-state: 200ms;
+  --dur-reveal: 240ms;
+
+  /* Layering */
+  --z-skip: 30;
+  --z-sticky: 10;
+}

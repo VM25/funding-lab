@@ -1,0 +1,300 @@
+/* Collateral view. Tokens from styles/tokens.css; radius 0, no shadows, no gradients. */
+
+/* Sections sit inside .mb-page, which already carries the gutter */
+.collateral__section {
+  padding-inline: 0;
+  padding-block: var(--space-8) 0;
+}
+
+.collateral__lede {
+  font-size: var(--text-md);
+  color: var(--ink-soft);
+  max-width: 40rem;
+  margin-bottom: var(--space-5);
+}
+
+.collateral__synthetic {
+  max-width: 34rem;
+}
+
+.collateral .mb-statement__body {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 44rem;
+}
+
+.collateral__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  margin-bottom: var(--space-7);
+}
+
+
+.collateral__haircuts {
+  border-top: var(--rule-strong) solid var(--rule);
+  padding-top: var(--space-3);
+  max-width: 30rem;
+}
+
+.collateral__strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  margin: var(--space-3) 0 0;
+}
+
+.collateral__strip dt {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.collateral__strip dd {
+  margin: 0;
+}
+
+/* Coverage: pledged value above the line, requirements below */
+.collateral__coverage {
+  max-width: none;
+  padding-top: var(--space-8);
+  margin-bottom: var(--space-8);
+}
+
+.collateral__coverage-title {
+  max-width: 34rem;
+}
+
+.collateral__cov {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  max-width: var(--page-max);
+}
+
+@media (min-width: 720px) {
+  .collateral__cov {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.collateral__cov p {
+  max-width: 22rem;
+}
+
+.collateral__covhead {
+  font-size: var(--text-sm);
+  font-weight: 650;
+  margin-bottom: var(--space-1);
+}
+
+/* Policies on the field band */
+.collateral__policies {
+  margin: var(--space-6) 0 var(--space-6);
+  display: grid;
+  gap: 0;
+}
+
+.collateral__policy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2) var(--space-6);
+  padding: var(--space-5) 0;
+  border-top: var(--rule-hair) solid var(--rule-soft);
+}
+
+.collateral__policy:first-child {
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+@media (min-width: 900px) {
+  .collateral__policy {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 8fr);
+  }
+}
+
+.collateral__policy dt {
+  font-stretch: var(--width-expanded);
+  font-weight: 800;
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+}
+
+.collateral__policy dd {
+  margin: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.collateral__policy-coll {
+  color: var(--ink-soft);
+}
+
+/* Comparison */
+.collateral__controls {
+  margin-bottom: var(--space-3);
+}
+
+.collateral__cell {
+  font-weight: 650;
+  color: var(--ink);
+  margin-bottom: var(--space-5);
+}
+
+.collateral__results {
+  --stack-gap: var(--space-6);
+}
+
+.collateral__notes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 900px) {
+  .collateral__notes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-6);
+  }
+}
+
+.collateral__opt {
+  padding-top: var(--space-6);
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.collateral__h3 {
+  font-size: var(--text-lg);
+  font-stretch: var(--width-wide);
+  margin-bottom: var(--space-4);
+}
+
+/* Chart marks (SVG) */
+.collateral__asset {
+  fill: var(--ink);
+  font-size: 16px;
+  font-weight: 800;
+  font-stretch: var(--width-wide);
+}
+
+.collateral__asset.is-narrow {
+  font-size: 14.5px;
+  font-stretch: var(--width-condensed);
+}
+
+/* Labels keep a ground halo where gridlines pass behind them */
+.collateral__asset,
+.collateral__rowlabel,
+.collateral__rowvalue {
+  paint-order: stroke;
+  stroke: var(--ground);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.collateral__rowlabel {
+  fill: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-stretch: var(--width-condensed);
+}
+
+.collateral__rowsub {
+  fill: var(--ink-soft);
+  font-weight: 550;
+}
+
+.collateral__rowvalue {
+  fill: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  font-stretch: var(--width-condensed);
+}
+
+.collateral__segval {
+  font-size: 12px;
+  font-weight: 700;
+  font-stretch: var(--width-condensed);
+  fill: var(--ink);
+}
+
+.collateral__segval.is-light {
+  fill: var(--on-field);
+}
+
+.collateral__segval.is-boxed {
+  paint-order: stroke;
+  stroke: var(--ground);
+  stroke-width: 4px;
+  stroke-linejoin: miter;
+}
+
+.collateral__pledged {
+  stroke: var(--state-pledged);
+  stroke-width: 1;
+}
+
+.collateral__sep {
+  stroke: var(--ground);
+  stroke-width: 2;
+}
+
+.collateral__cut {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.collateral__lent {
+  fill: var(--state-free);
+  transform-box: fill-box;
+  transform-origin: 0 0;
+  transition: transform var(--dur-state) var(--ease-out);
+}
+
+.collateral__cutkey {
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  vertical-align: -0.12em;
+  border: 1px dashed var(--ink-soft);
+}
+
+.collateral__zero {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+
+.collateral__ci {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.collateral__ci-soft {
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
+
+.collateral__dir {
+  fill: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-stretch: var(--width-condensed);
+}
+
+.collateral__track {
+  fill: none;
+  stroke: var(--rule-soft);
+  stroke-width: 1;
+}
+
+.collateral__flatfail {
+  fill: var(--state-fail);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collateral__lent {
+    transition: none;
+  }
+}

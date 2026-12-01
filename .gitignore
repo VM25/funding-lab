@@ -40,3 +40,8 @@ node_modules/
 .idea/
 .vscode/
 /data/study/cells/
+
+# website
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/

@@ -1,0 +1,761 @@
+/* Reverse stress view. Tokens only; radius 0; no shadows or gradients other than state patterns. */
+
+.reverse {
+  --reverse-cell: 28px;
+  --reverse-rh1: 5.5rem;
+  --reverse-rh2: 3.25rem;
+  --reverse-dark-text: #fbeee9;
+}
+
+@media (min-width: 600px) {
+  .reverse {
+    --reverse-cell: 30px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .reverse {
+    --reverse-cell: 32px;
+  }
+}
+
+/* The answer when no failing shock is found: words, poster scale but condensed */
+.reverse-answer__words {
+  display: inline-block;
+  font-stretch: var(--width-condensed);
+  font-weight: 700;
+  font-size: calc(var(--text-figure) * 0.62);
+  line-height: 1;
+  letter-spacing: -0.015em;
+  color: var(--state-free-text);
+}
+
+/* Sections inside the page already sit in the page gutter */
+.reverse-sec {
+  padding-inline: 0;
+}
+
+.reverse-sec__lede {
+  margin-bottom: var(--space-6);
+}
+
+/* ---- Map section: map and limits on the left, the selected point on the right ---- */
+.reverse-mapsec {
+  padding-top: var(--space-4);
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.reverse-mapsec__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+  max-width: var(--page-max);
+}
+
+.reverse-mapsec__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+  min-width: 0;
+}
+
+.reverse-mapsec__side {
+  min-width: 0;
+}
+
+@media (min-width: 1100px) {
+  .reverse-mapsec__grid {
+    grid-template-columns: minmax(0, 1fr) minmax(19rem, 25rem);
+    gap: var(--space-7) var(--space-8);
+  }
+  .reverse-mapsec__side {
+    position: sticky;
+    top: var(--space-5);
+    align-self: start;
+  }
+}
+
+/* ---- The map ---- */
+.reverse-map {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.reverse-map__title {
+  margin-bottom: 0;
+}
+
+.reverse-map__reading {
+  color: var(--ink-soft);
+  max-width: 44rem;
+}
+
+.reverse-map__how {
+  margin-top: var(--space-1);
+}
+
+.reverse-map__scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  max-width: 100%;
+  padding: var(--space-3) 10px 12px;
+}
+
+.reverse-map__scroll:focus-visible {
+  outline-offset: 0;
+}
+
+.reverse-map__grid {
+  display: grid;
+  width: max-content;
+  font-stretch: var(--width-condensed);
+}
+
+.reverse-map__heads,
+.reverse-map__row {
+  display: contents;
+}
+
+.reverse-map__tier,
+.reverse-map__rowtitle {
+  align-self: end;
+  padding: 0 var(--space-3) 3px 0;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--ink-soft);
+}
+
+.reverse-map__tier {
+  text-align: right;
+}
+
+/* Row and tier labels stay in view while the map scrolls sideways */
+.reverse-map__tier,
+.reverse-map__rowtitle,
+.reverse-map__rowhead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--ground);
+}
+
+.reverse-map__c2 {
+  left: var(--reverse-rh1);
+}
+
+.reverse-map__colhead {
+  align-self: end;
+  margin: 0 1px;
+  padding: 2px 0 3px;
+  font-size: var(--text-xs);
+  font-weight: 650;
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+  border-bottom: var(--rule-hair) solid var(--rule);
+}
+
+.reverse-map__colhead--t2 {
+  white-space: normal;
+}
+
+.reverse-map__colhead--t0 {
+  border-bottom-width: var(--rule-strong);
+  font-weight: 750;
+  color: var(--ink);
+}
+
+.reverse-map__colhead--t3 {
+  border-bottom: 0;
+  color: var(--ink-soft);
+}
+
+.reverse-map__rowtitle {
+  padding-bottom: var(--space-1);
+}
+
+.reverse-map__rowhead {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.reverse-map__rowhead--outer {
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding-top: 2px;
+  border-top: var(--rule-strong) solid var(--rule);
+  font-weight: 750;
+  font-size: var(--text-sm);
+}
+
+.reverse-map__cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  outline-offset: 2px;
+}
+
+.reverse-map__cell:focus-visible {
+  z-index: 2;
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 5px;
+}
+
+.reverse-map__cell .reverse-map__mark {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+}
+
+.reverse-map__cell.is-selected::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 3px solid var(--ink);
+  pointer-events: none;
+}
+
+.reverse-map__cell.is-named::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
+.reverse-map__val {
+  position: relative;
+  font-size: 10.5px;
+  font-weight: 750;
+  color: var(--ink);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.reverse-map__val.is-light {
+  color: var(--reverse-dark-text);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reverse-map__cell:not(.is-selected):hover::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border: 2px solid var(--ink-soft);
+    pointer-events: none;
+  }
+}
+
+/* ---- Marks: one square per result; each outcome has its own pattern or shape ---- */
+.reverse-mark {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  vertical-align: -0.15em;
+  overflow: hidden;
+}
+
+.reverse-mark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reverse-mark--severity {
+  outline: 1px solid rgb(13 38 48 / 0.18);
+  outline-offset: -1px;
+}
+
+.reverse-mark--none-found {
+  background: var(--ground-lift);
+  border: var(--rule-hair) solid var(--rule-soft);
+}
+
+.reverse-mark--negligible {
+  background: var(--ground-lift);
+  border: var(--rule-hair) solid var(--rule-soft);
+}
+
+.reverse-mark--negligible::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34%;
+  height: 34%;
+  min-width: 4px;
+  min-height: 4px;
+  transform: translate(-50%, -50%);
+  background: var(--state-fail);
+}
+
+.reverse-mark--unconverged {
+  border: var(--rule-hair) solid var(--state-none);
+  background: var(--ground);
+}
+
+.reverse-mark--not-computed {
+  border: var(--rule-hair) dashed var(--state-none);
+  background: transparent;
+}
+
+.reverse-mark--named-key {
+  width: 14px;
+  height: 14px;
+  border: var(--rule-hair) solid var(--rule-soft);
+  background: var(--ground-lift);
+}
+
+.reverse-mark--named-key::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--ink);
+}
+
+/* ---- Keys ---- */
+.reverse-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  max-width: 52rem;
+}
+
+.reverse-keys__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+}
+
+.reverse-keys__ramp {
+  display: inline-flex;
+  flex: none;
+}
+
+.reverse-keys__ramp > span {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---- Limits beside the map ---- */
+.reverse-limits__list {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 48rem;
+}
+
+@media (min-width: 760px) {
+  .reverse-limits__list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-6);
+  }
+}
+
+/* ---- Selected point, read across the headroom line ---- */
+.reverse-detail {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.reverse-detail__h {
+  font-stretch: var(--width-wide);
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+  padding-top: var(--space-2);
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.reverse-detail__terms,
+.reverse-detail__moves,
+.reverse-fail__list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.reverse-detail__terms > div,
+.reverse-detail__moves > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: 0.3rem 0;
+  border-bottom: var(--rule-hair) solid var(--rule-soft);
+  font-size: var(--text-sm);
+}
+
+.reverse-detail__terms dt,
+.reverse-detail__moves dt {
+  color: var(--ink-soft);
+}
+
+.reverse-detail__terms dd,
+.reverse-detail__moves dd {
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+}
+
+.reverse-detail__above {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.reverse-detail__outcome {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 750;
+  font-size: var(--text-md);
+}
+
+.reverse-detail__sev {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.reverse-detail__sevlabel {
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.reverse-detail__earlier {
+  padding-left: var(--space-3);
+  border-left: var(--rule-strong) solid var(--rule-soft);
+}
+
+/* The line: graphite when held, vermilion and heavier when crossed */
+.reverse-detail__line {
+  position: relative;
+  height: var(--rule-strong);
+  margin-top: var(--space-5);
+  background: var(--ink);
+}
+
+.reverse-detail__line > span {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 0.3rem);
+  font-size: var(--text-xs);
+  font-weight: 750;
+  font-stretch: var(--width-condensed);
+  color: var(--ink-soft);
+}
+
+.reverse-detail__line.is-crossed {
+  height: var(--headroom-weight);
+  background: var(--headroom);
+}
+
+.reverse-detail__line.is-crossed > span {
+  color: var(--state-fail-text);
+}
+
+.reverse-detail__below {
+  margin-top: calc(var(--space-4) * -1);
+  padding: var(--space-4);
+  background: var(--state-fail-deep);
+  color: var(--on-field);
+  --ink: var(--on-field);
+  --ink-soft: #f1d3cb;
+  --rule-soft: rgb(233 241 241 / 0.3);
+}
+
+.reverse-detail__below--clear {
+  background: transparent;
+  color: var(--ink);
+  padding-inline: 0;
+  --ink: #0d2630;
+  --ink-soft: #33505b;
+  --rule-soft: rgb(13 38 48 / 0.28);
+}
+
+.reverse-detail__missed {
+  font-weight: 750;
+  margin-bottom: var(--space-2);
+}
+
+.reverse-detail__follow {
+  justify-self: start;
+}
+
+.reverse-detail__other {
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: var(--rule-hair) solid var(--rule-soft);
+  font-size: var(--text-sm);
+}
+
+.reverse-detail__otherlabel {
+  color: var(--ink-soft);
+  font-weight: 650;
+}
+
+.reverse-detail__otherval {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 650;
+}
+
+/* ---- Policy comparison ---- */
+.reverse-policies {
+  display: grid;
+  gap: var(--space-3) var(--space-6);
+  margin: 0 0 var(--space-6);
+  max-width: 60rem;
+  font-size: var(--text-sm);
+}
+
+@media (min-width: 760px) {
+  .reverse-policies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.reverse-policies dt {
+  font-weight: 750;
+}
+
+.reverse-policies dd {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.reverse-compare__bar {
+  fill: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.reverse-compare__seg--none-found {
+  stroke: var(--rule-soft);
+}
+
+.reverse-compare__seg--unconverged {
+  stroke: var(--state-none);
+}
+
+.reverse-compare__val {
+  fill: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+  font-stretch: var(--width-condensed);
+}
+
+.reverse-compare__val.is-light {
+  fill: var(--reverse-dark-text);
+}
+
+.reverse-compare__val.is-boxed {
+  paint-order: stroke;
+  stroke: var(--ground);
+  stroke-width: 4px;
+  stroke-linejoin: miter;
+}
+
+/* ---- Named regimes table cells ---- */
+.reverse-named__cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.reverse-named__word {
+  font-weight: 550;
+}
+
+.reverse-named__nc {
+  color: var(--ink-soft);
+  font-weight: 600;
+  font-stretch: var(--width-condensed);
+}
+
+.reverse-named__follow {
+  min-height: var(--target-min);
+  padding: 0 var(--space-2);
+  border: var(--rule-hair) solid var(--ink);
+  background: transparent;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.reverse-named__follow:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .reverse-named__follow:hover {
+    background: var(--ground);
+  }
+}
+
+/* ---- Failure paths ---- */
+.reverse-path__select {
+  max-width: 30rem;
+}
+
+.reverse-path__select select {
+  max-width: none;
+}
+
+.reverse-path__context {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.reverse-path__case {
+  font-size: var(--text-lg);
+  font-weight: 700;
+  max-width: 48rem;
+}
+
+.reverse-path__area {
+  fill: var(--state-free);
+  fill-opacity: 0.28;
+}
+
+.reverse-path__due {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.reverse-path__due .is-missed {
+  color: var(--state-fail-text);
+  font-weight: 750;
+}
+
+.reverse-fail {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.reverse-fail__side {
+  font-weight: 750;
+  margin-bottom: var(--space-2);
+}
+
+.reverse-fail__list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.reverse-fail__list dt {
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.reverse-fail__list dd {
+  margin: 0;
+}
+
+.reverse-fail__list .mb-n--large {
+  font-size: var(--text-xl);
+}
+
+.reverse-fail__below {
+  margin-top: calc(var(--space-4) * -1);
+  padding: var(--space-4);
+  background: var(--state-fail-deep);
+  color: var(--on-field);
+  --ink: var(--on-field);
+  --ink-soft: #f1d3cb;
+}
+
+.reverse-fail__nav {
+  font-size: var(--text-sm);
+}
+
+/* ---- Account of the search (on the field band) ---- */
+.reverse-account__figures {
+  display: grid;
+  gap: var(--space-5) var(--space-6);
+  margin: var(--space-2) 0;
+}
+
+@media (min-width: 760px) {
+  .reverse-account__figures {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.reverse-account__figures > div {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  padding-top: var(--space-2);
+  border-top: var(--rule-strong) solid var(--rule);
+}
+
+.reverse-account__figures dt {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.reverse-account__figures dd {
+  margin: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.reverse-account__figures .mb-n--large {
+  font-size: var(--text-xl);
+}
+
+.reverse-account__of {
+  font-size: var(--text-sm);
+  color: var(--ink-soft);
+}
+
+.reverse-account__pair {
+  display: grid;
+  gap: var(--space-6);
+}
+
+@media (min-width: 900px) {
+  .reverse-account__pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.reverse-account a {
+  font-weight: 650;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reverse-named__follow:active {
+    transform: none;
+  }
+}
