@@ -45,8 +45,10 @@ reference configuration, and with both off the engine behaves exactly as above.
   class due that day, from the resources settled before it: paid in full, it is cured;
   still unmet on the last of those days, it is the liquidity failure, recorded at its
   original deadline with the unmet amount and resources measured there, and those
-  measured at the end of the grace period beside them. Secured-funding obligations have
-  no grace.
+  measured at the end of the grace period beside them. When a later obligation at the
+  same deadline, or any obligation before the cure, is the liquidity failure, an
+  obligation still overdue is recorded unpaid at that failure. Secured-funding
+  obligations have no grace.
 * Same-cutoff netting. When ``margin_settlement.same_cutoff_netting`` is on, cash owed to
   the fund by the dealers at the cash deadline is received just before the first payment of
   the variation-margin class or a later class, from every component that implements

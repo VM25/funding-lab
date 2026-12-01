@@ -184,6 +184,64 @@ def test_uncured_payment_is_the_failure_at_its_original_deadline() -> None:
     assert record.day(4).post_failure
 
 
+def test_failure_later_at_the_deadline_leaves_the_overdue_payment_unpaid() -> None:
+    """Day 2, cash 10.00: variation margin 8.00 to A (paid, 2.00 left), 4.00 to B (unmet
+    2.00: overdue), then collateral interest 3.00 to B at the same deadline, a class with
+    no grace: unmet 1.00 against 2.00, the liquidity failure. The overdue 4.00 cannot be
+    cured after the failure; it is recorded unpaid at the day-2 cash deadline, the moment
+    it became overdue. Survival 2 days; day 3 is post-failure."""
+    opened = _open()
+    injector = InjectingComponent(
+        [
+            (2, variation_margin("vm_a", 2, DEALER_A, 8.00)),
+            (2, variation_margin("vm_b", 2, DEALER_B, 4.00)),
+            (2, _collateral_interest("ci_b", 2, DEALER_B, 3.00)),
+            (3, variation_margin("vm_b3", 3, DEALER_B, 0.50)),
+        ]
+    )
+    record = _run(opened, injector)
+    assert record.status is PathStatus.LIQUIDITY_FAILURE
+    assert record.error is None
+    failure = record.failure
+    assert failure is not None
+    assert (failure.day, failure.position, failure.obligation) == (2, CASH_DEADLINE, "ci_b")
+    assert failure.kind is ObligationKind.COLLATERAL_INTEREST
+    assert failure.grace_expiry_day is None
+    assert failure.amount == pytest.approx(3.00, abs=TOLERANCE)
+    assert failure.unmet_amount == pytest.approx(1.00, abs=TOLERANCE)
+    assert failure.free_cash == pytest.approx(2.00, abs=TOLERANCE)
+    assert record.survival_days == 2
+    items = _items(record)
+    assert items["vm_a"].status is ObligationStatus.PAID
+    vm_b = items["vm_b"]
+    assert (vm_b.status, vm_b.overdue, vm_b.resolved) == (
+        ObligationStatus.UNPAID,
+        Moment(2, CASH_DEADLINE),
+        Moment(2, CASH_DEADLINE),
+    )
+    assert items["ci_b"].status is ObligationStatus.FAILED
+    assert "vm_b3" not in items
+    day_2 = record.day(2)
+    assert day_2.failure_day
+    assert day_2.free_cash == pytest.approx(2.00, abs=TOLERANCE)
+    assert day_2.obligations_paid == ("vm_a",)
+    assert set(day_2.obligations_unpaid) == {"vm_b", "ci_b"}
+    assert day_2.obligations_overdue == ()
+    assert record.day(3).post_failure
+    judged = ("obligation_paid", "obligation_overdue", "liquidity_failure", "obligation_unpaid")
+    events = [
+        (e.event, e.detail["obligation"])
+        for e in record.events or ()
+        if e.day == 2 and e.event in judged
+    ]
+    assert events == [
+        ("obligation_paid", "vm_a"),
+        ("obligation_overdue", "vm_b"),
+        ("liquidity_failure", "ci_b"),
+        ("obligation_unpaid", "vm_b"),
+    ]
+
+
 def test_overdue_is_judged_before_its_class_and_after_earlier_classes() -> None:
     """Day 3 with 5.00 of cash: a repo deficit of 1.00 (rank 9) is paid first, then the
     overdue 4.00 to B (rank 12, due day 2) is cured, then day 3's own 0.50 to B finds no
@@ -366,6 +424,31 @@ def test_book_rules_for_overdue_obligations() -> None:
     assert book.overdue() == ()
     with pytest.raises(ObligationError):
         obligation.entries(1)
+
+
+def test_overdue_obligation_is_recorded_unpaid_from_the_moment_it_became_overdue() -> None:
+    """A failure later at the same deadline records an overdue call unpaid at that deadline;
+    never at an earlier moment, and never again once it is unpaid."""
+    book = ObligationBook()
+    book.add(variation_margin("vm_b", 2, DEALER_B, 1.00), Moment(2, EventPosition.NOTIFICATIONS))
+    book.mark_overdue("vm_b", Moment(2, CASH_DEADLINE))
+    with pytest.raises(ObligationError):
+        book.mark_unpaid("vm_b", Moment(2, EventPosition.CLOSE))
+    book.mark_unpaid("vm_b", Moment(2, CASH_DEADLINE))
+    record = book.record("vm_b")
+    assert (record.status, record.overdue, record.resolved) == (
+        ObligationStatus.UNPAID,
+        Moment(2, CASH_DEADLINE),
+        Moment(2, CASH_DEADLINE),
+    )
+    assert book.overdue() == ()
+    with pytest.raises(ObligationError):
+        book.mark_unpaid("vm_b", Moment(3, CASH_DEADLINE))
+    later = variation_margin("vm_a", 2, DEALER_A, 1.00)
+    book.add(later, Moment(2, EventPosition.NOTIFICATIONS))
+    book.mark_overdue("vm_a", Moment(2, CASH_DEADLINE))
+    book.mark_unpaid("vm_a", Moment(3, EventPosition.SECURED_FUNDING_PAYMENTS))
+    assert book.record("vm_a").resolved == Moment(3, EventPosition.SECURED_FUNDING_PAYMENTS)
 
 
 def test_book_rules_for_void_obligations() -> None:

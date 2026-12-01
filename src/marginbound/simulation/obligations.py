@@ -51,7 +51,9 @@ position; at its position it is paid in full or not at all. Amounts are USD mill
 Grace. An obligation not met at its position may be marked overdue instead of failed when
 a grace period covers it; it is then judged again at the same position on a later business
 day, before the obligations of its class due that day, and is either paid in full (cured)
-or failed there. Overdue obligations never arise unless a grace period is configured.
+or failed there. When another obligation fails first, at the same deadline after it or at a
+later moment, an overdue obligation is recorded unpaid at that failure. Overdue obligations
+never arise unless a grace period is configured.
 
 Void. A margin call or other amount owed to a dealer that defaults before it is settled is
 void at the open of the default day: an outstanding obligation strictly before its
@@ -676,10 +678,11 @@ class ObligationBook:
         moment = slot.obligation.moment
         if slot.status is ObligationStatus.OVERDUE:
             if status is ObligationStatus.UNPAID:
-                if not at > moment:
+                since = moment if slot.overdue is None else slot.overdue
+                if at < since:
                     raise ObligationError(
-                        f"{identifier} is overdue since {moment.label()}; it is recorded "
-                        f"unpaid after that, not at {at.label()}"
+                        f"{identifier} is overdue since {since.label()}; it is recorded "
+                        f"unpaid at or after that, not at {at.label()}"
                     )
             elif at.position is not moment.position or at.day <= moment.day:
                 raise ObligationError(
@@ -748,7 +751,8 @@ class ObligationBook:
         """Record an obligation unpaid because an earlier one failed at its deadline.
 
         ``at`` is the moment of the failure: on the obligation's due day, at or before its
-        settlement position; for an overdue obligation, any later moment.
+        settlement position; for an overdue obligation, the moment it became overdue (an
+        obligation judged after it at the same deadline failed) or any later moment.
 
         Raises:
             ObligationError: If it is unknown, neither outstanding nor overdue, or ``at`` is
