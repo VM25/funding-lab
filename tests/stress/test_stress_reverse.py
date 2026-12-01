@@ -10,6 +10,7 @@ and above it by no more than the radial resolution plus the stated overstatement
 from __future__ import annotations
 
 import math
+import multiprocessing.context
 from dataclasses import dataclass
 from functools import cache
 from itertools import count
@@ -19,6 +20,7 @@ import numpy as np
 import pytest
 
 from marginbound.reporting.manifest import Envelope
+from marginbound.stress import reverse as reverse_module
 from marginbound.stress.cells import LatticePoint, ReverseTarget
 from marginbound.stress.directions import Whitening, angle_between
 from marginbound.stress.reverse import (
@@ -385,6 +387,26 @@ def test_search_is_deterministic() -> None:
     assert first == second
     text = Envelope(REVERSE_RECORD_KIND, REVERSE_SCHEMA_VERSION, "", first).text()
     assert text == Envelope(REVERSE_RECORD_KIND, REVERSE_SCHEMA_VERSION, "", second).text()
+
+
+def test_the_worker_pool_starts_its_processes_by_spawn_on_every_platform(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A forked child of a multi-threaded process can deadlock, and fork is the default on
+    # Linux: the pool names its start method instead of taking the platform's default.
+    seen: dict[str, object] = {}
+
+    class Recorder:
+        def __init__(self, **kwargs: object) -> None:
+            seen.update(kwargs)
+
+        def shutdown(self, wait: bool = True) -> None:
+            seen["shutdown"] = wait
+
+    monkeypatch.setattr(reverse_module, "ProcessPoolExecutor", Recorder)
+    with PoolEvaluator(Ball((0.2, 0.1, -0.7, 0.4), 5.0, 1.5), 2):
+        pass
+    assert isinstance(seen["mp_context"], multiprocessing.context.SpawnContext)
 
 
 def test_full_scan_result_does_not_depend_on_the_number_of_workers() -> None:

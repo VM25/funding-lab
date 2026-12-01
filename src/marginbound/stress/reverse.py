@@ -89,6 +89,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import math
+import multiprocessing
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -410,7 +411,10 @@ class PoolEvaluator:
             raise ReverseError(f"workers is a positive integer, got {workers!r}")
         self.workers = workers
         self._executor = ProcessPoolExecutor(
-            max_workers=workers, initializer=_install, initargs=(evaluation,)
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_install,
+            initargs=(evaluation,),
         )
 
     def __call__(self, batch: Sequence[Moves], /) -> list[PointOutcome]:
