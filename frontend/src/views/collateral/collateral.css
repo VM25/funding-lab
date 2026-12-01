@@ -298,3 +298,13 @@
     transition: none;
   }
 }
+
+/* Opening answer: the free Treasury holding, then the chart */
+.collateral__answer {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.collateral__optinc {
+  max-width: 44rem;
+}

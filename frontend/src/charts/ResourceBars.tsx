@@ -19,7 +19,7 @@
 import { scaleBand, scaleLinear } from "d3-scale";
 import type { Figure } from "../data/core";
 import { DataTable } from "../ui/DataTable";
-import { figureText, sourceAttrs } from "../ui/Num";
+import { sourceAttrs } from "../ui/Num";
 import { formatValue } from "../ui/format";
 import type { ResourceState } from "../ui/labels";
 import { STATE_LABEL } from "../ui/labels";
@@ -118,7 +118,7 @@ export function ResourceBars({ title, reading, bars, yLabel = "USD millions", li
                 const fill = s.state === "none" ? "none" : STATE_FILL[s.state];
                 const light = s.state === "free" || s.state === "owed";
                 return (
-                  <g key={s.key} {...sourceAttrs(s.figure)} aria-label={`${b.label}, ${s.label}: ${figureText(s.figure)}`}>
+                  <g key={s.key} {...sourceAttrs(s.figure)}>
                     <rect
                       className={`mb-rb__seg mb-rb__seg--${s.state}`}
                       x={x0}

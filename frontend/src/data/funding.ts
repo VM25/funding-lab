@@ -113,6 +113,8 @@ export type ContractTermContrast = Choice & {
   change: Figure;
   /** Holm-adjusted exact p-value (share); value null with a note when it underflows to zero. */
   p_value_adjusted: Figure;
+  /** Paired trials behind the change, as a figure of its own (record field `n_pairs`, or `sampled_pairs` on a targeted sample). */
+  pairs: Figure;
 };
 
 export type FundingData = {

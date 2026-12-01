@@ -37,7 +37,7 @@ export function Paired() {
                 note={`${data.notes.differences}${sampled ? " Comparisons with the optimising policy rest on a targeted sample of trials." : ""}`}
               />
               {rows.some((r) => r.precisionTargetMet === false) && (
-                <p className="mb-small">Some of these intervals are wider than targeted; read them as less precise.</p>
+                <p className="mb-small">Some of these intervals are less precise than targeted.</p>
               )}
               {disclosure && <p className="mb-small">{disclosure}</p>}
             </div>

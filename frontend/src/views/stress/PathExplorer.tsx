@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { scaleLinear } from "d3-scale";
 import { line } from "d3-shape";
 import type { Replay, StressScenariosData } from "../../data/stress-scenarios";
@@ -56,6 +56,7 @@ function Explorer({ sd, horizon }: { sd: StressScenariosData; horizon: Figure })
         {sd.replays.map((r) => (
           <label key={r.key} className={`stress__case mb-press${r.key === replay.key ? " is-checked" : ""}`}>
             <input type="radio" name="stress-case" value={r.key} checked={r.key === replay.key} onChange={() => choose(r.key)} />
+            <span className="stress__case-mark" aria-hidden="true" />
             <span className="stress__case-text">
               <strong>{r.scenario.label}</strong>
               <span>
@@ -99,7 +100,7 @@ function Explorer({ sd, horizon }: { sd: StressScenariosData; horizon: Figure })
       <div className="stress__market">
         <MarketChart
           title="Equity index, change since the opening close"
-          reading="Path of the equity total-return index in this scenario; the move begins on its start day and is then held."
+          reading="Path of the equity total-return index in this scenario; the move begins on the start day and is then held."
           series={replay.market.equityChange}
           yLabel="Change, %"
           day={day}
@@ -122,6 +123,17 @@ function Explorer({ sd, horizon }: { sd: StressScenariosData; horizon: Figure })
       <p className="mb-small">{sd.notes.optimising}</p>
     </>
   );
+}
+
+/**
+  Source attributes for a line that draws a whole published series: tagged with the series
+  itself and its last published value; a series with no published value draws nothing and
+  carries no tag.
+*/
+function seriesAttrs(series: Series) {
+  const shown = series.values.filter((v): v is number => v !== null);
+  if (!shown.length) return {};
+  return sourceAttrs({ value: shown[shown.length - 1], unit: series.unit, status: series.status, source: series.source });
 }
 
 function pctTick(v: number) {
@@ -166,7 +178,7 @@ function MarketChart({ title, reading, series, yLabel, day, last, onset }: { tit
           <>
             <AxisLeft scale={y} ticks={y.ticks(4)} format={pctTick} label={yLabel} innerWidth={innerWidth} innerHeight={innerHeight} grid />
             {onset !== undefined && <line className="stress__onset" x1={x(onset)} x2={x(onset)} y1={0} y2={innerHeight} />}
-            <path d={path ?? ""} className="stress__mline" {...sourceAttrs({ ...current, value: null })} />
+            <path d={path ?? ""} className="stress__mline" {...seriesAttrs(series)} />
             <g className="stress__cursor" data-motion="move" style={{ transform: `translateX(${x(day)}px)` }}>
               <line y1={0} y2={innerHeight} />
             </g>
@@ -193,10 +205,11 @@ function LiquidityChart({ replay, day, last, onset, note }: { replay: Replay; da
   const lo = Math.min(0, ...all);
   const hi = Math.max(0, ...all);
   const pad = (hi - lo) * 0.08 || 1;
-  const failures = new Map<number, string[]>();
+  const failures = new Map<number, { figure: Figure; names: string[] }>();
   for (const p of replay.policies) {
-    const d = p.outcome.failureDay?.value;
-    if (p.outcome.failed && d != null) failures.set(d, [...(failures.get(d) ?? []), p.label]);
+    const fdFig = p.outcome.failureDay;
+    const d = fdFig?.value;
+    if (p.outcome.failed && fdFig && d != null) failures.set(d, { figure: fdFig, names: [...(failures.get(d)?.names ?? []), p.label] });
   }
   const table = (
     <DataTable
@@ -263,15 +276,18 @@ function LiquidityChart({ replay, day, last, onset, note }: { replay: Replay; da
                   stroke={style.color}
                   strokeWidth={2.25}
                   strokeDasharray={style.dash}
-                  {...sourceAttrs({ ...dayFigure(p.headroom, 0), value: null })}
+                  {...seriesAttrs(p.headroom)}
                 />
               );
             })}
-            {[...failures.entries()].map(([fd, names], i) => (
+            {[...failures.entries()].map(([fd, { figure, names }], i) => (
               <g key={fd} className="stress__fail-mark">
                 <line x1={x(fd)} x2={x(fd)} y1={zero} y2={innerHeight} />
                 <text x={x(fd) + 6} y={innerHeight - 8 - i * 30}>
-                  <tspan x={x(fd) + 6}>Missed, {formatDay(fd)}</tspan>
+                  <tspan x={x(fd) + 6}>
+                    Missed,{" "}
+                  </tspan>
+                  <tspan {...sourceAttrs(figure)}>{formatDay(fd)}</tspan>
                   <tspan x={x(fd) + 6} dy="1.2em">
                     {names.join(", ")}
                   </tspan>
@@ -311,11 +327,17 @@ function DayReadout({ replay, day }: { replay: Replay; day: number }) {
   const rows = useMemo(
     () =>
       replay.policies.map((p) => {
-        const fd = p.outcome.failed ? p.outcome.failureDay?.value ?? undefined : undefined;
-        let status = "Paying";
+        const fdFig = p.outcome.failed ? p.outcome.failureDay : undefined;
+        const fd = fdFig?.value ?? undefined;
+        let status: ReactNode = "Paying";
         if (fd !== undefined && day === fd)
-          status = `Missed: ${[p.outcome.obligation?.label, p.outcome.party?.label].filter(Boolean).join(" to ")}${p.outcome.numericalScale ? ", numerical-scale" : ""}`;
-        else if (fd !== undefined && day > fd) status = `Failed on ${formatDay(fd)}`;
+          status = `Missed: ${[p.outcome.obligation?.label, p.outcome.party?.label].filter(Boolean).join(" to ")}${p.outcome.numericalScale ? ", negligible failure" : ""}`;
+        else if (fdFig && fd !== undefined && day > fd)
+          status = (
+            <>
+              Failed on <span {...sourceAttrs(fdFig)}>{formatDay(fd)}</span>
+            </>
+          );
         return {
           key: p.key,
           label: p.label,
@@ -332,7 +354,7 @@ function DayReadout({ replay, day }: { replay: Replay; day: number }) {
   return (
     <div className="stress__readout">
       <DataTable
-        caption={`Position at the close of ${formatDay(day)}, USD millions`}
+        caption={`Position at close of ${formatDay(day)}, USD millions`}
         rowKey="key"
         columns={[
           {

@@ -136,7 +136,7 @@ export function FrontierMap({ data, layout, policy, ramp, selected, onSelect }: 
           </li>
         }
       />
-      <p className="reverse-map__how mb-small">Select a square to see its funding terms and the failing shock. Arrow keys move between squares.</p>
+      <p className="reverse-map__how mb-small">Select a square to see the funding terms and the failing shock. Arrow keys move between squares.</p>
       <div className="reverse-map__scroll" role="region" aria-label="Map of funding points, scrollable" tabIndex={0}>
         <div className="reverse-map__grid" style={gridStyle} role="grid" aria-labelledby={`${id}-t`} aria-describedby={`${id}-r`}>
           <div className="reverse-map__heads" aria-hidden="true">
@@ -224,8 +224,9 @@ export function FrontierMap({ data, layout, policy, ramp, selected, onSelect }: 
         </button>
         <div id={`${id}-d`} className="mb-chart__tablebody" hidden={!showTable}>
           <DataTable
-            caption="Least severe failing shock found at each funding point, reference fund, shock over five days, severity"
+            caption="Least severe failing shock found, by funding point"
             hideCaption
+            note={`Severity, reference fund, shock phased in ${data.frontier.ramp.label.toLowerCase()}.`}
             rowKey="key"
             columns={[
               { key: "terms", header: "Funding terms" },

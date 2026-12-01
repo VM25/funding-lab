@@ -18,7 +18,7 @@ export function Outcomes({ index }: { index: StressIndex }) {
           return (
             <section className="mb-stack stress__section" aria-labelledby="stress-out-h">
               <h2 id="stress-out-h" className="mb-h2">
-                Is the fund solvent when a payment is missed?
+                Is the fund solvent at a missed payment?
               </h2>
               <NotComputedMark>{index.reason(selection)}</NotComputedMark>
             </section>
@@ -29,7 +29,7 @@ export function Outcomes({ index }: { index: StressIndex }) {
           <>
             <section className="stress__section stress__section--flush" aria-labelledby="stress-out-h">
               <h2 id="stress-out-h" className="mb-h2">
-                Is the fund solvent when a payment is missed?
+                Is the fund solvent at a missed payment?
               </h2>
               <p className="stress__lede">{data.notes.solvency}</p>
               {out.status !== "computed" ? (

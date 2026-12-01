@@ -21,7 +21,6 @@
     showValues   print values in cells wide enough (default true)
 */
 import { extent } from "d3-array";
-import { scaleLinear } from "d3-scale";
 import type { Figure } from "../data/core";
 import { DataTable } from "../ui/DataTable";
 import { sourceAttrs } from "../ui/Num";
@@ -52,18 +51,24 @@ export const KIND_TEXT: Record<CellKind, string> = {
   unconverged: "Search did not settle",
 };
 
-const DARK = "#8f2414";
-const LIGHT = "#f2c9bb";
+/**
+ * A step of the severity ramp, from the tokens: 0 is --severity-dark, 1 is --severity-light,
+ * mixed in sRGB as the earlier linear scale did. Use it as a style value (CSS variables are not
+ * read in SVG presentation attributes).
+ */
+function severityFill(t: number): string {
+  const p = Math.round(Math.min(1, Math.max(0, t)) * 1000) / 10;
+  return `color-mix(in srgb, var(--severity-dark), var(--severity-light) ${p}%)`;
+}
 
 function Key({ lo, hi }: { lo?: number; hi?: number }) {
-  const ramp = scaleLinear<string>().domain([0, 1]).range([DARK, LIGHT]);
   return (
     <span className="mb-keys">
       {lo !== undefined && hi !== undefined && (
         <span className="mb-key">
           <svg width={64} height={14} aria-hidden="true" focusable="false">
             {[0, 1, 2, 3].map((i) => (
-              <rect key={i} x={i * 16} width={16} height={14} fill={ramp(i / 3)} />
+              <rect key={i} x={i * 16} width={16} height={14} style={{ fill: severityFill(i / 3) }} />
             ))}
           </svg>
           {`Shock severity ${formatSeverity(lo)} to ${formatSeverity(hi)}, darker is a smaller shock`}
@@ -100,10 +105,11 @@ function Key({ lo, hi }: { lo?: number; hi?: number }) {
 export function HeatGrid({ title, reading, rows, cols, cells, rowTitle, colTitle, domain, showValues = true }: Props) {
   const sev = cells.filter((c) => c.kind === "severity" && c.figure?.value != null).map((c) => c.figure!.value as number);
   const [lo, hi] = domain ?? (extent(sev) as [number | undefined, number | undefined]);
-  const color = scaleLinear<string>()
-    .domain([lo ?? 0, hi ?? 1])
-    .range([DARK, LIGHT])
-    .clamp(true);
+  const color = (v: number) => {
+    const a = lo ?? 0;
+    const b = hi ?? 1;
+    return severityFill(b === a ? 0.5 : (v - a) / (b - a));
+  };
   const byKey = new Map(cells.map((c) => [`${c.row}|${c.col}`, c]));
   const minCell = 24;
   const maxCell = 56;
@@ -171,9 +177,10 @@ export function HeatGrid({ title, reading, rows, cols, cells, rowTitle, colTitle
                 {cols.map((c, j) => {
                   const hc = byKey.get(`${r.key}|${c.key}`) ?? { row: r.key, col: c.key, kind: "not-computed" as const };
                   const v = hc.figure?.value ?? null;
+                  const severity = hc.kind === "severity" && v !== null ? color(v) : undefined;
                   const fill =
-                    hc.kind === "severity" && v !== null
-                      ? color(v)
+                    severity !== undefined
+                      ? undefined
                       : hc.kind === "flat"
                         ? "url(#mb-fail-flat)"
                         : hc.kind === "unconverged"
@@ -190,6 +197,7 @@ export function HeatGrid({ title, reading, rows, cols, cells, rowTitle, colTitle
                         width={cell - 2}
                         height={cell - 2}
                         fill={fill}
+                        style={severity !== undefined ? { fill: severity } : undefined}
                       >
                         <title>{label}</title>
                       </rect>

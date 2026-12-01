@@ -107,7 +107,7 @@ function ReverseBody({ data, meta }: { data: ReverseData; meta: MetaData }) {
           <div className="mb-stack" style={{ ["--stack-gap" as string]: "var(--space-4)" }}>
             <h2 className="mb-h2">Map of funding points</h2>
             <Unavailable>
-              The map of every funding point is published for the {data.frontier.policies.map((p) => p.label).join(" and ")} policies only. Select one of them,
+              The map of every funding point is published for the {data.frontier.policies.map((p) => p.label).join(" and ")} policies only. Select {data.frontier.policies.map((p) => p.label).join(" or ")},
               or see the named funding regimes below.
             </Unavailable>
             <MapLimits data={data} />

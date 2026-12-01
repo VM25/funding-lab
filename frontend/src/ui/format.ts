@@ -24,8 +24,21 @@ const grouped = (digits: number) =>
     useGrouping: true,
   });
 
+/**
+ * Round half away from zero on the decimal value, not on its binary approximation:
+ * 0.089875 * 100 is 8.987499999999999 in floating point but reads as 8.9875, so it rounds
+ * to 8.988. Twelve significant digits remove the floating-point noise of a multiplication
+ * without touching any digit a figure carries.
+ */
+function roundDecimal(abs: number, digits: number): number {
+  if (!Number.isFinite(abs)) return abs;
+  const [mantissa, exp] = Number(abs.toPrecision(12)).toExponential().split("e");
+  const shifted = Math.round(Number(`${mantissa}e${Number(exp) + digits}`));
+  return Number(`${shifted}e${-digits}`);
+}
+
 function fixed(value: number, digits: number): string {
-  const text = grouped(digits).format(Math.abs(value));
+  const text = grouped(digits).format(roundDecimal(Math.abs(value), digits));
   const zero = Number(text.replace(/,/g, "")) === 0;
   return value < 0 && !zero ? `${MINUS}${text}` : text;
 }

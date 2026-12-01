@@ -13,7 +13,8 @@
     title        chart title (required, rendered as h3 unless level={2|4})
     reading      one sentence saying what the chart shows (required)
     height       number or (width) => number, total SVG height in px (default 320)
-    margin       { top, right, bottom, left } in px; children draw inside the translated group
+    margin       { top, right, bottom, left } in px, or (width) => margins; children draw inside
+                 the translated group
     minWidth     below this container width the chart keeps this width and scrolls inside a
                  keyboard-focusable region (default 0: always fits)
     table        accessible equivalent (usually a DataTable with hideCaption); toggled by a button
@@ -21,18 +22,21 @@
     level        heading level for the title (default 3)
     children     (dims) => SVG content; dims = { width, height, innerWidth, innerHeight, margin }
 */
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export type Margin = { top: number; right: number; bottom: number; left: number };
 export type Dims = { width: number; height: number; innerWidth: number; innerHeight: number; margin: Margin };
 
 const DEFAULT_MARGIN: Margin = { top: 16, right: 24, bottom: 48, left: 56 };
 
+/** The frame's dimensions, for parts (such as the axes) that must stay inside the SVG. */
+export const ChartDimsContext = createContext<Dims | null>(null);
+
 type ChartFrameProps = {
   title: string;
   reading: string;
   height?: number | ((width: number) => number);
-  margin?: Partial<Margin>;
+  margin?: Partial<Margin> | ((width: number) => Partial<Margin>);
   minWidth?: number;
   table?: ReactNode;
   keys?: ReactNode;
@@ -71,7 +75,7 @@ export function ChartFrame({
   const width = Math.max(measured, minWidth);
   const scrolls = measured > 0 && measured < minWidth;
   const h = typeof height === "function" ? height(width || 600) : height;
-  const margin = { ...DEFAULT_MARGIN, ...marginIn };
+  const margin = { ...DEFAULT_MARGIN, ...(typeof marginIn === "function" ? marginIn(width || 600) : marginIn) };
   const dims: Dims = {
     width,
     height: h,
@@ -105,7 +109,11 @@ export function ChartFrame({
             role="img"
             aria-labelledby={`${id}-t ${id}-r`}
           >
-            {width > 0 && <g transform={`translate(${margin.left},${margin.top})`}>{children(dims)}</g>}
+            {width > 0 && (
+              <ChartDimsContext.Provider value={dims}>
+                <g transform={`translate(${margin.left},${margin.top})`}>{children(dims)}</g>
+              </ChartDimsContext.Provider>
+            )}
           </svg>
         </div>
       </div>

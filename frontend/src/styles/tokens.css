@@ -23,6 +23,13 @@
   --on-field: #e9f1f1;
   --on-field-soft: #b9d0d0;
   --on-field-fail: #ff9e8a;
+  --on-field-free: #9fd9cf;                /* free-resource text on the field band */
+  --on-field-rule: rgb(233 241 241 / 0.3); /* soft rules on the field band */
+  --on-ink-soft: #b9cdd1;                  /* secondary text on an ink surface */
+  /* Ink values for a light surface nested inside a dark one (they never change with the surface) */
+  --ink-on-ground: #0d2630;
+  --ink-soft-on-ground: #33505b;
+  --rule-soft-on-ground: rgb(13 38 48 / 0.28);
 
   /* States */
   --state-free: #0f6a63;
@@ -33,6 +40,12 @@
   --state-fail-text: #9c2a17;
   --state-none: #41606a;
   --state-fail-deep: #7a2213; /* crossed headroom region, light text on it 8.9:1 */
+  --on-fail-deep-soft: #f1d3cb; /* secondary text on the crossed headroom region */
+  /* Shock severity ramp for failure maps: darker is a smaller shock, so a worse case */
+  --severity-dark: #8f2414;
+  --severity-light: #f2c9bb;
+  --on-severity: #fbeee9;       /* text on the darker severity steps */
+  --severity-edge: rgb(13 38 48 / 0.18); /* hairline round a severity mark */
   /* Hatch for pledged or encumbered resources: same hue as free, striped */
   --hatch-pledged: repeating-linear-gradient(135deg, var(--state-pledged) 0 2px, transparent 2px 6px);
 
@@ -47,8 +60,15 @@
   --rule-hair: 1px;
   --rule-soft: rgb(13 38 48 / 0.28);
 
-  /* Focus */
-  --focus: #d8402a;
+  /* Focus: one ring colour per kind of surface, each at least 3:1 against it.
+     --focus-on-light  on ground 5.2, ground-deep 4.4, ground-lift 5.8
+     --focus-on-dark   on ink 7.9, field 5.0, crossed headroom 5.1, owed 6.6
+     Dark surfaces set --focus to --focus-on-dark and --focus-inverse to --focus-on-light;
+     --focus-inverse is the ring for a control drawn in the inverse colours (a checked segment). */
+  --focus-on-light: #9c2a17;
+  --focus-on-dark: #ff9e8a;
+  --focus: var(--focus-on-light);
+  --focus-inverse: var(--focus-on-dark);
   --focus-width: 3px;
   --focus-offset: 3px;
 

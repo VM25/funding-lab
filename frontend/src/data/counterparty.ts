@@ -59,6 +59,8 @@ export type DefaultPreset = Labelled & {
 
 /** A close-out figure with the trials behind it, stated apart. */
 export type CloseOutFigure = Figure & {
+  /** Trials the figure is taken over, as a figure of its own (record field `n_paths`). */
+  trialCount: Figure;
   /** Trials on which the figure is not defined (the fund failed first, or close-out fell after day 30). */
   notDefined: Figure;
   /** Trials excluded after a calculation error. */

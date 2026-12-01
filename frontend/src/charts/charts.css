@@ -146,6 +146,13 @@
   stroke-dasharray: 4 3;
 }
 
+.mb-idp__boundtext {
+  fill: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-stretch: var(--width-condensed);
+}
+
 .mb-idp__none {
   fill: none;
   stroke: var(--state-none);
@@ -331,7 +338,7 @@
 }
 
 .mb-hg__val.is-light {
-  fill: #fbeee9;
+  fill: var(--on-severity);
 }
 
 /* Small multiples */

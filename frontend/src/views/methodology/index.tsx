@@ -18,7 +18,7 @@ import { TopicIndex, goToTopic, type Topic } from "./TopicIndex";
 import { Uncertainty } from "./Uncertainty";
 import "./methodology.css";
 
-const QUESTION = "What is assumed, and how reliable are the figures?";
+const QUESTION = "What is assumed, and how reliable?";
 
 /* ---------- helpers ---------- */
 
@@ -107,10 +107,10 @@ function Answer({ data, meta }: { data: MethodologyData; meta: MetaData }) {
         <p className="methodology__answer-line">
           {level ? (
             <>
-              Every failure rate carries a <Num figure={level} /> interval. Zero failures are shown as no failure observed with an upper bound.
+              Every failure rate carries a <Num figure={level} /> interval. Zero failures read No failure observed, with the trial count and the one-sided upper bound.
             </>
           ) : (
-            "Every failure rate carries an interval. Zero failures are shown as no failure observed with an upper bound."
+            "Every failure rate carries an interval. Zero failures read No failure observed, with the trial count and the one-sided upper bound."
           )}
         </p>
         <p className="methodology__answer-small">
@@ -478,8 +478,13 @@ function SourcesBody({ block }: { block: MethodBlock }) {
                 <dd className="methodology__notice">{s.notice}</dd>
               </div>
             </dl>
+            {s.pageUrl && (
+              <a className="methodology__source-link" href={s.pageUrl} rel="noopener" aria-describedby={`${idBase}-${i}`}>
+                {s.pageLabel ?? "Provider page"}
+              </a>
+            )}
             <a className="methodology__source-link" href={s.url} rel="noopener" aria-describedby={`${idBase}-${i}`}>
-              Provider page
+              {s.urlLabel}
             </a>
           </li>
         ))}

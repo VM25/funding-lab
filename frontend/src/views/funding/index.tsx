@@ -6,7 +6,7 @@ import { useDataset } from "../../data/core";
 import type { FundingData, Timeline } from "../../data/funding";
 import type { InstitutionData } from "../../data/institution";
 import type { MetaData } from "../../data/meta";
-import { Band, DatasetGate, LoadError, Notice, Num, Placeholder, Statement, Unavailable, formatDay, formatUsdM } from "../../ui";
+import { Band, DatasetGate, LoadError, Notice, Num, Placeholder, Statement, Unavailable } from "../../ui";
 import { DayPanel, DayStepper } from "./DayPanel";
 import { BindingObligations, ContractTermsEffect } from "./Drivers";
 import { LedgerChart, type Marker } from "./LedgerChart";
@@ -182,7 +182,7 @@ function Ledger({ data, timeline }: { data: FundingData; timeline: Timeline }) {
   if (!timeline.ledger || days.length === 0) {
     return (
       <section className="funding__ledger">
-        <Notice title="Outcome only">Day-by-day detail is not available for this case; the outcome above stands on its own.</Notice>
+        <Notice title="Outcome only">Day-by-day detail is not available for this case; the outcome above is shown without day-by-day detail.</Notice>
       </section>
     );
   }
@@ -202,21 +202,22 @@ function Ledger({ data, timeline }: { data: FundingData; timeline: Timeline }) {
   const policy = policyOf(timeline.policy);
   const fundingWord = timeline.funding.label.toLowerCase();
 
+  const selectionText = `${timeline.policy.label} policy, ${fundingWord} funding.`;
   const reading = o.failed
-    ? `Free cash stands above the line and obligations hang below it; on ${formatDay(failureDay ?? 0).toLowerCase()} the amount due exceeds the cash and the unmet part crosses the line.`
-    : `Free cash stands above the line and obligations hang below it; cash stays above the line on every day to ${formatDay(horizon).toLowerCase()}.`;
+    ? `${selectionText} Free cash stands above the line and obligations hang below the line; on the day of the missed payment the amount due exceeds the cash and the unmet part crosses the line.`
+    : `${selectionText} Free cash stands above the line and obligations hang below the line; cash stays above the line on every day of the horizon.`;
 
   return (
     <section className="funding__ledger" aria-label="Day-by-day ledger">
       <LedgerChart
-        title={`Cash and obligations by business day: ${timeline.policy.label}, ${fundingWord}`}
+        title="Cash and obligations by business day"
         reading={reading}
         horizon={horizon}
         days={days}
         markers={markers}
         failure={
           o.failed && failureDay !== undefined && o.unmet_amount
-            ? { day: failureDay, unmet: o.unmet_amount, label: `${o.obligation?.label ?? "Payment"} missed, ${formatUsdM(o.unmet_amount.value ?? 0)} unmet` }
+            ? { day: failureDay, unmet: o.unmet_amount, label: `${o.obligation?.label ?? "Payment"} missed` }
             : undefined
         }
         selectedDay={current.day}

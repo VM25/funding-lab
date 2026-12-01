@@ -40,7 +40,7 @@ function SegmentRow({ pieces, y0, x, side }: { pieces: Piece[]; y0: number; x: (
         const light = p.state === "free" || p.state === "owed";
         const textCls = `overview-op__text${light ? " is-light" : ""}${p.state === "pledged" ? " is-boxed" : ""}`;
         return (
-          <g key={p.key} {...sourceAttrs(p.figure)} aria-label={`${p.label}: ${figureText(p.figure)}`}>
+          <g key={p.key} {...sourceAttrs(p.figure)} role="img" aria-label={`${p.label}: ${figureText(p.figure)}`}>
             <rect
               className={`overview-op__seg overview-op__seg--${p.state}`}
               x={xa}

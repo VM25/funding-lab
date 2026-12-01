@@ -159,6 +159,8 @@
 }
 
 .stress__grid-scroll {
+  /* Containing block for hidden cell text, so it scrolls with the grid instead of widening the page */
+  position: relative;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   max-width: 100%;
@@ -270,6 +272,17 @@
   border-bottom-color: var(--state-free);
 }
 
+.stress__gc-val {
+  display: grid;
+  gap: 2px;
+}
+
+.stress__gc-bound {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .stress__gc-btn:focus-visible {
   outline-offset: -3px;
 }
@@ -368,6 +381,10 @@
 
 .stress__hq-val {
   fill: var(--ink);
+  stroke: var(--ground);
+  stroke-width: 3px;
+  stroke-linejoin: miter;
+  paint-order: stroke;
   font-size: 11px;
   font-weight: 650;
   font-stretch: var(--width-condensed);
@@ -396,6 +413,10 @@
   font-size: 12px;
   font-weight: 650;
   font-stretch: var(--width-condensed);
+}
+
+.stress__law-holds {
+  fill: var(--ink);
 }
 
 .stress__law.is-selected .stress__law-label,
@@ -461,6 +482,11 @@
   color: var(--state-fail-text);
 }
 
+/* Failure text on a ground-deep surface: the darker failure colour keeps contrast above 4.5:1 */
+.stress .mb-band--deep {
+  --state-fail-text: var(--state-fail-deep);
+}
+
 .stress__count--ok {
   color: var(--ink-soft);
 }
@@ -494,9 +520,47 @@
 }
 
 .stress__range input {
+  appearance: none;
+  -webkit-appearance: none;
   width: 100%;
+  height: 24px;
   min-height: var(--target-min);
-  accent-color: var(--ink);
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.stress__range input::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--ink);
+}
+
+.stress__range input::-moz-range-track {
+  height: 2px;
+  background: var(--ink);
+}
+
+.stress__range input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 24px;
+  margin-top: -11px;
+  background: var(--ink);
+  border: 0;
+  border-radius: 0;
+}
+
+.stress__range input::-moz-range-thumb {
+  width: 14px;
+  height: 24px;
+  background: var(--ink);
+  border: 0;
+  border-radius: 0;
+}
+
+.stress__range input:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
 }
 
 .stress__day {
@@ -588,7 +652,7 @@
   }
 }
 
-/* Scenario choice in the path explorer: native radios as full-width rows */
+/* Scenario choice in the path explorer: full-width rows with a square checked mark */
 .stress__cases {
   margin: 0;
   padding: 0;
@@ -616,17 +680,34 @@
   border-bottom: var(--rule-hair) solid var(--rule-soft);
 }
 
+/* The native radio is kept for keyboard and assistive use but not drawn; a square mark
+   shows the checked state, as in the segmented controls. */
 .stress__case input {
-  flex: none;
-  width: 1.1rem;
-  height: 1.1rem;
-  margin: 0.2rem 0 0;
-  accent-color: var(--ink);
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
 }
 
-.stress__case input:focus-visible {
+.stress__case-mark {
+  flex: none;
+  width: 0.9rem;
+  height: 0.9rem;
+  margin-top: 0.25rem;
+  border: var(--rule-strong) solid currentColor;
+  border-radius: 0;
+}
+
+.stress__case.is-checked .stress__case-mark {
+  background: currentColor;
+}
+
+.stress__case:has(input:focus-visible) {
   outline: var(--focus-width) solid var(--focus);
-  outline-offset: var(--focus-offset);
+  outline-offset: -5px;
 }
 
 .stress__case-text {
@@ -642,11 +723,8 @@
 .stress__case.is-checked {
   background: var(--ink);
   color: var(--ground);
-  --ink-soft: #b9cdd1;
-}
-
-.stress__case.is-checked input {
-  accent-color: var(--ground);
+  --ink-soft: var(--on-ink-soft);
+  --focus: var(--focus-on-dark);
 }
 
 @media (hover: hover) and (pointer: fine) {

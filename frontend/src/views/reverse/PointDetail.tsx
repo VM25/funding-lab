@@ -78,7 +78,7 @@ function Above({ data, meta, result, ramp }: { data: ReverseData; meta: MetaData
       {kind === "negligible" && result.negligibleSeverity && (
         <p className="reverse-detail__sev">
           <Num figure={result.negligibleSeverity} size="large" />
-          <span className="reverse-detail__sevlabel">severity of a failure below one US dollar; no economically significant failure is stated</span>
+          <span className="reverse-detail__sevlabel">severity of a negligible failure, below one US dollar; no economically significant failure is stated</span>
         </p>
       )}
       {(kind === "severity" || kind === "unconverged") && <Shock result={result} />}
@@ -168,7 +168,7 @@ export function PointDetail({ data, meta, point, policy, ramp, onFollow }: Props
             <div className={`reverse-detail__below${crossed ? "" : " reverse-detail__below--clear"}`}>
               <p className="mb-small">
                 {crossed
-                  ? "A missed contractual payment below one US dollar."
+                  ? "Negligible failure: a missed contractual payment below one US dollar."
                   : `No missed payment found at this point under the ${policyLabel(policy)} policy.`}
               </p>
             </div>

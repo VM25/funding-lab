@@ -48,15 +48,3 @@ export function PpNum({ figure, interval = false, className }: { figure: Figure;
     </span>
   );
 }
-
-/** A figure whose value is null by design with a plain note (for example an adjusted p-value below the reported floor). */
-export function NoteNum({ figure }: { figure: Figure }) {
-  if (figure.value === null && figure.note) {
-    return (
-      <span className="mb-n mb-n--body mb-n--muted" {...sourceAttrs(figure)}>
-        <span className="mb-n__word">Below the smallest reported value</span>
-      </span>
-    );
-  }
-  return null;
-}

@@ -38,8 +38,8 @@ export function MapLimits({ data }: { data: ReverseData }) {
         <Notice title="No failure found">
           <OutOf figure={a.noFailureOnAssumption} /> results of no failure found rest on that assumption. {data.statements.noFailure}
         </Notice>
-        <Notice title="Negligible failures only">
-          At <Num figure={a.limit24.count} /> waterfall funding points only a failure below one US dollar was found, and no economically significant statement is made.
+        <Notice title="Negligible failure only">
+          At <Num figure={a.limit24.count} /> waterfall funding points only a negligible failure, below one US dollar, was found, and no economically significant statement is made.
         </Notice>
       </div>
     </div>
@@ -138,7 +138,7 @@ export function SearchAccount({ data, meta }: { data: ReverseData; meta: MetaDat
         <h3 className="mb-h3">Repeated searches with the full scan</h3>
         <p>{a.repeated.statement}</p>
         <div className="reverse-account__pair">
-          <Comparison caption="Any failure, including below one US dollar" rows={a.repeated.anyFailure} />
+          <Comparison caption="Any failure, including a negligible failure" rows={a.repeated.anyFailure} />
           <Comparison caption="Economically significant failures" rows={a.repeated.economicFailure} />
         </div>
       </div>
@@ -147,7 +147,7 @@ export function SearchAccount({ data, meta }: { data: ReverseData; meta: MetaDat
         <Notice tone="field" title="No failure found">
           <OutOf figure={a.noFailureOnAssumption} /> results of no failure found rest on the assumption. {a.exploratory}
         </Notice>
-        <Notice tone="field" title="Negligible failures only">
+        <Notice tone="field" title="Negligible failure only">
           {a.limit24.statement}
         </Notice>
         <Notice tone="field" title="Liquidity failure, not insolvency">

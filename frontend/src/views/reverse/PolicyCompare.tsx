@@ -59,7 +59,7 @@ export function PolicyCompare({ data, ramp }: { data: ReverseData; ramp: Ramp })
         }
         table={
           <DataTable
-            caption="Outcome at each funding point, by policy, count of funding points"
+            caption="Funding points by outcome and policy"
             hideCaption
             rowKey="key"
             columns={[
@@ -109,7 +109,7 @@ export function PolicyCompare({ data, ramp }: { data: ReverseData; ramp: Ramp })
                             y={y}
                             width={Math.max(0, w - 1)}
                             height={36}
-                            fill={fill(seg.kind)}
+                            style={{ fill: fill(seg.kind) }}
                             className={`reverse-compare__seg reverse-compare__seg--${seg.kind}`}
                           >
                             <title>{`${b.label}: ${KIND_LABEL[seg.kind]}, ${formatCount(v)}`}</title>
@@ -144,14 +144,14 @@ export function PolicyCompare({ data, ramp }: { data: ReverseData; ramp: Ramp })
       </ChartFrame>
 
       <DataTable
-        caption="Least severe failing shock found across funding points, severity"
+        caption="Least severe failing shock across funding points"
         rowKey="key"
         columns={[
           { key: "policy", header: "Policy" },
           { key: "converged", header: "Points with a settled least severe shock", align: "right", render: (r) => <OutOf figure={r.converged as Figure} /> },
-          { key: "median", header: "Median", align: "right" },
-          { key: "smallest", header: "Smallest", align: "right" },
-          { key: "largest", header: "Largest", align: "right" },
+          { key: "median", header: "Median severity", align: "right" },
+          { key: "smallest", header: "Smallest severity", align: "right" },
+          { key: "largest", header: "Largest severity", align: "right" },
         ]}
         rows={bars.map((b) => ({ key: b.key, policy: b.label, converged: b.s.converged, median: b.s.median, smallest: b.s.smallest, largest: b.s.largest }))}
         note={bars

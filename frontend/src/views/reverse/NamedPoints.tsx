@@ -21,7 +21,7 @@ const STANDBY = ["0.0", "5.0"];
 const SHORT: Record<CellKind, string> = {
   severity: "",
   flat: "Fails with no shock",
-  negligible: "Negligible only",
+  negligible: "Negligible failure",
   unconverged: "Not settled",
   "none-found": "No failure found",
   "not-computed": "Not computed",
@@ -105,7 +105,7 @@ export function NamedPoints({ data, ramp, onFollow }: { data: ReverseData; ramp:
       <SelectionBar dims={["fund"]} label="Fund for the named funding regimes" />
       <MarkKeys kinds={["flat", "negligible", "unconverged", "none-found", "not-computed"]} />
       <DataTable
-        caption={`Least severe failing shock found at the named funding regimes, ${fundLabel(selection.fund)}, severity`}
+        caption={`Least severe failing shock found, ${fundLabel(selection.fund)}`}
         rowKey="key"
         columns={[
           { key: "label", header: "Policy, phasing and standby facility" },
@@ -116,7 +116,7 @@ export function NamedPoints({ data, ramp, onFollow }: { data: ReverseData; ramp:
           })),
         ]}
         rows={rows}
-        note="Severity of the least severe failing shock found by the search; larger is more extreme. Results are for a synthetic fund over the stated horizon."
+        note="Severity of the least severe failing shock found by the search at each named funding regime; larger is more extreme. Results are for a synthetic fund over the stated horizon."
       />
       {[...reasons].map((r) => (
         <Notice key={r}>{r}</Notice>

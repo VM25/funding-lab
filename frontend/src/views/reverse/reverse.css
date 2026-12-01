@@ -4,7 +4,7 @@
   --reverse-cell: 28px;
   --reverse-rh1: 5.5rem;
   --reverse-rh2: 3.25rem;
-  --reverse-dark-text: #fbeee9;
+  --reverse-dark-text: var(--on-severity);
 }
 
 @media (min-width: 600px) {
@@ -279,7 +279,7 @@
 }
 
 .reverse-mark--severity {
-  outline: 1px solid rgb(13 38 48 / 0.18);
+  outline: 1px solid var(--severity-edge);
   outline-offset: -1px;
 }
 
@@ -481,17 +481,19 @@
   background: var(--state-fail-deep);
   color: var(--on-field);
   --ink: var(--on-field);
-  --ink-soft: #f1d3cb;
-  --rule-soft: rgb(233 241 241 / 0.3);
+  --ink-soft: var(--on-fail-deep-soft);
+  --rule-soft: var(--on-field-rule);
+  --focus: var(--focus-on-dark);
 }
 
 .reverse-detail__below--clear {
   background: transparent;
   color: var(--ink);
   padding-inline: 0;
-  --ink: #0d2630;
-  --ink-soft: #33505b;
-  --rule-soft: rgb(13 38 48 / 0.28);
+  --ink: var(--ink-on-ground);
+  --ink-soft: var(--ink-soft-on-ground);
+  --rule-soft: var(--rule-soft-on-ground);
+  --focus: var(--focus-on-light);
 }
 
 .reverse-detail__missed {
@@ -690,7 +692,8 @@
   background: var(--state-fail-deep);
   color: var(--on-field);
   --ink: var(--on-field);
-  --ink-soft: #f1d3cb;
+  --ink-soft: var(--on-fail-deep-soft);
+  --focus: var(--focus-on-dark);
 }
 
 .reverse-fail__nav {

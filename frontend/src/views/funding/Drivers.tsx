@@ -18,7 +18,6 @@ import {
   Segmented,
   Select,
   Unavailable,
-  formatCount,
   formatOutOf,
   formatShare,
   fundLabel,
@@ -27,7 +26,7 @@ import {
   sourceAttrs,
   type PolicyKey as PolicySlug,
 } from "../../ui";
-import { NoteNum, PpNum, ppText } from "./PpNum";
+import { PpNum, ppText } from "./PpNum";
 import { findResilience, fundOf, fundingOf, marketOf, policyOf, policyResult, resilienceAvailable, termCases } from "./model";
 
 /* ---------- Which obligation binds ---------- */
@@ -39,7 +38,7 @@ export function BindingObligations({ data, inst }: { data: FundingData; inst: In
 
   const body = (() => {
     if (!row || !row.computed) {
-      return <Unavailable>{row?.reason?.note ?? "This combination of fund, funding and market conditions was not run. Nothing is estimated or filled in."}</Unavailable>;
+      return <Unavailable>{row?.reason?.note ?? "This combination of fund, funding and market conditions was not modelled. Nothing is estimated or filled in."}</Unavailable>;
     }
     const rows = POLICIES.map((p) => {
       const result = policyResult(row.policies, p.value);
@@ -52,12 +51,6 @@ export function BindingObligations({ data, inst }: { data: FundingData; inst: In
       );
       return { key: p.value, policy: p.value, incidence: result?.incidence, binding };
     });
-    const none = (r: (typeof rows)[number]) =>
-      !r.incidence || r.incidence.status === "not_computed"
-        ? "Not computed"
-        : r.incidence.status === "no_failure_observed"
-          ? "No failure observed"
-          : "Not computed";
     return (
       <DataTable
         caption="Obligation missed first, by policy"
@@ -82,8 +75,10 @@ export function BindingObligations({ data, inst }: { data: FundingData; inst: In
                     {r.binding.leading.counterparty.label}, due by {r.binding.leading.deadline.time}
                   </span>
                 </span>
+              ) : r.incidence && r.incidence.status === "no_failure_observed" ? (
+                <Num figure={r.incidence} />
               ) : (
-                <span className="funding__muted">{none(r)}</span>
+                <span className="funding__muted">Not computed</span>
               ),
           },
           {
@@ -104,7 +99,7 @@ export function BindingObligations({ data, inst }: { data: FundingData; inst: In
       <h2 id="funding-binding-h" className="mb-h2">
         Which obligation is missed first?
       </h2>
-      <p className="mb-lede">Across simulated outcomes over the horizon: how often each policy misses a payment, and which obligation it misses first.</p>
+      <p className="mb-lede">Across simulated outcomes over the horizon: how often each policy misses a payment, and which obligation is missed first.</p>
       <SelectionBar availability={available} dims={["fund", "funding", "market"]} label="Selection for the obligation missed first" />
       {body}
       <Notice tone="fail" title="Liquidity, not insolvency">
@@ -118,10 +113,29 @@ export function BindingObligations({ data, inst }: { data: FundingData; inst: In
 
 const POLICY_CHOICES: PolicySlug[] = ["waterfall", "buffer"];
 
-function samplingText(c: ContractTermContrast) {
-  const n = c.change.trials;
-  if (n === undefined) return "";
-  return c.every_trial ? `every trial, ${formatCount(n)} pairs` : `targeted sample, ${formatCount(n)} pairs`;
+function Sampling({ c }: { c: ContractTermContrast }) {
+  return (
+    <>
+      {c.every_trial ? "Every trial, " : "Targeted sample, "}
+      <Num figure={c.pairs} /> pairs
+    </>
+  );
+}
+
+/**
+  An incidence exported as computed with value 0 is a zero-failure result: worded "No failure
+  observed" with the trial count. The export carries no one-sided bound for these rows, so none is shown.
+*/
+function Incidence({ figure }: { figure: Figure }) {
+  if (figure.status !== "computed" || figure.value !== 0 || figure.trials === undefined) return <Num figure={figure} />;
+  return (
+    <span className="mb-n mb-n--body mb-n--nfo" {...sourceAttrs(figure)}>
+      <span className="mb-n__word">No failure observed</span>
+      <span className="mb-n__aside">
+        <span>{formatOutOf(0, figure.trials)}</span>
+      </span>
+    </span>
+  );
 }
 
 function TermChart({ title, reading, rows, policy }: { title: string; reading: string; rows: ContractTermContrast[]; policy: PolicySlug }) {
@@ -169,22 +183,16 @@ function TermChart({ title, reading, rows, policy }: { title: string; reading: s
           rowKey="key"
           columns={[
             { key: "label", header: "Term changed" },
-            { key: "reference_incidence", header: "Reference terms", align: "right" },
-            { key: "variant_incidence", header: "With the change", align: "right" },
+            { key: "reference_incidence", header: "Reference terms", align: "right", render: (r) => <Incidence figure={r.reference_incidence} /> },
+            { key: "variant_incidence", header: "With the change", align: "right", render: (r) => <Incidence figure={r.variant_incidence} /> },
             {
               key: "variant_economic_incidence",
-              header: "With the change, above the numerical scale",
+              header: "With the change, excluding negligible failures",
               align: "right",
               render: (r) => (r.variant_economic_incidence ? <Num figure={r.variant_economic_incidence} /> : "Same"),
             },
             { key: "change", header: "Change, percentage points", align: "right", render: (r) => <PpNum figure={r.change} interval /> },
-            { key: "pairs", header: "Trials compared", render: (r) => samplingText(r) },
-            {
-              key: "p",
-              header: "Adjusted p-value",
-              align: "right",
-              render: (r) => (r.p_value_adjusted.value === null ? <NoteNum figure={r.p_value_adjusted} /> : <Num figure={r.p_value_adjusted} />),
-            },
+            { key: "pairs", header: "Trials compared", render: (r) => <Sampling c={r} /> },
           ]}
           rows={rows.map((r) => ({ ...r }))}
         />
@@ -215,7 +223,7 @@ function TermChart({ title, reading, rows, policy }: { title: string; reading: s
                   <text className="funding__trow-label" x={0} y={top + 16}>
                     {r.label}
                   </text>
-                  <text className="funding__trow-value" x={innerWidth} y={top + 16} textAnchor="end">
+                  <text className="funding__trow-value" x={innerWidth} y={top + 16} textAnchor="end" {...sourceAttrs(r.change)}>
                     {ppText(r.change, false)}
                   </text>
                   <line className="funding__trow-track" x1={0} x2={innerWidth} y1={cy} y2={cy} />
@@ -338,15 +346,15 @@ export function ContractTermsEffect({ data, collateral }: { data: FundingData; c
         <Unavailable>No contract-term changes are available for this case and policy.</Unavailable>
       ) : (
         <TermChart
-          title={`Failure with each term changed: ${current.label}`}
-          reading="Each row moves from the reference terms (ring) to the changed term; the line around the changed term spans the 95% interval of the change."
+          title="Failure with each term changed"
+          reading={`${current.label}, ${POLICIES.find((o) => o.value === shownPolicy)?.label ?? shownPolicy} policy. Each row moves from the reference terms (ring) to the changed term; the line around the changed term spans the 95% interval of the change.`}
           rows={rows}
           policy={shownPolicy}
         />
       )}
       <div className="funding__notes">
         <Notice title="Read each change alone">
-          Intervals hold for each change on its own, not jointly across terms.
+          Intervals hold for each change separately, not jointly across terms.
           {rows.some((r) => r.key === "repo_tenor:all_overnight") &&
             " Near-certain failure under all-overnight repo follows from the path with no market move failing, not from rare moves."}
         </Notice>
@@ -360,7 +368,7 @@ export function ContractTermsEffect({ data, collateral }: { data: FundingData; c
       <div className="funding__flat">
         <h3 className="mb-h3">Funding combinations that fail with no market move</h3>
         <p className="mb-small">
-          Reference fund on a flat market, over the grid of funding terms. Exact counts, not estimates. The larger standby limit covers fewer combinations; each count states its total.
+          Reference fund on a flat market, over the grid of funding terms. Exact counts, not estimates. The larger standby limit covers fewer combinations; each count states the total.
         </p>
         <DataTable
           caption="Funding combinations failing on a flat market, by contract term"

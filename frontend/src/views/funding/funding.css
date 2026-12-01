@@ -15,7 +15,7 @@
   color: var(--ink-soft);
 }
 
-/* The answer: the day the cash runs out, or that it does not */
+/* The answer: the day the cash runs out, or that cash lasts */
 .funding__verdict {
   display: grid;
   gap: var(--space-3);
@@ -39,7 +39,7 @@
 }
 
 .funding__verdict-word {
-  font-size: var(--text-2xl);
+  font-size: var(--text-poster);
   font-stretch: var(--width-condensed);
   font-weight: 700;
   line-height: 0.95;

@@ -25,7 +25,7 @@ const unique = (xs: string[]) => Array.from(new Set(xs));
 function Coverage({ figure }: { figure: CloseOutFigure }) {
   return (
     <span className="counterparty__coverage">
-      Covers <Num figure={{ ...figure, value: figure.trials ?? null, unit: "count", lower: undefined, upper: undefined, source: { ...figure.source, field: `${figure.source.field} trials` } }} /> trials; not defined on{" "}
+      Covers <Num figure={figure.trialCount} /> trials; not defined on{" "}
       <Num figure={figure.notDefined} />; excluded after a calculation error <Num figure={figure.computational} />.
     </span>
   );
@@ -191,7 +191,7 @@ export function DefaultEffectSection({ data }: { data: CounterpartyData }) {
               },
             ]}
             rows={effects}
-            note="Share of trials with a missed payment within the horizon; change in percentage points with its 95% interval. Headroom in USD millions."
+            note="Share of trials with a missed payment within the horizon; change in percentage points with the 95% interval. Headroom in USD millions."
           />
         </Disclosure>
       </div>

@@ -16,6 +16,9 @@
 
   isAvailable(selection, availability) and firstAvailable(selection, availability, dims)
   help a view decide what to render when the current combination has no result.
+  nearestAvailable(selection, availability, dims) finds the computed combination that changes the
+  fewest dimensions (several if needed); when the current combination is not computed the bar
+  offers a button that moves to it, so a shared link never leaves the reader without a way out.
 */
 import { useCallback, useId, useMemo } from "react";
 import { useSearchParams } from "react-router";
@@ -126,6 +129,43 @@ export function firstAvailable(selection: Selection, availability: Availability,
   return undefined;
 }
 
+/**
+ * The computed combination closest to the selection: fewest dimensions changed, preferring
+ * changes in the later dimensions of `dims` (policy before market, funding and fund) and in the
+ * dimensions shown. Undefined when nothing is computed.
+ */
+export function nearestAvailable(selection: Selection, availability: Availability, dims: Dimension[] = DIMENSIONS): Selection | undefined {
+  if (availability(selection)) return selection;
+  const order = [...dims, ...DIMENSIONS.filter((d) => !dims.includes(d))];
+  let best: Selection | undefined;
+  let bestCost = Infinity;
+  const walk = (i: number, candidate: Selection, cost: number) => {
+    if (cost >= bestCost) return;
+    if (i === order.length) {
+      if (availability(candidate)) {
+        best = candidate;
+        bestCost = cost;
+      }
+      return;
+    }
+    const d = order[i];
+    const shown = i < dims.length;
+    // Weight: each changed dimension counts most, then a hidden one, then how early it comes.
+    const weight = 1000 + (shown ? 0 : 500) + 2 ** (order.length - 1 - i);
+    for (const option of DIMENSION_OPTIONS[d]) {
+      const same = option.value === selection[d];
+      walk(i + 1, { ...candidate, [d]: option.value } as Selection, cost + (same ? 0 : weight));
+    }
+  };
+  walk(0, selection, 0);
+  return best;
+}
+
+function optionShort(d: Dimension, value: string): string {
+  const o = (DIMENSION_OPTIONS[d] as readonly { value: string; label: string; short: string }[]).find((x) => x.value === value);
+  return o ? o.short : value;
+}
+
 type SelectionBarProps = {
   availability?: Availability;
   dims?: Dimension[];
@@ -136,6 +176,8 @@ export function SelectionBar({ availability, dims = DIMENSIONS, label = "Selecti
   const { selection, setSelection } = useSelection();
   const id = useId();
   const current = isAvailable(selection, availability);
+  const nearest = !current && availability ? nearestAvailable(selection, availability, dims) : undefined;
+  const changed = nearest ? DIMENSIONS.filter((d) => nearest[d] !== selection[d]) : [];
 
   const optionsFor = (d: Dimension): SegmentedOption[] =>
     DIMENSION_OPTIONS[d].map((o) => {
@@ -172,8 +214,15 @@ export function SelectionBar({ availability, dims = DIMENSIONS, label = "Selecti
         )}
       </div>
       <p className="mb-selbar__status" role="status">
-        {current ? "" : "Not computed for this combination. Select an available option."}
+        {current ? "" : nearest ? "Not computed for this combination." : "Not computed for this combination. Select an available option."}
       </p>
+      {nearest && changed.length > 0 && (
+        <p className="mb-selbar__way">
+          <button type="button" className="mb-button mb-press" onClick={() => setSelection(nearest)}>
+            {`Show the nearest computed combination: ${changed.map((d) => `${DIMENSION_LABEL[d]} ${optionShort(d, nearest[d])}`).join(", ")}`}
+          </button>
+        </p>
+      )}
     </div>
   );
 }

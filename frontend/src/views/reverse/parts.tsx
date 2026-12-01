@@ -6,23 +6,24 @@
     OutOf            "23 of 192" for a count figure, carrying its source attributes
     Para             a dataset sentence with its {name} figures rendered through Num
 */
-import { scaleLinear } from "d3-scale";
 import type { CSSProperties, ReactNode } from "react";
 import type { Figure } from "../../data/core";
 import type { Paragraph } from "../../data/reverse";
 import { Num, formatOutOf, formatSeverity, sourceAttrs } from "../../ui";
 import type { CellKind } from "./model";
 
-/* Same ramp as the shared heat grid, so severity reads the same across views. */
-const DARK = "#8f2414";
-const LIGHT = "#f2c9bb";
+/* Same ramp as the shared heat grid (tokens --severity-dark to --severity-light), so severity
+   reads the same across views. A colour-mix fill, since tokens cannot enter a d3 colour scale. */
+function severityFill(t: number): string {
+  const p = Math.round(Math.min(1, Math.max(0, t)) * 1000) / 10;
+  return `color-mix(in srgb, var(--severity-dark), var(--severity-light) ${p}%)`;
+}
 
 export type Ramp = { colour: (v: number) => string; light: (v: number) => boolean; lo: number; hi: number };
 
 export function makeRamp(lo: number, hi: number): Ramp {
-  const colour = scaleLinear<string>().domain([lo, hi]).range([DARK, LIGHT]).clamp(true);
   const t = (v: number) => (hi > lo ? (v - lo) / (hi - lo) : 0);
-  return { colour: (v) => colour(v), light: (v) => t(v) < 0.55, lo, hi };
+  return { colour: (v) => severityFill(t(v)), light: (v) => t(v) < 0.55, lo, hi };
 }
 
 export const KIND_LABEL: Record<CellKind, string> = {

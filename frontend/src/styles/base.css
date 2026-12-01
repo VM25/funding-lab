@@ -187,22 +187,16 @@ table {
   flex: 1;
   min-width: 0;
   display: flex;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  /* room for the focus outline inside the scroller */
+  /* every link stays visible: the list wraps onto a second line when the masthead is narrow */
   padding: 0 var(--space-2);
   margin: 0 calc(var(--space-2) * -1);
 }
 
-.mb-nav::-webkit-scrollbar {
-  display: none;
-}
-
 .mb-nav ul {
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
-  gap: clamp(0.9rem, 2vw, 1.75rem);
+  gap: 0 clamp(0.9rem, 2vw, 1.75rem);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -364,9 +358,10 @@ main:focus-visible {
   .mb-press:active {
     transform: none;
   }
+  /* Stop the movement only: a transform that places data stays where it is */
   [data-motion="move"] {
     transition-property: opacity !important;
-    transform: none !important;
+    animation: none !important;
   }
 }
 

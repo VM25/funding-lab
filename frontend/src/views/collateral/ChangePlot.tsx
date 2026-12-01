@@ -1,6 +1,6 @@
 /*
   Local chart: paired change in failure incidence (other policy minus base policy, same
-  trials) with its 95% interval, on an axis centred on no change. Values are stored as
+  trials) with the 95% interval, on an axis centred on no change. Values are stored as
   fractions with unit "pp"; see PpNum.tsx. Row labels sit above each interval so the chart
   fits narrow screens without a label column.
 */
@@ -40,7 +40,7 @@ export function ChangePlot({ title, reading, rows, extraColumns = [] }: Props) {
           columns={[
             { key: "label", header: "Comparison" },
             { key: "change", header: "Change in failure incidence", align: "right", render: (r) => <PpNum figure={r.figure as Figure} /> },
-            { key: "interval", header: "95% interval", align: "right", render: (r) => ppRange(r.figure as Figure) },
+            { key: "interval", header: "95% interval", align: "right", render: (r) => <span {...sourceAttrs(r.figure as Figure, "interval")}>{ppRange(r.figure as Figure)}</span> },
             ...extraColumns.map((c) => ({ key: c.key, header: c.header, align: "right" as const, num: c.num })),
           ]}
           rows={rows.map((r) => ({ key: r.key, label: r.label, figure: r.figure, change: "", interval: "", ...r.extra }))}
@@ -61,7 +61,7 @@ export function ChangePlot({ title, reading, rows, extraColumns = [] }: Props) {
               const cy = y0 + 32;
               const ok = f.status === "computed" && f.value !== null;
               return (
-                <g key={r.key} {...sourceAttrs(f)} aria-label={`${r.label}: ${ok ? `${ppText(f)}, 95% interval ${ppRange(f)}` : figureText(f)}`}>
+                <g key={r.key} {...sourceAttrs(f)} role="img" aria-label={`${r.label}: ${ok ? `${ppText(f)}, 95% interval ${ppRange(f)}` : figureText(f)}`}>
                   <text className="collateral__rowlabel" x={0} y={y0 + 13}>
                     {r.label}
                   </text>

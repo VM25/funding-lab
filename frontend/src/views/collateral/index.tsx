@@ -121,13 +121,21 @@ function CollateralBody({ c, inst, funding, meta }: BodyProps) {
         question="What collateral can the fund still pledge?"
         controls={<SelectionBar dims={["fund", "funding"]} label="Fund and funding regime for the inventory" />}
         answer={
-          <CapacityChart
-            level={2}
-            title="Holdings, pledges and lending value by asset"
-            reading={`${fundLabel(selection.fund)}: each asset's market value at the opening close, split into free and pledged, above what lenders advance against the free part after the ${fundingName.toLowerCase()} funding haircut and the standby haircut.`}
-            assets={assets}
-            fundingName={fundingName}
-          />
+          <div className="mb-stack">
+            <div className="collateral__answer">
+              <Num figure={cfg.encumbrance.unencumbered_treasuries} size="poster" />
+              <p className="mb-statement__caption">
+                of Treasury notes free to pledge at the opening close, {fundLabel(selection.fund)}, market value before haircuts.
+              </p>
+            </div>
+            <CapacityChart
+              level={2}
+              title="Holdings, pledges and lending value by asset"
+              reading={`${fundLabel(selection.fund)}: each asset's market value at the opening close, split into free and pledged, above what lenders advance against the free part after the ${fundingName.toLowerCase()} funding haircut and the standby haircut.`}
+              assets={assets}
+              fundingName={fundingName}
+            />
+          </div>
         }
         caption="USD millions at the opening close. Lending value is the free market value less the haircut, before facility limits."
       >
@@ -230,7 +238,7 @@ function Eligibility({
         />
       </div>
       <DataTable
-        caption="Lending value of the free holding under each funding regime, USD millions"
+        caption="Lending value of free holdings by funding regime"
         rowKey="key"
         columns={[
           { key: "asset", header: "Asset" },
@@ -244,7 +252,7 @@ function Eligibility({
           { key: "standby", header: "Standby", align: "right", num: { bare: true } },
         ]}
         rows={lendRows}
-        note="Before facility limits. A tighter funding regime raises the repo haircut and lowers what the same free holding secures."
+        note="USD millions, before facility limits. A tighter funding regime raises the repo haircut and lowers what the same free holding secures."
       />
     </section>
   );
@@ -275,7 +283,7 @@ function Pledges({
           What is already pledged at the opening
         </h2>
         <DataTable
-          caption="Market value by location at the opening close, USD millions"
+          caption="Market value by location at the opening close"
           rowKey="key"
           columns={[
             { key: "asset", header: "Asset" },
@@ -283,6 +291,7 @@ function Pledges({
             ...locations.map((l) => ({ key: `loc-${l.key}`, header: l.label, align: "right" as const, num: { bare: true } })),
           ]}
           rows={rows}
+          note="USD millions."
         />
       </section>
       <div className="collateral__coverage" aria-labelledby="collateral-coverage" role="group">
@@ -379,7 +388,7 @@ function Comparison({ c, inst, lk, daysText }: { c: CollateralData; inst: Instit
       </div>
       <p className="mb-small collateral__cell">{cellName}.</p>
       {!row?.computed ? (
-        <Unavailable>{reasonText(row?.reason?.note) ?? "This combination of fund, funding and market conditions was not run. Nothing is estimated or filled in."}</Unavailable>
+        <Unavailable>{reasonText(row?.reason?.note) ?? "This combination of fund, funding and market conditions was not modelled. Nothing is estimated or filled in."}</Unavailable>
       ) : (
         <ComparisonResults
           c={c}
@@ -429,13 +438,15 @@ function ComparisonResults({
     extra: { net: d.terminal_free_cash_net, cost: d.total_cost },
   }));
 
-  const cashRows: CashRow[] = terminal.map((t) => ({
+  const cashRows: (CashRow & { grossTrials: Figure })[] = terminal.map((t) => ({
     key: t.policy.key,
     label: label(t.policy),
     policy: lk.policy.fromKey(t.policy),
     gross: t.terminal_free_cash,
     net: t.terminal_free_cash_net,
     cost: t.total_cost,
+    trials: t.terminal_free_cash_net_trials,
+    grossTrials: t.terminal_free_cash_trials,
   }));
 
   const optCash: CashRow[] = opt.flatMap((o) => [
@@ -445,6 +456,7 @@ function ComparisonResults({
       policy: lk.policy.fromKey(o.base_policy),
       gross: o.terminal_free_cash.base,
       net: o.terminal_free_cash_net.base,
+      trials: o.terminal_free_cash_net.trials,
     },
     {
       key: `${o.base_policy.key}-opt`,
@@ -452,6 +464,7 @@ function ComparisonResults({
       policy: "optimising" as PolicyKey,
       gross: o.terminal_free_cash.other,
       net: o.terminal_free_cash_net.other,
+      trials: o.terminal_free_cash_net.trials,
     },
   ]);
 
@@ -461,7 +474,7 @@ function ComparisonResults({
 
       <IntervalDotPlot
         title={`Missed payments within ${daysText} business days`}
-        reading="Each mark is a policy's failure incidence with its 95% interval; a ring at zero marks no failure observed, with a dashed line to its upper bound."
+        reading="Each mark is a policy's failure incidence with the 95% interval; a ring at zero marks no failure observed, with a dashed line to the upper bound."
         rows={rows.map((p) => {
           const slug = lk.policy.fromKey(p.policy);
           return { key: p.policy.key, label: label(p.policy), policy: slug, figure: p.incidence };
@@ -473,21 +486,21 @@ function ComparisonResults({
         <Notice tone="fail" title="Missed payment, not insolvency">
           {inst.failure_definition}
         </Notice>
-        <Notice title="Scale">{inst.numerical_scale} The axis is stretched near zero so small incidences stay visible.</Notice>
+        <Notice title="Negligible failure">{inst.numerical_scale} The axis is stretched near zero so small incidences stay visible.</Notice>
       </div>
 
       {changeRows.length > 0 ? (
         <>
           <ChangePlot
             title="Change in failure incidence on the same trials"
-            reading="Each row runs two policies on identical trials; the change is the first policy's incidence less the second's, with its 95% interval."
+            reading="Each row runs two policies on identical trials; the change is the first policy's incidence less the second's, with the 95% interval."
             rows={changeRows}
             extraColumns={[
               { key: "net", header: `Change in net free cash at the day ${daysText} close, USD millions`, num: { bare: true } },
               { key: "cost", header: "Change in mean cost, USD millions", num: { bare: true, digits: 3 } },
             ]}
           />
-          <Notice title="Intervals">Each interval holds for its own comparison only, not jointly across the rows shown together.</Notice>
+          <Notice title="Intervals">Each interval holds for that comparison only, not jointly across the rows shown together.</Notice>
         </>
       ) : (
         <Empty>No paired comparison is published for this combination.</Empty>
@@ -506,7 +519,7 @@ function ComparisonResults({
             draws newly accepted on day {daysText}.
           </Notice>
           <DataTable
-            caption={`Mean funding, fee and sale cost over ${daysText} business days, USD millions`}
+            caption={`Mean cost over ${daysText} business days`}
             rowKey="key"
             columns={[
               { key: "label", header: "Policy" },
@@ -515,13 +528,11 @@ function ComparisonResults({
                 key: "survive",
                 header: `Trials reaching day ${daysText}`,
                 align: "right",
-                render: (r) => {
-                  const f = r.gross as Figure;
-                  return f.trials !== undefined ? <Num figure={{ ...f, value: f.trials, unit: "count", lower: undefined, upper: undefined }} /> : "Not applicable";
-                },
+                render: (r) => <Num figure={r.grossTrials as Figure} />,
               },
             ]}
-            rows={cashRows.map((r) => ({ ...r, survive: "" }))}
+            rows={cashRows}
+            note="Funding, fee and sale cost, USD millions."
           />
         </>
       )}
@@ -531,25 +542,29 @@ function ComparisonResults({
         {opt.length > 0 ? (
           <div className="mb-stack">
             <Notice title="Different planning inputs">{c.optimising_disclosure}</Notice>
+            {optimising && (
+              <p className="collateral__optinc">
+                Failure incidence of the optimising policy, {fundLabel(selection.fund)}, {fundingLabel(selection.funding).toLowerCase()} funding,{" "}
+                {marketLabel(selection.market).toLowerCase()} market: <Num figure={optimising.incidence} interval />
+              </p>
+            )}
             <DataTable
-              caption="Optimising policy against each rule policy on paired trials"
+              caption="Optimising policy against each rule policy"
               rowKey="key"
               columns={[
                 { key: "label", header: "Compared with" },
                 { key: "base", header: "Failure incidence, rule policy", align: "right", num: { count: true } },
-                { key: "other", header: "Failure incidence, optimising", align: "right", num: { interval: true } },
-                { key: "change", header: "Change", align: "right", render: (r) => <PpNum figure={r.change as Figure} interval /> },
+                { key: "change", header: "Change, optimising less rule policy, on the paired trials", align: "right", render: (r) => <PpNum figure={r.change as Figure} interval /> },
                 { key: "cost", header: "Change in mean cost, USD millions", align: "right", num: { bare: true, digits: 3, interval: true } },
               ]}
               rows={opt.map((o) => ({
                 key: o.base_policy.key,
                 label: label(o.base_policy),
                 base: o.failure.base,
-                other: o.failure.other,
                 change: o.failure.difference,
                 cost: o.total_cost.difference,
               }))}
-              note="Optimising figures are estimated on a targeted sample of paired trials with sampling weights."
+              note="Each change is estimated on a targeted sample of paired trials with sampling weights, so holds for that comparison only."
             />
             <CashDumbbell
               title={`Optimising: day ${daysText} free cash`}

@@ -150,15 +150,21 @@ main > .mb-band {
   --ink-soft: var(--on-field-soft);
   --ink-muted: var(--on-field-soft);
   --rule: var(--on-field);
-  --rule-soft: rgb(233 241 241 / 0.3);
+  --rule-soft: var(--on-field-rule);
   --state-fail-text: var(--on-field-fail);
-  --state-free-text: #9fd9cf;
+  --state-free-text: var(--on-field-free);
   --state-none: var(--on-field-soft);
+  --focus: var(--focus-on-dark);
+  --focus-inverse: var(--focus-on-light);
 }
 
 .mb-band--deep {
   background: var(--ground-deep);
   --ink-muted: var(--ink-soft);
+  /* Darker failure colours keep 4.5:1 for text and 3:1 for marks on the deeper ground */
+  --state-fail-text: var(--state-fail-deep);
+  --state-fail: var(--severity-dark);
+  --headroom: var(--severity-dark);
 }
 
 .mb-band--ground {
@@ -168,9 +174,10 @@ main > .mb-band {
 .mb-band--ink {
   background: var(--ink);
   color: var(--ground);
-  --ink-soft: #b9cdd1;
-  --ink-muted: #b9cdd1;
+  --ink-soft: var(--on-ink-soft);
+  --ink-muted: var(--on-ink-soft);
   --rule: var(--ground);
+  --focus: var(--focus-on-dark);
 }
 
 /* Headroom line */
@@ -206,7 +213,9 @@ main > .mb-band {
   --ink: var(--on-field);
   --ink-soft: var(--on-field-soft);
   --state-fail-text: var(--on-field-fail);
-  --state-free-text: #9fd9cf;
+  --state-free-text: var(--on-field-free);
+  --focus: var(--focus-on-dark);
+  --focus-inverse: var(--focus-on-light);
 }
 
 .mb-headroom--crossed .mb-headroom__below {
@@ -286,6 +295,20 @@ main > .mb-band {
   border-left: var(--rule-hair) solid var(--ink);
 }
 
+/* Wrapped track: each option carries its own hairline frame, overlapped so seams stay one line */
+.mb-seg__track[data-wrap] {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  width: auto;
+  border: 0;
+  padding: var(--rule-hair) 0 0 var(--rule-hair);
+}
+
+.mb-seg__track[data-wrap] .mb-seg__item {
+  border: var(--rule-hair) solid var(--ink);
+  margin: calc(var(--rule-hair) * -1) 0 0 calc(var(--rule-hair) * -1);
+}
+
 .mb-seg__input {
   position: absolute;
   inset: 0;
@@ -322,6 +345,11 @@ main > .mb-band {
 .mb-seg__input:focus-visible + .mb-seg__label {
   outline: var(--focus-width) solid var(--focus);
   outline-offset: -5px;
+}
+
+/* A checked segment is drawn in the inverse colours, so its ring uses the inverse focus colour */
+.mb-seg__input:checked:focus-visible + .mb-seg__label {
+  outline-color: var(--focus-inverse);
 }
 
 .mb-seg__item[data-disabled] .mb-seg__label {

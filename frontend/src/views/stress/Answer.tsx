@@ -44,7 +44,7 @@ export function Answer({ index, meta }: { index: StressIndex; meta: MetaData | u
             </dd>
           </div>
           <div>
-            <dt>Numerical-scale</dt>
+            <dt>Negligible failure</dt>
             <dd>
               <Num figure={cell.failure.numerical} count />
             </dd>
@@ -58,7 +58,7 @@ export function Answer({ index, meta }: { index: StressIndex; meta: MetaData | u
         </h2>
         <IntervalDotPlot
           title="Failure incidence by policy"
-          reading={`${context}: share of trials with a missed payment under each policy, with 95% intervals; a hollow marker means no failure observed, drawn to its upper bound.`}
+          reading={`${context}: share of trials with a missed payment under each policy, with 95% intervals; a hollow marker means no failure observed, drawn to the upper bound.`}
           rows={rows}
           xLabel="Failure incidence, % of trials"
         />

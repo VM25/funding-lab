@@ -13,13 +13,14 @@ import {
   Num,
   Statement,
   Unavailable,
-  formatCount,
   formatDay,
+  formatOutOf,
   formatValue,
   fundLabel,
   fundingLabel,
   marketLabel,
   policyLabel,
+  sourceAttrs,
   type FundKey,
   type FundingKey,
 } from "../../ui";
@@ -130,8 +131,8 @@ function Opening({ config, asOf, fund }: { config: ConfigurationProfile; asOf: s
   const { above, below } = openingPieces(config, (f) => formatDay(f.value ?? 0));
   return (
     <OpeningPosition
-      title={`${fundLabel(fund)}, close of ${plainDate(asOf)}`}
-      reading="Free and pledged holdings sit above the payment line; repo principal owed to the lender hangs below it, on the same scale."
+      title={`Opening position, ${plainDate(asOf)}`}
+      reading={`${fundLabel(fund)} at the close. Free and pledged holdings sit above the payment line; repo principal owed to the lender hangs below the line, on the same scale.`}
       above={above}
       below={below}
     />
@@ -233,11 +234,12 @@ function AtAGlance({ config }: { config: ConfigurationProfile }) {
         <h3 className="mb-h3">Where each holding sits</h3>
         <p className="mb-small overview-inventory__lede">
           The repo lender requires cover of <Num figure={e.repo_coverage_required} />; the pledged pool provides{" "}
-          <Num figure={e.repo_coverage_provided} /> after its haircut.
+          <Num figure={e.repo_coverage_provided} /> after the haircut.
         </p>
         <DataTable
-          caption="Holdings by location at the opening close, USD millions"
+          caption="Holdings by location at the opening close"
           rowKey="key"
+          note="USD millions, market value at the opening close."
           columns={[
             { key: "asset", header: "Holding" },
             { key: "holding", header: "Total", align: "right", num: { bare: true } },
@@ -271,7 +273,7 @@ function Owed({ config, data }: { config: ConfigurationProfile; data: Institutio
       <div className="overview-owed">
         <RepoSchedule
           title="Repo principal falling due, by business day"
-          reading={`The overnight tranche falls due every business day unless the lender renews it, the term tranches on ${termDays}; under tightened and severe funding, stress starts on ${formatDay(h.stress_start_day.value ?? 0)}.`}
+          reading={`The overnight tranche falls due every business day unless renewed by the lender, the term tranches on ${termDays}; under tightened and severe funding, stress starts on ${formatDay(h.stress_start_day.value ?? 0)}.`}
           horizon={h.days}
           stressStart={h.stress_start_day}
           tranches={config.repo}
@@ -369,13 +371,36 @@ function readingFor(rows: IntervalRow[], funding: string): string {
     const lo = listText(computed.filter((r) => r.figure.value === loV).map((r) => r.label));
     parts.push(
       hiV === loV
-        ? `the fund misses a payment under ${hi} in ${formatValue(hiV, "share")} of trials`
-        : `the fund misses a payment most often under ${hi}, in ${formatValue(hiV, "share")} of trials, and least often under ${lo}, in ${formatValue(loV, "share")}`,
+        ? `the fund misses a payment equally often under ${hi}`
+        : `the fund misses a payment most often under ${hi} and least often under ${lo}`,
     );
   }
-  if (none.length > 0) parts.push(`no failure is observed under ${listText(none)}`);
+  if (none.length > 0) parts.push(`no failure observed under ${listText(none)}, with trial count and upper bound stated below the chart`);
   if (parts.length === 0) return `Under ${funding} funding no policy has a published result in this market.`;
-  return `Under ${funding} funding, ${parts.join("; ")}.`;
+  return `Under ${funding} funding, ${parts.join("; ")}. Shares, counts and 95% intervals are in the chart and table.`;
+}
+
+/** Zero-failure rows stated with trial count and one-sided upper bound, each tagged with its figure. */
+function NoFailureNote({ rows, funding }: { rows: IntervalRow[]; funding: string }) {
+  const none = rows.filter((r) => r.figure.status === "no_failure_observed");
+  if (none.length === 0) return null;
+  return (
+    <p className="mb-small overview-panel__nfo">
+      Under {funding} funding,{" "}
+      {none.map((r, i) => (
+        <span key={r.key}>
+          {i > 0 && "; "}
+          {r.label}:{" "}
+          <span {...sourceAttrs(r.figure)}>
+            No failure observed
+            {r.figure.trials != null ? `, ${formatOutOf(0, r.figure.trials)} trials` : ", trial count of the sample not published"}
+            {r.figure.upper !== undefined && `, upper bound ${formatValue(r.figure.upper, r.figure.unit)}`}
+          </span>
+        </span>
+      ))}
+      .
+    </p>
+  );
 }
 
 function Resilience({ data, config }: { data: InstitutionData; config: ConfigurationProfile }) {
@@ -391,7 +416,6 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
   const sampleNote = computed
     .flatMap((r) => r.policies)
     .find((p) => policyOf(p) === "optimising" && p.incidence.status !== "not_computed")?.incidence.note;
-  const horizonText = `${formatCount(data.horizon.days.value ?? 0)} business days`;
   const solvencyRows = computed.flatMap((r) =>
     r.policies.flatMap((p) => {
       const policy = policyOf(p);
@@ -418,7 +442,7 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
       </div>
       <p className="mb-lede overview-res__lede">
         {fundLabel(selection.fund)}, {marketLabel(selection.market).toLowerCase()} market. Share of trials ending in a missed payment
-        within {horizonText}, with 95% intervals and counts, under each funding regime.
+        within <Num figure={data.horizon.days} bare /> business days, with 95% intervals and counts, under each funding regime.
       </p>
 
       {!marketAvailable(data, selection) ? (
@@ -447,6 +471,7 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
                   xMax={xMax}
                   scale="sqrt"
                 />
+                <NoFailureNote rows={pr} funding={name.toLowerCase()} />
               </div>
             );
           })}
@@ -455,7 +480,7 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
 
       <div className="overview-notes">
         <Notice title="Conditional result">{data.conditioning}</Notice>
-        <Notice title="Small failures">{data.numerical_scale}</Notice>
+        <Notice title="Negligible failure">{data.numerical_scale}</Notice>
         {optimisingShown && (
           <Notice title="Optimising policy">
             {sampleNote ? `${sampleNote} ` : ""}
@@ -467,7 +492,7 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
       {solvencyRows.length > 0 && (
         <Disclosure summary="Net asset value when the payment was missed">
           <DataTable
-            caption={`${fundLabel(selection.fund)}, ${marketLabel(selection.market).toLowerCase()} market: solvency of failing trials`}
+            caption="Solvency of failing trials"
             rowKey="key"
             columns={[
               { key: "condition", header: "Funding and policy" },
@@ -475,7 +500,7 @@ function Resilience({ data, config }: { data: InstitutionData; config: Configura
               { key: "median", header: "Median NAV at failure, times opening NAV", align: "right", num: { digits: 2 } },
             ]}
             rows={solvencyRows}
-            note="Optimising policy results are estimated on a sample and carry no solvency figure."
+            note={`${fundLabel(selection.fund)}, ${marketLabel(selection.market).toLowerCase()} market. Optimising policy results are estimated on a sample and carry no solvency figure.`}
           />
         </Disclosure>
       )}

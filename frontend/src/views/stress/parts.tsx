@@ -47,7 +47,7 @@ export function PpNum({ figure, interval = false }: { figure: Figure; interval?:
 export function OutOf({ figure, className }: { figure: Figure; className?: string }) {
   const events = figure.events ?? figure.value;
   return (
-    <span className={["mb-n", className].filter(Boolean).join(" ")} {...sourceAttrs(figure)}>
+    <span className={["mb-n", className].filter(Boolean).join(" ")} {...sourceAttrs(figure, figure.events !== undefined ? "count" : undefined)}>
       {events === null || figure.trials === undefined ? STATUS_TEXT.not_computed : formatOutOf(events, figure.trials)}
     </span>
   );
@@ -66,9 +66,18 @@ export function NotComputedMark({ children }: { children?: ReactNode }) {
 
 /** Short text for a grid cell: the value, or a short status word. */
 export function shortText(f: Figure, digits?: number): string {
-  if (f.status === "no_failure_observed") return "None observed";
+  if (f.status === "no_failure_observed") return STATUS_TEXT.no_failure_observed;
   if (f.status === "computed" && f.value !== null) return formatValue(f.value, f.unit, { digits });
   return STATUS_TEXT[f.status as keyof typeof STATUS_TEXT] ?? STATUS_TEXT.not_computed;
+}
+
+/** Second line for a zero-failure grid entry: the trial count and the one-sided upper bound. */
+export function boundText(f: Figure): string | undefined {
+  if (f.status !== "no_failure_observed") return undefined;
+  const parts: string[] = [];
+  if (f.trials !== undefined) parts.push(formatOutOf(0, f.trials));
+  if (f.upper !== undefined) parts.push(`upper bound ${formatValue(f.upper, f.unit)}`);
+  return parts.length ? parts.join(", ") : undefined;
 }
 
 /**

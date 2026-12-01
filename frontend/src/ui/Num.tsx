@@ -25,18 +25,25 @@
 
   Every rendering carries data-source-file, data-source-field, data-value (unrounded)
   and data-status. Use sourceAttrs(figure) to put the same attributes on SVG marks.
+  An element that shows only one part of a figure (its count "16 of 8,000", its interval
+  "0.11 to 0.32%" or its upper bound) passes that part: sourceAttrs(figure, "count") adds
+  data-part, while data-value stays the figure's estimate.
 */
 import type { Figure } from "../data/core";
 import { formatOutOf, formatRange, formatValue, type FormatOptions } from "./format";
 
 export type NumSize = "body" | "large" | "poster";
 
-export function sourceAttrs(figure: Figure) {
+/** The part of a figure an element shows when it is not the estimate itself. */
+export type FigurePart = "count" | "interval" | "bound";
+
+export function sourceAttrs(figure: Figure, part?: FigurePart) {
   return {
     "data-source-file": figure.source.file,
     "data-source-field": figure.source.field,
     "data-value": figure.value === null ? "" : String(figure.value),
     "data-status": figure.status,
+    ...(part ? { "data-part": part } : {}),
   } as const;
 }
 

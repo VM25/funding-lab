@@ -47,7 +47,7 @@ export function Survival({ index }: { index: StressIndex }) {
         </li>
       </ul>
       <DataTable
-        caption={`Survival by policy: ${fundLong(selection.fund)}, ${fundingText(selection.funding)} funding, ${marketText(selection.market)} market`}
+        caption="Survival by policy"
         rowKey="key"
         columns={[
           { key: "label", header: "Policy" },
@@ -65,7 +65,7 @@ export function Survival({ index }: { index: StressIndex }) {
           },
         ]}
         rows={rows.map((r) => ({ ...r, key: r.policy, atHorizon: "", meanDays: "" }))}
-        note="Fat-tailed daily market moves. Intervals are 95%."
+        note={`${fundLong(selection.fund)}, ${fundingText(selection.funding)} funding, ${marketText(selection.market)} market. Fat-tailed daily market moves. Intervals are 95%.`}
       />
       <HeadroomChart rows={rows} note={index.data.notes.headroom} selected={selection.policy} />
     </section>
@@ -173,8 +173,13 @@ function HeadroomChart({ rows, note, selected }: { rows: PolicyCell[]; note: str
                     QUANTS.map((q, qi) => {
                       const f = r.cell!.headroom[q.key];
                       const labelY = f.value !== null ? y(f.value) : 0;
-                      const prev = qi > 0 ? r.cell!.headroom[QUANTS[qi - 1].key].value : null;
+                      // The median label sits left of its marker, the two lower quantities to the right of
+                      // theirs; a label is left out when it would sit on another label on the same side.
+                      const prev = qi === 2 ? r.cell!.headroom[QUANTS[1].key].value : null;
                       const crowded = prev !== null && Math.abs(y(prev) - labelY) < 13;
+                      // Keep the value off the payment line: move it clear by half a line of text.
+                      const nearLine = Math.abs(labelY - zero) < 8;
+                      const textY = nearLine ? (labelY <= zero ? zero - 9 : zero + 9) : labelY;
                       if (f.status !== "computed" || f.value === null) {
                         return (
                           <text key={q.key} className="stress__hq-nonetext" x={cx} y={20 + qi * 16} textAnchor="middle">
@@ -185,7 +190,7 @@ function HeadroomChart({ rows, note, selected }: { rows: PolicyCell[]; note: str
                       const off = (qi - 1) * Math.min(14, x.bandwidth() / 5);
                       const px = cx + off;
                       return (
-                        <g key={q.key} {...sourceAttrs(f)} aria-label={`${r.label}, ${q.label}: ${figureText(f, { interval: true })}`}>
+                        <g key={q.key} {...sourceAttrs(f)} role="img" aria-label={`${r.label}, ${q.label}: ${figureText(f, { interval: true })}`}>
                           {f.lower !== undefined && f.upper !== undefined && (
                             <line x1={px} x2={px} y1={y(f.lower)} y2={y(f.upper)} stroke={style.color} strokeWidth={2} />
                           )}
@@ -195,7 +200,14 @@ function HeadroomChart({ rows, note, selected }: { rows: PolicyCell[]; note: str
                             <MarkerPath shape="ring" x={px} y={y(f.value)} size={q.size} color={style.color} />
                           )}
                           {isSel && !crowded && (
-                            <text className="stress__hq-val" x={cx + x.bandwidth() / 2 - 2} y={y(f.value)} dy="0.32em" textAnchor="end">
+                            <text
+                              className="stress__hq-val"
+                              x={q.key === "median" ? px - q.size / 2 - 4 : px + q.size / 2 + 4}
+                              y={textY}
+                              dy="0.32em"
+                              textAnchor={q.key === "median" ? "end" : "start"}
+                              {...sourceAttrs(f)}
+                            >
                               {formatValue(f.value, "usd_m", { bare: true })}
                             </text>
                           )}

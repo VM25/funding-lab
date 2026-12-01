@@ -26,8 +26,16 @@ export type DataSource = {
   provider: string;
   /** What the data are used for. */
   use: string;
-  /** Provider page. */
+  /** Address of the data file as recorded in the data manifest; opens a file download, not a page. */
   url: string;
+  /** Plain label of what `url` opens, such as "Source data file (CSV)". */
+  urlLabel: string;
+  /** Always "data_file": `url` is a data file, never a provider page. */
+  urlKind: "data_file";
+  /** Provider's page address where the data manifest holds one; null otherwise. */
+  pageUrl: string | null;
+  /** Label of `pageUrl` ("Provider page"); null when there is no page address. */
+  pageLabel: string | null;
   /** Citation as recorded; shown verbatim. */
   citation: string;
   /** Third-party notice; shown verbatim, never edited. */

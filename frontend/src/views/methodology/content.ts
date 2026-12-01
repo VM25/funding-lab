@@ -68,7 +68,7 @@ export const ASSUMPTIONS: { key: string; assumed: string; matters: string }[] = 
   {
     key: "regimes",
     assumed: "Funding regimes are imposed from the onset day and carry no likelihood.",
-    matters: "Each failure rate is conditional on the regime. No unconditional likelihood of a missed payment follows from it.",
+    matters: "Each failure rate is conditional on the regime. No unconditional likelihood of a missed payment follows from the regime results.",
   },
   {
     key: "independence",

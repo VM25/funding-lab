@@ -64,7 +64,7 @@ export function DefaultSection({ data }: { data: CounterpartyData }) {
           content: (
             <IntervalDotPlot
               title={`${d.label}: share of trials with a default`}
-              reading="Each row is a dependence setting; the marker is the share of trials in which the dealer defaulted within the horizon, with its exact 95% interval."
+              reading="Each row is a dependence setting; the marker is the share of trials in which the dealer defaulted within the horizon, with the exact 95% interval."
               xLabel="Share of trials with a default, %"
               xMax={sampledMax}
               rows={sampled.map((r) => ({

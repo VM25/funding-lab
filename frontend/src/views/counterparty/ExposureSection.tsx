@@ -12,6 +12,7 @@ import type { CounterpartyExposureData, ExposureProfile } from "../../data/count
 import { AxisBottom, AxisLeft, ChartFrame, SmallMultiples } from "../../charts";
 import { DataTable, Notice, Num, Segmented, formatDay, formatValue, sourceAttrs } from "../../ui";
 import type { Series } from "../../data/stress";
+import type { Figure } from "../../data/core";
 import { point, useSwapClass } from "./figures";
 
 const MEASURES = ["current", "current_uncollateralised", "close_out", "close_out_uncollateralised"] as const;
@@ -45,9 +46,9 @@ function ProfileChart({ profile, horizon, yMax }: { profile: ExposureProfile; ho
 
   return (
     <ChartFrame
-      level={4}
+      level={3}
       title={`${profile.dealer.label}: ${profile.measure.label.toLowerCase()}`}
-      reading="Expected exposure each business day, with potential future exposure at the 95% and 99% levels and their daily 95% intervals."
+      reading="Expected exposure each business day, with potential future exposure at the 95% and 99% levels with daily 95% intervals."
       height={(w) => Math.min(340, Math.max(240, w * 0.6))}
       margin={{ top: 14, right: 72, bottom: 52, left: 60 }}
       minWidth={300}
@@ -125,7 +126,8 @@ function ProfileChart({ profile, horizon, yMax }: { profile: ExposureProfile; ho
   );
 }
 
-function Stats({ profile, horizon }: { profile: ExposureProfile; horizon: number }) {
+function Stats({ profile, horizon, horizonFigure }: { profile: ExposureProfile; horizon: number; horizonFigure: Figure }) {
+  const day = <span {...sourceAttrs(horizonFigure)}>{horizon}</span>;
   return (
     <dl className="counterparty__stats">
       <div>
@@ -141,19 +143,19 @@ function Stats({ profile, horizon }: { profile: ExposureProfile; horizon: number
         </dd>
       </div>
       <div>
-        <dt>Potential future exposure at 99%, day {horizon}</dt>
+        <dt>Potential future exposure at 99%, day {day}</dt>
         <dd>
           <Num figure={point(profile.pfe.q99, horizon)} interval digits={3} />
         </dd>
       </div>
       <div>
-        <dt>Trials with positive exposure, day {horizon}</dt>
+        <dt>Trials with positive exposure, day {day}</dt>
         <dd>
           <Num figure={point(profile.positiveShare, horizon)} />
         </dd>
       </div>
       <div>
-        <dt>Days with a 99% interval wider than targeted</dt>
+        <dt>Days with a 99% interval wider than the stated precision</dt>
         <dd>
           <Num figure={profile.pfe.q99.daysTargetNotMet} />
         </dd>
@@ -206,7 +208,7 @@ export function ExposureSection({ data, periods }: { data: CounterpartyExposureD
       </h2>
       <p className="mb-lede counterparty__lede">{data.notes.exposure}</p>
       <p className="mb-small counterparty__basis">
-        Each dealer on its own, never netted with the other. <Num figure={data.trials} /> trials, {data.market.label.toLowerCase()},{" "}
+        Each dealer separately, never netted with the other. <Num figure={data.trials} /> trials, {data.market.label.toLowerCase()},{" "}
         {data.law.label.toLowerCase()}. {data.notes.engine}
       </p>
 
@@ -226,7 +228,7 @@ export function ExposureSection({ data, periods }: { data: CounterpartyExposureD
             content: profile ? (
               <div className="counterparty__panel">
                 <ProfileChart profile={profile} horizon={horizon} yMax={yMax} />
-                <Stats profile={profile} horizon={horizon} />
+                <Stats profile={profile} horizon={horizon} horizonFigure={data.horizonDays} />
               </div>
             ) : (
               <p className="counterparty__none">
@@ -254,7 +256,7 @@ export function ExposureSection({ data, periods }: { data: CounterpartyExposureD
         </div>
       )}
       <Notice title="Limit">
-        Potential future exposure is a quantile of modelled outcomes, not a cap. The 95% intervals cover sampling error from the number of trials, not error in the market assumptions.
+        Potential future exposure is the 95th or 99th percentile level of modelled outcomes, not a cap. The 95% intervals cover sampling error from the number of trials, not error in the market assumptions.
       </Notice>
     </section>
   );

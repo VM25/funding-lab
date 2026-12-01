@@ -91,8 +91,8 @@ export function Uncertainty({ level }: { level: Figure | undefined }) {
               </Example>
             </dl>
             <IntervalDotPlot
-              title={`${config.label}: ${lowerFirst(full.funding.label)}, ${lowerFirst(full.market.label)}`}
-              reading="A solid line spans the interval around each rate; a dashed line runs from zero to the upper bound where no failure was observed; an outlined empty row was not computed."
+              title="Failure incidence by policy"
+              reading={`${config.label}, ${lowerFirst(full.funding.label)}, ${lowerFirst(full.market.label)}. A solid line spans the interval around each rate; a dashed line runs from zero to the upper bound where no failure was observed; an outlined empty row was not computed.`}
               xLabel="Trials with a missed payment, % of trials"
               rows={full.policies.map((p) => {
                 const slug = POLICY_SLUG[p.policy.key];

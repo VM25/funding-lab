@@ -16,7 +16,7 @@ function OutcomeCell({ o }: { o: ScenarioOutcome }) {
         </span>
         <span className="stress__oc-sub">
           {[o.obligation?.label, o.party?.label].filter(Boolean).join(", ")}
-          {o.numericalScale ? ". Numerical-scale" : ""}
+          {o.numericalScale ? ". Negligible failure" : ""}
         </span>
       </span>
     );
@@ -55,7 +55,7 @@ export function Catalogue() {
                 {sd.notes.catalogue} {sd.notes.severity}
               </p>
               <DataTable
-                caption={`Failing scenarios by policy: ${fundLong(selection.fund)}`}
+                caption="Failing scenarios by policy"
                 rowKey="key"
                 columns={[
                   { key: "label", header: "Funding and standby facility" },
@@ -70,7 +70,7 @@ export function Catalogue() {
                   })),
                 ]}
                 rows={countRows}
-                note="Count of catalogue scenarios with a missed payment within the horizon, per policy."
+                note={`${fundLong(selection.fund)}. Count of catalogue scenarios with a missed payment within the horizon, per policy.`}
               />
               <DatasetGate state={cat} shape="table">
                 {(cd) => <ScenarioList sd={sd} cd={cd} fundingPick={fundingPick} setFundingPick={setFundingPick} show={show} setShow={setShow} />}

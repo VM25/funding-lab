@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
+  <!-- MarginBound mark: ground above the headroom line, the field below. Colours from tokens.css:
+       --ground #c7d9dc, --headroom #d8402a, --field #0f4a4f, --ink #0d2630. Square corners. -->
+  <rect width="32" height="32" fill="#0d2630"/>
+  <rect x="2" y="2" width="28" height="13" fill="#c7d9dc"/>
+  <rect x="2" y="15" width="28" height="4" fill="#d8402a"/>
+  <rect x="2" y="19" width="28" height="11" fill="#0f4a4f"/>
+</svg>

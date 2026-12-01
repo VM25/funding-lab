@@ -171,7 +171,7 @@ export function FailurePaths({ data, horizon, selected, onSelect, headingId }: P
       </div>
       <Disclosure summary="Day-by-day record">
         <DataTable
-          caption={`Day-by-day record, ${replay.label}`}
+          caption="Day-by-day record of the selected failure path"
           hideCaption
           rowKey="key"
           columns={[

@@ -7,7 +7,7 @@
 import { scaleLinear } from "d3-scale";
 import type { Figure } from "../../data/core";
 import { AxisBottom, AxisLeft, ChartFrame, HeadroomRule, StateKeys } from "../../charts";
-import { DataTable, Num, formatDay, formatValue, sourceAttrs } from "../../ui";
+import { DataTable, Num, figureText, formatDay, formatValue, sourceAttrs } from "../../ui";
 import { amountDigits } from "./DayPanel";
 import { drawsOnResources, type LedgerDay } from "./model";
 
@@ -182,7 +182,7 @@ export function LedgerChart({ title, reading, horizon, days, markers, failure, s
                     return <rect key={o.key} {...sourceAttrs(o.amount)} className={cls} x={x(d.day) + pad} width={barW} y={top} height={total} />;
                   })}
                   <rect className="funding__hit" x={x(d.day)} width={step} y={-8} height={innerHeight + 8} onClick={() => onSelect(d.day)}>
-                    <title>{`${formatDay(d.day)}: free cash ${formatValue(fc, "usd_m")}${below[i] > 0 ? ", obligations due" : ""}`}</title>
+                    <title>{`${formatDay(d.day)}: select to show free cash${below[i] > 0 ? " and obligations due" : ""}`}</title>
                   </rect>
                 </g>
               );
@@ -196,7 +196,7 @@ export function LedgerChart({ title, reading, horizon, days, markers, failure, s
                   y={innerHeight - 10}
                   textAnchor={failure.day > horizon * 0.6 ? "end" : "start"}
                 >
-                  {failure.label}
+                  {failure.label}, <tspan {...sourceAttrs(failure.unmet)}>{figureText(failure.unmet)}</tspan> unmet
                 </text>
               </g>
             )}

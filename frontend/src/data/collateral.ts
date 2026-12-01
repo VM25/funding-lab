@@ -11,7 +11,13 @@ import type { Choice, Encumbrance, Horizon } from "./institution";
  */
 
 /** Both arms of a paired comparison and their difference (other minus base), with 95% interval on the difference. */
-export type Arms = { base: Figure; other: Figure; difference: Figure };
+export type Arms = {
+  base: Figure;
+  other: Figure;
+  difference: Figure;
+  /** Paired trials both arms are taken over, as a figure of its own (record field `n_pairs`); present on terminal free cash and cost arms only. */
+  trials?: Figure;
+};
 
 export type CollateralData = {
   horizon: Horizon;
@@ -65,6 +71,10 @@ export type CollateralData = {
     terminal_free_cash_net: Figure;
     /** Mean funding, fee and sale cost over the 30 days (USD m). */
     total_cost: Figure;
+    /** Trials the gross mean is taken over (record field `n_paths`); "not_applicable" when none survive. */
+    terminal_free_cash_trials: Figure;
+    /** Trials the net mean is taken over (record field `n_paths`); "not_applicable" when none survive. */
+    terminal_free_cash_net_trials: Figure;
   }[];
   /** Two rule policies on the same trials (every trial): other minus base. */
   differences: {

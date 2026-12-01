@@ -58,8 +58,6 @@ function layout(innerWidth: number, n: number) {
   return { cols, perCol, colW };
 }
 
-const pctText = (f?: Figure) => (f && f.value !== null ? `${formatShare(f.value)} haircut` : "");
-
 export function CapacityChart({ title, reading, assets, fundingName, level = 3 }: Props) {
   const max = Math.max(1, ...assets.map((a) => val(a.holding)));
 
@@ -115,9 +113,6 @@ export function CapacityChart({ title, reading, assets, fundingName, level = 3 }
           <>
             {Array.from({ length: cols }, (_, c) => (
               <g key={`col-${c}`} transform={`translate(${c * (colW + COL_GAP)},0)`}>
-                {ticks.map((t) => (
-                  <line key={t} className="mb-ax__grid" x1={x(t)} x2={x(t)} y1={0} y2={plotH} />
-                ))}
                 <AxisBottom
                   scale={x}
                   ticks={ticks}
@@ -148,10 +143,14 @@ export function CapacityChart({ title, reading, assets, fundingName, level = 3 }
                 const lent = val(fig);
                 const ratio = free > 0 ? Math.min(1, lent / free) : 0;
                 return (
-                  <g {...(fig ? sourceAttrs(fig) : {})} aria-label={`${a.label}, ${label}: ${fig ? figureText(fig) : "not accepted"}`}>
+                  <g {...(fig ? sourceAttrs(fig) : {})} role="img" aria-label={`${a.label}, ${label}: ${fig ? figureText(fig) : "not accepted"}`}>
                     <text className="collateral__rowlabel" x={0} y={y0 + 12}>
                       {label}
-                      {haircut && <tspan className="collateral__rowsub">{`, ${pctText(haircut)}`}</tspan>}
+                      {haircut && (
+                        <tspan className="collateral__rowsub">
+                          , <tspan {...sourceAttrs(haircut)}>{haircut.value !== null ? formatShare(haircut.value) : figureText(haircut)}</tspan> haircut
+                        </tspan>
+                      )}
                     </text>
                     <text className="collateral__rowvalue" x={colW} y={y0 + 12} textAnchor="end">
                       {fig ? formatUsdM(lent) : "Not accepted"}
@@ -173,12 +172,21 @@ export function CapacityChart({ title, reading, assets, fundingName, level = 3 }
                   </g>
                 );
               };
+              /* Gridlines run only through the bar bands, never through titles, labels or totals */
+              const bands: [number, number][] = [
+                [rowY(0) + TEXT_H, HELD_H],
+                ...(a.repo ? [[rowY(1) + TEXT_H, BAR_H] as [number, number]] : []),
+                [rowY(2) + TEXT_H, BAR_H],
+              ];
               return (
                 <g key={a.key} transform={`translate(${gx},${gy})`}>
+                  {ticks.map((t) =>
+                    bands.map(([y, h]) => <line key={`${t}-${y}`} className="mb-ax__grid" x1={x(t)} x2={x(t)} y1={y} y2={y + h} />),
+                  )}
                   <text className={`collateral__asset${colW < 480 ? " is-narrow" : ""}`} x={0} y={17}>
                     {a.label}
                   </text>
-                  <g {...sourceAttrs(a.holding)} aria-label={`${a.label}, held at opening: ${figureText(a.holding)}`}>
+                  <g {...sourceAttrs(a.holding)} role="img" aria-label={`${a.label}, held at opening: ${figureText(a.holding)}`}>
                     <text className="collateral__rowlabel" x={0} y={rowY(0) + 12}>
                       Held at opening
                     </text>
@@ -187,7 +195,7 @@ export function CapacityChart({ title, reading, assets, fundingName, level = 3 }
                     </text>
                   </g>
                   {free > 0 && (
-                    <g {...sourceAttrs(a.free)} aria-label={`${a.label}, free: ${figureText(a.free)}`}>
+                    <g {...sourceAttrs(a.free)} role="img" aria-label={`${a.label}, free: ${figureText(a.free)}`}>
                       <rect x={0} y={rowY(0) + TEXT_H} width={x(free)} height={HELD_H} fill={STATE_FILL.free} />
                       {x(free) >= 44 && (
                         <text className="collateral__segval is-light" x={5} y={rowY(0) + TEXT_H + 18}>
@@ -203,7 +211,7 @@ export function CapacityChart({ title, reading, assets, fundingName, level = 3 }
                     const short = formatValue(val(p.figure), "usd_m", { bare: true });
                     const fitsShort = w >= short.length * 6.2 + 10;
                     return (
-                      <g key={p.key} {...sourceAttrs(p.figure)} aria-label={`${a.label}, ${p.label}: ${figureText(p.figure)}`}>
+                      <g key={p.key} {...sourceAttrs(p.figure)} role="img" aria-label={`${a.label}, ${p.label}: ${figureText(p.figure)}`}>
                         <rect className="collateral__pledged" x={x(from)} y={rowY(0) + TEXT_H} width={w} height={HELD_H} fill={STATE_FILL.pledged} />
                         <line className="collateral__sep" x1={x(from)} x2={x(from)} y1={rowY(0) + TEXT_H} y2={rowY(0) + TEXT_H + HELD_H} />
                         {(fits || fitsShort) && (

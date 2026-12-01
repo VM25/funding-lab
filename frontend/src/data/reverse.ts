@@ -211,7 +211,18 @@ export type ReverseData = {
     negligible: string;
   };
   /** Searched range and resolution in plain words. */
-  domain: { text: Paragraph[]; radius: Figure; searches: Figure };
+  domain: {
+    text: Paragraph[];
+    radius: Figure;
+    searches: Figure;
+    /**
+     * Directions tried by the smaller set (most searches) and the larger set (named funding
+     * points of the reference fund, three selling policies, five-day phasing): `total` =
+     * `spread` (spread evenly) + `singleFactor` (one risk factor, up or down) + `allFactors`
+     * (all four risk factors by the same standardised amount).
+     */
+    directions: Record<"small" | "large", { total: Figure; spread: Figure; singleFactor: Figure; allFactors: Figure }>;
+  };
   fundingCoordinates: FundingCoordinate[];
   /** Lattice-wide frontiers of the reference fund, five-day phasing, waterfall and buffer. */
   frontier: {

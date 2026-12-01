@@ -31,7 +31,7 @@ export function SettingChart({ title, reading, series, yLabel, yMax, yFormat, re
   const xLabels = new Map(series.flatMap((s) => s.points.map((p) => [p.x, p.xLabel] as const)));
   return (
     <ChartFrame
-      level={4}
+      level={3}
       title={title}
       reading={reading}
       height={(w) => Math.min(320, Math.max(240, w * 0.62))}
@@ -87,7 +87,7 @@ export function SettingChart({ title, reading, series, yLabel, yMax, yFormat, re
                     const cx = x(p.x);
                     const cy = y(f.value as number);
                     return (
-                      <g key={p.x} {...sourceAttrs(f)} aria-label={`${s.label}, ${p.xLabel}: ${figureText(f, { interval: true, intervalLabel })}`}>
+                      <g key={p.x} {...sourceAttrs(f)} role="img" aria-label={`${s.label}, ${p.xLabel}: ${figureText(f, { interval: true, intervalLabel })}`}>
                         {f.lower !== undefined && f.upper !== undefined && Math.abs(y(f.lower) - y(f.upper)) > 1 && (
                           <>
                             <line className="counterparty__whisker" x1={cx} x2={cx} y1={y(f.lower)} y2={y(f.upper)} />

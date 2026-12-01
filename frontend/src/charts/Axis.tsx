@@ -12,7 +12,16 @@
     grid        draw faint gridlines across the plot (left axis only)
   AxisBottom: innerHeight (y position of the axis), innerWidth (label placement)
   AxisLeft:   innerWidth (grid length), innerHeight (label placement)
+
+  The rotated title of AxisLeft is kept inside the SVG: it moves right when the left margin is
+  narrow, slides along the axis when it is longer than the plot, and breaks onto two lines when
+  it is longer than the whole chart height.
 */
+import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { ChartDimsContext } from "./ChartFrame";
+
+const TITLE_SIZE = 12; // px, as .mb-ax__label
+const TITLE_LINE = 14;
 type Continuous = {
   (v: number): number;
   ticks: (count?: number) => number[];
@@ -61,10 +70,72 @@ export function AxisLeft({ scale, ticks, format = String, label, innerWidth, inn
           </text>
         </g>
       ))}
-      <text className="mb-ax__label" x={0} y={-6} transform={`translate(${-48},${innerHeight / 2}) rotate(-90)`} textAnchor="middle">
-        {label}
-      </text>
+      <LeftTitle label={label} innerHeight={innerHeight} />
     </g>
+  );
+}
+
+/** Split a title into two lines at the comma or space nearest its middle. */
+function twoLines(label: string): [string, string] | null {
+  const mid = label.length / 2;
+  let best = -1;
+  for (let i = 0; i < label.length; i += 1) {
+    if (label[i] === " " && (best < 0 || Math.abs(i - mid) < Math.abs(best - mid))) best = i;
+  }
+  if (best < 0) return null;
+  const head = label.slice(0, best).trim();
+  const tail = label.slice(best + 1).trim();
+  return head && tail ? [head, tail] : null;
+}
+
+function LeftTitle({ label, innerHeight }: { label: string; innerHeight: number }) {
+  const frame = useContext(ChartDimsContext);
+  const ref = useRef<SVGTextElement>(null);
+  const [length, setLength] = useState(label.length * TITLE_SIZE * 0.52);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof el.getComputedTextLength !== "function") return;
+    // A title on two lines measures one space shorter; add it back so the choice is stable.
+    const measured = el.getComputedTextLength() + (el.childElementCount > 0 ? TITLE_SIZE * 0.28 : 0);
+    if (measured > 0) setLength((prev) => (Math.abs(prev - measured) < 4 ? prev : measured));
+  }, [label]);
+
+  // The space the title may use, in the axis's own coordinates.
+  const marginLeft = frame?.margin.left ?? 56;
+  const top = frame ? -frame.margin.top + 2 : -Infinity;
+  const bottom = frame ? innerHeight + frame.margin.bottom - 2 : Infinity;
+  const room = bottom - top;
+  const lines = length > room ? twoLines(label) : null;
+  const along = lines ? Math.max(...lines.map((l) => l.length)) / label.length * length : length;
+  const half = along / 2;
+  const centre = Math.min(Math.max(innerHeight / 2, top + half), bottom - half);
+  // Baseline of the first line: as before (54px left of the axis) when the margin allows,
+  // otherwise moved right so the tallest glyph stays inside the left edge.
+  const first = Math.max(-54, -marginLeft + TITLE_SIZE + 1);
+
+  return (
+    <text
+      ref={ref}
+      className="mb-ax__label"
+      x={0}
+      y={0}
+      transform={`translate(${first},${Number.isFinite(centre) ? centre : innerHeight / 2}) rotate(-90)`}
+      textAnchor="middle"
+    >
+      {lines ? (
+        <>
+          <tspan x={0} y={0}>
+            {lines[0]}
+          </tspan>
+          <tspan x={0} y={TITLE_LINE}>
+            {lines[1]}
+          </tspan>
+        </>
+      ) : (
+        label
+      )}
+    </text>
   );
 }
 

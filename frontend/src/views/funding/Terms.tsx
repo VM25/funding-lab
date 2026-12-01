@@ -16,7 +16,7 @@ type ClockEvent = { time: string; what: string };
 
 function clockEvents(data: FundingData): { time: string; items: string[] }[] {
   const ev: ClockEvent[] = [
-    { time: data.repo.rollover_notice_time, what: "Repo lender states how much overnight repo it rolls" },
+    { time: data.repo.rollover_notice_time, what: "Repo lender states how much overnight repo is rolled" },
     { time: data.repo.coverage_test_time, what: "Repo pool coverage test" },
     ...data.margin.map((m) => ({ time: m.independent_amount.test_time, what: "Independent amount test with each dealer" })),
     ...data.margin.map((m) => ({ time: m.variation_margin.call_time, what: "Dealers call variation margin" })),
@@ -52,7 +52,7 @@ export function DayClock({ data }: { data: FundingData }) {
         When each payment falls due in the day
       </h2>
       <p className="mb-lede">
-        Every business day runs to the same clock, New York time. A payment not made by its deadline is a liquidity failure.
+        Every business day runs to the same clock, New York time. A payment not made by the deadline is a liquidity failure.
       </p>
       <ol className="funding__clock-list">
         {groups.map((g) => (

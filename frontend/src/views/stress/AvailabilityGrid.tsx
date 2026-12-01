@@ -1,11 +1,11 @@
 import { useSelection, type Selection } from "../../app/selection";
-import { figureText, FUNDING, FUNDS, MARKETS, sourceAttrs } from "../../ui";
+import { formatOutOf, FUNDING, FUNDS, MARKETS, sourceAttrs } from "../../ui";
 import { hasFailures, fundShort, marketText, fundingText, policyText, type StressIndex } from "./model";
-import { NotComputedMark, shortText } from "./parts";
+import { boundText, NotComputedMark, shortText } from "./parts";
 
 /**
- * Every fund, funding and market combination of the stress design. A computed cell shows the
- * selected policy's failure incidence and selects that combination; a cell without a result
+ * Every fund, funding and market combination of the stress design. A computed square shows the
+ * selected policy's failure incidence and selects that combination; a square without a result
  * reads "Not computed" and is not a control.
  */
 export function AvailabilityGrid({ index }: { index: StressIndex }) {
@@ -23,8 +23,9 @@ export function AvailabilityGrid({ index }: { index: StressIndex }) {
         Which combinations have results?
       </h2>
       <p className="stress__lede">
-        Each cell shows {policyName} failure incidence over the horizon. Selecting a cell sets the fund, funding and market above. Cells
-        marked Not computed were not modelled.
+        Each square shows {policyName} failure incidence over the horizon. Selecting a square sets the fund, funding and market above.
+        Squares marked Not computed were not modelled. A square with no failure observed gives the trial count and the one-sided 95% upper
+        bound.
       </p>
       <div className="stress__grid-scroll" role="region" aria-labelledby="stress-grid-cap" tabIndex={0}>
         <table className="stress__grid">
@@ -74,17 +75,31 @@ export function AvailabilityGrid({ index }: { index: StressIndex }) {
                     }
                     const fig = cell.failure.contractual;
                     const tone = hasFailures(fig) ? "fail" : "free";
+                    const sub = boundText(fig);
+                    const hasCount = fig.status === "computed" && fig.events !== undefined && fig.trials !== undefined;
                     return (
                       <td key={k} className={`stress__gc${current ? " is-current" : ""}`}>
                         <button
                           type="button"
                           className={`stress__gc-btn stress__gc-btn--${tone} mb-press`}
                           aria-pressed={current}
-                          aria-label={`${fundShort(fund.value)}, ${fundingText(f.value)} funding, ${marketText(m.value)} market, ${policyName}: ${figureText(fig, { count: true })}`}
                           onClick={() => setSelection({ fund: fund.value, funding: f.value, market: m.value })}
                           {...sourceAttrs(fig)}
                         >
-                          {shortText(fig)}
+                          <span className="stress__gc-val">
+                            {shortText(fig)}
+                            {sub ? (
+                              <span className="stress__gc-bound" {...sourceAttrs(fig)}>
+                                <span className="mb-visually-hidden">, </span>
+                                {sub}
+                              </span>
+                            ) : (
+                              hasCount && <span className="mb-visually-hidden">, {formatOutOf(fig.events as number, fig.trials as number)}</span>
+                            )}
+                          </span>
+                          <span className="mb-visually-hidden">
+                            : {fundShort(fund.value)}, {fundingText(f.value)} funding, {marketText(m.value)} market, {policyName}
+                          </span>
                         </button>
                       </td>
                     );

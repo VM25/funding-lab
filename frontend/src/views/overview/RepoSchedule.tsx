@@ -73,7 +73,7 @@ export function RepoSchedule({ title, reading, horizon, stressStart, tranches }:
             {s > 0 && (
               <g className="overview-rs__stress" {...sourceAttrs(stressStart)}>
                 <line x1={sx} x2={sx} y1={-16} y2={innerHeight} />
-                <text x={sx + 6} y={innerHeight - 8}>
+                <text x={sx + 6} y={-6}>
                   {`Stressed funding starts, ${formatDay(s)}`}
                 </text>
               </g>
@@ -89,7 +89,7 @@ export function RepoSchedule({ title, reading, horizon, stressStart, tranches }:
                     const h = y(run) - y0;
                     const isTerm = t.maturity_day !== null;
                     return (
-                      <g key={t.key} {...sourceAttrs(t.principal)} aria-label={`${formatDay(d)}, ${t.label}: ${figureText(t.principal)}`}>
+                      <g key={t.key} {...sourceAttrs(t.principal)} role="img" aria-label={`${formatDay(d)}, ${t.label}: ${figureText(t.principal)}`}>
                         <rect
                           className={`overview-rs__bar${isTerm ? " is-term" : ""}`}
                           x={x(d) ?? 0}
