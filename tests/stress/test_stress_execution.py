@@ -45,8 +45,15 @@ from marginbound.stress.publish import (
     restore_records,
 )
 from marginbound.stress.reproduction import (
+    ABSOLUTE_TOLERANCE,
+    BIT_FOR_BIT,
+    RELATIVE_TOLERANCE,
     SAMPLE_KIND,
     STATEMENT,
+    WITHIN_TOLERANCE,
+    Platform,
+    ReproductionError,
+    record_platform,
     store_sample,
     verify_reproduction,
 )
@@ -254,13 +261,34 @@ def test_results_register_and_sample_based_verification(
     def rebuild(twin: StudyStore) -> None:
         ResultsBuilder(plan, finished, ROOT, out=twin, resamples=50, published=published).build()
 
+    sample = store_sample(finished, plan)
+    assert sample.plan == plan.digest and sample.platform == Platform.current()
     verification = verify_reproduction(plan, finished, ROOT, rebuild=rebuild, workers=0)
     assert verification.passed, verification.differences
-    assert verification.paths == 96 and verification.paths_identical == 96
-    assert verification.searches == 2 and verification.searches_identical == 2
-    assert verification.rebuilt_files == verification.rebuilt_identical > 0
-    assert verification.statement == STATEMENT and "not a full computational" in STATEMENT
-    assert store_sample(finished, plan).plan == plan.digest
+    assert verification.paths == 96 and verification.paths_matching == 96
+    assert verification.searches == 2 and verification.searches_matching == 2
+    assert verification.rebuilt_files == verification.rebuilt_matching > 0
+    assert verification.bit_for_bit and verification.comparison == BIT_FOR_BIT
+    assert verification.reference_platform == Platform.current()
+    assert verification.statement.startswith(STATEMENT)
+    assert "not a full computational" in STATEMENT
+    assert "compared bit for bit" in verification.statement
+    record = verification.as_record()
+    assert record["tolerance"] is None and record["platform"] == Platform.current().as_record()
+
+    elsewhere = Platform("OtherSystem", "otherarch")
+    other = verify_reproduction(plan, finished, ROOT, rebuild=rebuild, workers=0, current=elsewhere)
+    assert other.passed, other.differences
+    assert other.paths_matching == 96 and other.searches_matching == 2
+    assert not other.bit_for_bit and other.comparison == WITHIN_TOLERANCE
+    assert "bit-for-bit agreement is defined for the reference platform only" in other.statement
+    assert f"not on the reference platform {Platform.current().text}" in other.statement
+    assert other.as_record()["tolerance"] == {
+        "relative": RELATIVE_TOLERANCE,
+        "absolute": ABSOLUTE_TOLERANCE,
+    }
+    with pytest.raises(ReproductionError):
+        record_platform(finished, elsewhere)
 
 
 def test_incomplete_results_are_refused_or_entered_as_not_computed(tmp_path: Path) -> None:

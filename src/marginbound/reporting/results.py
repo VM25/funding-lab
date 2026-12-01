@@ -16,10 +16,15 @@ stored samples and escalation decisions, search records) and writes:
   drawn within another; a variant escalated to every path is compared on every path;
 * the interaction decompositions, the convergence check of the headline quantities, the
   sizing model beside the engine on every resilience cell, the pooled audit of the
-  reverse-stress searches, the group summaries and the restatement of the resilience
-  figures;
+  reverse-stress searches with the searches repeated with the full scan beside it, the
+  group summaries and the restatement of the resilience figures;
 * the claim register: every declared quantity with its value or the documented reason it
   was not computed.
+
+A search repeated with the full scan is reported by its current record (the one that
+supersedes the earlier), with the statement that it was repeated, why, and both
+severities; the pooled audit keeps the counts of the searches as audited at the time.
+Every p-value that underflows to zero is stated as below the smallest representable value.
 
 Everything is a deterministic function of the stored results, so building twice gives
 byte-identical files. A cell or search the study has not finished is refused unless
@@ -75,6 +80,7 @@ from marginbound.reporting.claims import (
     short_name,
     sizing_claims,
     sizing_figure_grid,
+    stated_record,
     stored_calibration_claims,
     with_family_tests,
 )
@@ -97,6 +103,7 @@ from marginbound.reporting.interaction import interaction
 from marginbound.reporting.manifest import Envelope
 from marginbound.reporting.paired import (
     BOOTSTRAP_RESAMPLES,
+    FORECAST_DISCLOSURE,
     SeverityChange,
     binary_outcome,
     compare,
@@ -134,7 +141,7 @@ from marginbound.stress.cells import (
 from marginbound.stress.design import HEADLINE_CELLS, PAIRED_HEADLINE_POLICIES, RESILIENCE_POLICIES
 from marginbound.stress.exposure import ExposureStudyError, stored_exposure
 from marginbound.stress.publish import MAX_FILE_BYTES
-from marginbound.stress.reverse import AuditCounts, pool_audits
+from marginbound.stress.reverse import SUPERSEDES, AuditCounts, pool_audits
 from marginbound.stress.runner import (
     RunnerError,
     counterparty_model,
@@ -146,10 +153,16 @@ from marginbound.stress.runner import (
 )
 from marginbound.stress.sampling import PRINCIPAL_PLAN
 from marginbound.stress.scenarios import StudyResolver, first_market_inflow
-from marginbound.stress.searching import SearchError, stored_search
+from marginbound.stress.searching import (
+    SearchError,
+    current_search,
+    earlier_summary,
+    stored_search,
+)
 from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore
 from marginbound.stress.study import COUNTERPARTY_RECORD, RECOVERY_NOT_RUN, SearchWork, StudyPlan
 from marginbound.stress.summary import (
+    NUMERICAL_UNMET_AMOUNT,
     STATUS_CODES,
     SummaryArray,
     computational_mask,
@@ -327,6 +340,7 @@ class ResultsBuilder:
         self.contrasts_written = 0
         self.contrast_records: dict[str, Mapping[str, object]] = {}
         self.search_payloads: dict[str, Mapping[str, object]] = {}
+        self.superseded_payloads: dict[str, Mapping[str, object]] = {}
         self.audit_record: Mapping[str, object] = {}
         self.change_records: list[Mapping[str, object]] = []
         self.interaction_payloads: list[Mapping[str, object]] = []
@@ -635,8 +649,11 @@ class ResultsBuilder:
     # Study records -------------------------------------------------------------------
 
     def write(self, kind: str, name: str, payload: Mapping[str, object]) -> str:
-        """Write a study record; returns its artefact name."""
-        self.out.write_record(Envelope(kind, RECORD_SCHEMA, self.run_id, dict(payload)), name)
+        """Write a study record, its underflowing p-values stated; returns its artefact
+        name."""
+        self.out.write_record(
+            Envelope(kind, RECORD_SCHEMA, self.run_id, stated_record(payload)), name
+        )
         return f"{kind}/{name}"
 
     def interaction_records(self) -> list[RecordClaim]:
@@ -859,33 +876,50 @@ class ResultsBuilder:
         return claims
 
     def search_sources(self) -> tuple[list[SearchSource], list[SeverityChange], RecordClaim]:
-        """Every search with its stored record, the changes of the least severity of the
-        term variants, and the pooled audit."""
+        """Every search with its current record (the one superseding the earlier for a
+        search repeated with the full scan, with the statement of its repetition), the
+        changes of the least severity of the term variants from the current records, and
+        the pooled audit of the searches as audited at the time with the repetitions
+        beside it."""
         sources: list[SearchSource] = []
         payloads: dict[str, Mapping[str, object]] = {}
+        audited: dict[str, Mapping[str, object]] = {}
+        superseded: dict[str, Mapping[str, object]] = {}
         for work in self.plan.searches():
             try:
-                payload = stored_search(self.store, work.target)
+                original = stored_search(self.store, work.target)
+                found = current_search(self.store, work.target)
             except SearchError as exc:
                 raise ResultsError(str(exc)) from None
-            if payload is None:
+            if original is None or found is None:
                 reason = self.missing(f"search {work.target.key}")
                 sources.append(SearchSource(work.target, None, work.target.short_hash, reason))
                 continue
+            payload, name = found
+            audited[work.key] = original
             payloads[work.key] = payload
-            sources.append(SearchSource(work.target, None, work.target.short_hash, record=payload))
+            repetition = None
+            if name != work.target.short_hash:
+                superseded[work.key] = original
+                repetition = repetition_of(original, payload)
+            sources.append(
+                SearchSource(work.target, None, name, record=payload, repetition=repetition)
+            )
         changes = term_changes(self.plan.searches(), payloads)
-        searched = [p for p in payloads.values() if _searched(p)]
+        searched = [p for p in audited.values() if _searched(p)]
         pooled = pool_audits(AuditCounts.from_payload(p) for p in searched)
         audit = {
-            "searches": len(payloads),
+            "searches": len(audited),
             "searched": len(searched),
-            "flat_path_failures_not_searched": len(payloads) - len(searched),
+            "flat_path_failures_not_searched": len(audited) - len(searched),
             "audit": pooled.record(),
             "fell_back": sum(1 for p in searched if _fell_back(p)),
             "concentration": audit_concentration(searched),
+            "audited_at": AUDITED_AT_NOTE,
+            "repetition": repetition_summary([(superseded[k], payloads[k]) for k in superseded]),
         }
         self.search_payloads = payloads
+        self.superseded_payloads = superseded
         self.audit_record = audit
         self.change_records = [plain_record(c) for c in changes]
         artefact = self.write("reverse_audit", "pooled", audit)
@@ -990,6 +1024,7 @@ class ResultsBuilder:
             aggregates=self.aggregates,
             contrasts=self.contrast_records,
             searches=self.search_payloads,
+            superseded=self.superseded_payloads,
             escalated=escalated,
             audit=self.audit_record,
             severity_changes=self.change_records,
@@ -1244,6 +1279,7 @@ def audit_concentration(payloads: Sequence[Mapping[str, object]]) -> dict[str, o
                 "outcome": payload.get("outcome"),
                 "severity": candidate.get("severity"),
                 "numerical_scale": candidate.get("numerical_scale"),
+                **_disclosure(family[1]),
             }
         )
     with_violation = {f for f, c in families.items() if c.violations}
@@ -1255,6 +1291,7 @@ def audit_concentration(payloads: Sequence[Mapping[str, object]]) -> dict[str, o
                 "ramp_days": f[2],
                 "direction_set": f[3],
                 **c.record(),
+                **_disclosure(f[1]),
             }
             for f, c in sorted(families.items())
         ],
@@ -1266,6 +1303,7 @@ def audit_concentration(payloads: Sequence[Mapping[str, object]]) -> dict[str, o
                 "direction_set": k[3],
                 **json.loads(k[4]),
                 **c.record(),
+                **_disclosure(k[1]),
             }
             for k, c in sorted(classes.items())
             if k[:4] in with_violation
@@ -1276,6 +1314,202 @@ def audit_concentration(payloads: Sequence[Mapping[str, object]]) -> dict[str, o
             for name, found_set in sorted(violating.items())
         ],
         "note": CONCENTRATION_NOTE,
+    }
+
+
+def _disclosure(policy: str) -> dict[str, object]:
+    """The forecast disclosure of a row of the rolling-horizon policy; empty otherwise."""
+    return {"disclosure": FORECAST_DISCLOSURE} if policy == OPTIMISED_POLICY else {}
+
+
+AUDITED_AT_NOTE: Final = (
+    "the audit counts are those of the searches as audited at the time, including searches "
+    "since repeated with the full scan; the repetitions are counted beside them under "
+    "repetition"
+)
+REPETITION_NOTE: Final = (
+    "each search listed was repeated with the full scan on the same direction set, shock "
+    "definition and evaluator, and its earlier probe-and-bisect result is kept and marked "
+    "superseded; the full scan finding a smaller least-severe failure than probe and "
+    "bisect measures failure that is not monotone in the size of the shock along some "
+    "directions; economically significant failures are compared by each search's "
+    "least-severe economically significant failure over every repeated search, and "
+    "failures of numerical scale (unmet amount below 1e-6) by the least-severe failure "
+    "over the searches whose current least-severe failure is of numerical scale; a "
+    "difference is earlier minus current severity, formed where both searches found a "
+    "failure, and summarised over the searches where the full scan found a smaller one"
+)
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def compared_severities(earlier: object, current: object) -> dict[str, object]:
+    """Earlier and current least severities of a repeated search, how they compare, and
+    their difference (earlier minus current) where both found a failure."""
+    first, second = _number(earlier), _number(current)
+    if first is None and second is None:
+        comparison = "no failure found by either"
+    elif first is None:
+        comparison = "found only by the full scan"
+    elif second is None:
+        comparison = "found only by probe and bisect"
+    elif second < first:
+        comparison = "smaller"
+    elif second > first:
+        comparison = "larger"
+    else:
+        comparison = "equal"
+    return {
+        "earlier": first,
+        "current": second,
+        "comparison": comparison,
+        "difference": None if first is None or second is None else first - second,
+    }
+
+
+def repetition_of(
+    earlier: Mapping[str, object], current: Mapping[str, object]
+) -> dict[str, object]:
+    """The statement of a search repeated with the full scan: that it was repeated, why,
+    the record it supersedes, and its earlier and current results with both severities
+    (least-severe failure and least-severe economically significant failure)."""
+    block = _mapping_or_empty(current.get(SUPERSEDES))
+    before = earlier_summary(earlier)
+    after = earlier_summary(current)
+    return {
+        "repeated": True,
+        "reason": block.get("reason"),
+        "basis": block.get("basis"),
+        "lattice_point_class": block.get("lattice_point_class"),
+        "listed_as_contradicted": block.get("listed_as_contradicted"),
+        "supersedes": block.get("record"),
+        "earlier": before,
+        "current": after,
+        "least_severe": compared_severities(before["severity"], after["severity"]),
+        "least_severe_economic": compared_severities(
+            before["least_severe_economic"], after["least_severe_economic"]
+        ),
+    }
+
+
+def _median(values: Sequence[float]) -> float | None:
+    found = sorted(values)
+    if not found:
+        return None
+    half = len(found) // 2
+    return found[half] if len(found) % 2 else (found[half - 1] + found[half]) / 2.0
+
+
+def _comparison_counts(items: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    comparisons = [str(i.get("comparison")) for i in items]
+    smaller = [
+        float(str(i["difference"]))
+        for i in items
+        if i.get("comparison") == "smaller" and i.get("difference") is not None
+    ]
+    return {
+        "searches": len(items),
+        "smaller_found_by_full_scan": comparisons.count("smaller")
+        + comparisons.count("found only by the full scan"),
+        "smaller": comparisons.count("smaller"),
+        "found_only_by_full_scan": comparisons.count("found only by the full scan"),
+        "equal": comparisons.count("equal"),
+        "larger": comparisons.count("larger"),
+        "found_only_by_probe_and_bisect": comparisons.count("found only by probe and bisect"),
+        "no_failure_found_by_either": comparisons.count("no failure found by either"),
+        "difference_where_smaller": {
+            "count": len(smaller),
+            "largest": max(smaller) if smaller else None,
+            "median": _median(smaller),
+        },
+    }
+
+
+def _class_text(value: object) -> str:
+    if not isinstance(value, Mapping) or not value:
+        return ""
+    return ",".join(f"{k}={value[k]!r}" for k in value)
+
+
+def repetition_summary(
+    pairs: Sequence[tuple[Mapping[str, object], Mapping[str, object]]],
+) -> dict[str, object]:
+    """The searches repeated with the full scan, as a measured finding on the monotonicity
+    of failure along a direction: by family, policy and lattice-point class (searches
+    listed as contradicted outside any class apart), how many were repeated, in how many
+    the full scan found a smaller least-severe failure than probe and bisect, and the
+    largest and median difference, economically significant failures and failures of
+    numerical scale kept apart; with every repeated search's two results."""
+    groups: dict[tuple[str, str, int, str, str], list[dict[str, object]]] = {}
+    rows: list[dict[str, object]] = []
+    by_reason: dict[str, int] = {}
+    for earlier, current in pairs:
+        repetition = repetition_of(earlier, current)
+        family = _family(current)
+        block = _mapping_or_empty(current.get(SUPERSEDES))
+        key = (*family, _class_text(block.get("lattice_point_class")))
+        groups.setdefault(key, []).append(repetition)
+        reason = str(repetition.get("reason"))
+        by_reason[reason] = by_reason.get(reason, 0) + 1
+        rows.append(
+            {
+                "target": current.get("target"),
+                "configuration": family[0],
+                "policy": family[1],
+                "ramp_days": family[2],
+                "direction_set": family[3],
+                "funding": current.get("funding"),
+                "standby_limit": current.get("standby_limit"),
+                **{k: repetition[k] for k in ("reason", "basis", "supersedes")},
+                "lattice_point_class": repetition["lattice_point_class"],
+                "listed_as_contradicted": repetition["listed_as_contradicted"],
+                "earlier_statement": _mapping_or_empty(repetition["earlier"]).get("statement"),
+                "current_statement": _mapping_or_empty(repetition["current"]).get("statement"),
+                "least_severe": repetition["least_severe"],
+                "least_severe_economic": repetition["least_severe_economic"],
+                "current_numerical_scale": _mapping_or_empty(repetition["current"]).get(
+                    "numerical_scale"
+                ),
+                **_disclosure(family[1]),
+            }
+        )
+    table = []
+    for key, items in sorted(groups.items()):
+        numerical = [
+            _mapping_or_empty(i["least_severe"])
+            for i in items
+            if _mapping_or_empty(i["current"]).get("numerical_scale") is True
+        ]
+        first = items[0]
+        table.append(
+            {
+                "configuration": key[0],
+                "policy": key[1],
+                "ramp_days": key[2],
+                "direction_set": key[3],
+                "lattice_point_class": first.get("lattice_point_class") if key[4] else None,
+                "selection": (
+                    "lattice-point class" if key[4] else "listed as contradicted by an evaluation"
+                ),
+                "repeated": len(items),
+                "economic": _comparison_counts(
+                    [_mapping_or_empty(i["least_severe_economic"]) for i in items]
+                ),
+                "numerical_scale": _comparison_counts(numerical),
+                **_disclosure(key[1]),
+            }
+        )
+    return {
+        "searches_repeated": len(rows),
+        "by_reason": dict(sorted(by_reason.items())),
+        "non_monotonicity": table,
+        "searches": sorted(rows, key=lambda r: str(r["target"])),
+        "numerical_unmet_below": NUMERICAL_UNMET_AMOUNT,
+        "note": REPETITION_NOTE,
     }
 
 
@@ -1337,18 +1571,23 @@ def _fell_back(payload: Mapping[str, object]) -> bool:
 
 
 __all__ = [
+    "AUDITED_AT_NOTE",
     "CONCENTRATION_NOTE",
     "EXPOSURE_REASON",
     "FORECAST_NOTE",
     "NOT_FINISHED",
     "QUANTITY_GROUPS",
+    "REPETITION_NOTE",
     "RESULTS_KIND",
     "SAMPLED_REASON",
     "BuildSummary",
     "ResultsBuilder",
     "ResultsError",
     "audit_concentration",
+    "compared_severities",
     "optimiser_counts",
+    "repetition_of",
+    "repetition_summary",
     "term_changes",
     "weighted_design",
 ]

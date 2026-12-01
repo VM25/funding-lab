@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from marginbound.reporting.claims import TERM_DIRECTION_SET_NOTE
+from marginbound.reporting.estimate import NOT_VERIFIED
 from marginbound.reporting.paired import FORECAST_DISCLOSURE
 from marginbound.stress.cells import (
     NAMED_LATTICE_POINTS,
@@ -34,7 +35,7 @@ from marginbound.stress.design import (
     ResiliencePoint,
     headline_label,
 )
-from marginbound.stress.reverse import UNCONVERGED_STATEMENT
+from marginbound.stress.reverse import SUPERSEDES, UNCONVERGED_STATEMENT
 from marginbound.stress.study import SearchWork, StudyPlan
 
 HEADLINE_KIND: Final = "headline"
@@ -65,6 +66,15 @@ DOMAIN_NOTE: Final = (
     "monotonicity assumption of the search is audited and the audit is reported pooled "
     "over the study in least_severe_shock.pooled_audit, with its concentration by family "
     "and lattice-point class"
+)
+CURRENT_RESULTS_NOTE: Final = (
+    "every search is reported by its current result: a search repeated with the full scan "
+    "by its repetition, with its earlier result kept and stated beside it; the pooled audit "
+    "counts the searches as audited at the time"
+)
+NOT_VERIFIED_TARGETS: Final = (
+    "a figure whose status is NOT VERIFIED is not a finding: its target verdict is counted "
+    "under not_verified, neither as met nor as not met"
 )
 GAUSSIAN_POLICY_NOTE: Final = (
     "the paired difference in incidence between the waterfall and buffer policies under "
@@ -243,6 +253,8 @@ class HeadlineSources:
             contractual failure difference across its family, by contrast key.
         gaussian_policy: The paired policy differences under Gaussian innovations.
         optimiser: The record of the rolling-horizon policy's properties.
+        superseded: The earlier record of every search repeated with the full scan, by
+            search key (``searches`` holds its current record).
     """
 
     plan: StudyPlan
@@ -261,6 +273,7 @@ class HeadlineSources:
     adjusted_p_values: Mapping[str, float | None] = field(default_factory=dict)
     gaussian_policy: Sequence[Contrast] = ()
     optimiser: Mapping[str, object] = field(default_factory=dict)
+    superseded: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
 
 
 # Sections --------------------------------------------------------------------------------
@@ -455,8 +468,36 @@ def _point_name(sources: HeadlineSources, point: LatticePoint) -> str | None:
     return None
 
 
+def _severity_of(item: object) -> object:
+    return _map(item).get("severity") if item else None
+
+
+def _repetition(
+    payload: Mapping[str, object], earlier: Mapping[str, object] | None
+) -> dict[str, object]:
+    """Whether a search was repeated with the full scan, why, and its earlier result."""
+    if earlier is None:
+        return {"repeated": False}
+    block = _map(payload.get(SUPERSEDES))
+    candidate = _map(earlier.get("candidate"))
+    return {
+        "repeated": True,
+        "repetition_reason": block.get("reason"),
+        "supersedes": block.get("record"),
+        "earlier_outcome": earlier.get("outcome"),
+        "earlier_statement": earlier.get("statement"),
+        "earlier_severity": candidate.get("severity") if candidate else None,
+        "earlier_numerical_scale": candidate.get("numerical_scale") if candidate else None,
+        "earlier_least_severe_economic": _severity_of(earlier.get("least_severe_economic")),
+        "earlier_method": _get(earlier, "method", "used"),
+    }
+
+
 def _search_row(
-    work: SearchWork, payload: Mapping[str, object] | None, name: str | None
+    work: SearchWork,
+    payload: Mapping[str, object] | None,
+    name: str | None,
+    earlier: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     target = work.target
     row: dict[str, object] = {
@@ -502,7 +543,9 @@ def _search_row(
         radial_resolution=resolution.get("radial"),
         domain_radius=domain.get("radius"),
         domain=DOMAIN_NOTE,
+        method=_get(payload, "method", "used"),
         fell_back=_get(payload, "method", "fell_back"),
+        **_repetition(payload, earlier),
     )
     return row
 
@@ -568,14 +611,19 @@ def _severity_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]
 
 
 def reverse_section(sources: HeadlineSources) -> dict[str, object]:
-    """Least-severe shocks at the named points, the summary of the two lattice-wide
-    frontiers, and the pooled audit."""
+    """Least-severe shocks at the named points and the summary of the two lattice-wide
+    frontiers from the current result of every search (a search repeated with the full
+    scan by its repetition, with its earlier result beside it), the pooled audit as
+    audited at the time with the repetitions beside it, and the searches repeated with the
+    full scan with the non-monotonicity of failure they measure."""
     named: list[dict[str, object]] = []
     frontier: dict[str, list[dict[str, object]]] = {p: [] for p in FRONTIER_POLICIES}
     for work in sources.plan.searches():
         target = work.target
         name = _point_name(sources, target.funding)
-        row = _search_row(work, sources.searches.get(work.key), name)
+        row = _search_row(
+            work, sources.searches.get(work.key), name, sources.superseded.get(work.key)
+        )
         if work.part in ("named", "one_day", "optimised"):
             named.append(row)
         if (
@@ -587,13 +635,22 @@ def reverse_section(sources: HeadlineSources) -> dict[str, object]:
         ):
             frontier[target.policy].append(row)
     computed = [_map(p) for p in sources.searches.values()]
+    audited = [_map(sources.superseded.get(k, p)) for k, p in sources.searches.items()]
+    repetition = _map(sources.audit.get("repetition"))
     return {
         "named_points": named,
         "domain": DOMAIN_NOTE,
         "disclosure": FORECAST_DISCLOSURE,
         "frontiers": {policy: _severity_summary(rows) for policy, rows in frontier.items()},
+        "results": CURRENT_RESULTS_NOTE,
         "pooled_audit": dict(sources.audit),
-        "fell_back": sum(1 for p in computed if _get(p, "method", "fell_back") is True),
+        "fell_back": sum(1 for p in audited if _get(p, "method", "fell_back") is True),
+        "repeated_with_full_scan": len(sources.superseded),
+        "repeated_searches": _list(repetition.get("searches")),
+        "non_monotonicity": {
+            "by_lattice_point_class": _list(repetition.get("non_monotonicity")),
+            "note": repetition.get("note"),
+        },
         "unconverged": sum(
             1 for p in computed if p.get("outcome") == "failure_found" and not p.get("converged")
         ),
@@ -856,13 +913,20 @@ def precision_section(sources: HeadlineSources) -> dict[str, object]:
         _target_flags(claim.get("value"), flags)
         if not flags:
             continue
-        counts = by_quantity.setdefault(str(claim.get("quantity")), {"met": 0, "not_met": 0})
+        counts = by_quantity.setdefault(
+            str(claim.get("quantity")), {"met": 0, "not_met": 0, "not_verified": 0}
+        )
+        if claim.get("status") == NOT_VERIFIED:
+            counts["not_verified"] += len(flags)
+            continue
         counts["met"] += sum(1 for f in flags if f)
         counts["not_met"] += sum(1 for f in flags if not f)
     return {
         "by_quantity": dict(sorted(by_quantity.items())),
         "met": sum(c["met"] for c in by_quantity.values()),
         "not_met": sum(c["not_met"] for c in by_quantity.values()),
+        "not_verified": sum(c["not_verified"] for c in by_quantity.values()),
+        "not_verified_note": NOT_VERIFIED_TARGETS,
         "exposure_profile_days": exposure,
         "note": (
             "incidences carry no half-width target and are reported with the half-width "

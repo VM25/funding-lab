@@ -11,8 +11,10 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from marginbound.reporting.claims import (
+    ADJUSTED_P_VALUE_UNDERFLOW,
     BY_DESIGN,
     CELL_QUANTITIES,
     DECLARED_QUANTITIES,
@@ -22,6 +24,7 @@ from marginbound.reporting.claims import (
     NO_DEFAULT_CALIBRATION_REASON,
     NOT_APPLICABLE,
     NOT_COMPUTED,
+    P_VALUE_UNDERFLOW,
     RESILIENCE_COMPUTED,
     RESILIENCE_GRID,
     SEARCH_FAMILIES,
@@ -52,6 +55,7 @@ from marginbound.reporting.claims import (
     group_summary,
     headline_estimates,
     items_for,
+    p_value_number,
     paired_headline,
     paired_items_for,
     resilience_restatement,
@@ -59,6 +63,7 @@ from marginbound.reporting.claims import (
     short_name,
     sizing_claims,
     sizing_figure_grid,
+    stated_p_values,
     stored_calibration_claims,
     with_family_tests,
 )
@@ -295,6 +300,100 @@ def test_family_tests_are_holm_adjusted_and_published() -> None:
     (claim,) = register.claims
     assert claim.quantity == "tail_law_sensitivity" and claim.value is not None
     assert claim.value["p_value_holm"] == pytest.approx(0.02)
+
+
+def test_a_p_value_that_underflows_is_stated_never_zero() -> None:
+    p = float(stats.binom.cdf(6, 3337, 0.5))
+    assert p == 0.0
+    record = {
+        "key": "k",
+        "binary": [{"outcome": "failure", "p_value": 2.0 * p, "lower": 0.0}],
+        "exact_tests": {"tests": [{"p_value": 0.0, "adjusted": 0.0}, {"adjusted": 0.0}]},
+        "halves_p": 0.0,
+        "seeds_adjusted": 0.0,
+        "p_value_holm": 0.25,
+    }
+    stated = stated_p_values(record)
+    assert isinstance(stated, dict)
+    assert stated["binary"][0]["p_value"] == P_VALUE_UNDERFLOW
+    assert stated["binary"][0]["lower"] == 0.0
+    assert stated["exact_tests"]["tests"][0] == {
+        "p_value": P_VALUE_UNDERFLOW,
+        "adjusted": ADJUSTED_P_VALUE_UNDERFLOW,
+    }
+    assert stated["exact_tests"]["tests"][1] == {"adjusted": 0.0}
+    assert stated["halves_p"] == P_VALUE_UNDERFLOW
+    assert stated["seeds_adjusted"] == ADJUSTED_P_VALUE_UNDERFLOW
+    assert stated["p_value_holm"] == 0.25
+    assert f"below {math.ulp(0.0)!r}" in P_VALUE_UNDERFLOW
+    assert "0.0" not in json.dumps(stated_p_values({"p_value": 0.0}))
+    assert p_value_number(P_VALUE_UNDERFLOW) == 0.0
+    assert p_value_number(0.5) == 0.5 and p_value_number("x") is None
+    stored = contrast_envelope(record).payload
+    assert _get_binary(stored)["p_value"] == P_VALUE_UNDERFLOW
+
+
+def _get_binary(payload: object) -> dict[str, object]:
+    assert isinstance(payload, dict)
+    binary = payload["binary"]
+    assert isinstance(binary, list) and isinstance(binary[0], dict)
+    return binary[0]
+
+
+def test_an_underflowing_p_value_enters_the_holm_family_and_is_stated() -> None:
+    done, other, third = cell("waterfall"), cell("buffer"), cell("borrowed_buffer")
+    first = Contrast(Factor.POLICY, done, other)
+    second = Contrast(Factor.POLICY, done, third)
+    stored = {
+        "key": first.key,
+        "binary": [{"outcome": "failure", "p_value": P_VALUE_UNDERFLOW}],
+    }
+    plain = {"key": second.key, "binary": [{"outcome": "failure", "p_value": 0.03}]}
+    sources = [ContrastSource(first, stored, None, 2), ContrastSource(second, plain, None, 2)]
+    tests = family_tests(sources)
+    assert [t.p_value for t in tests] == [0.0, 0.03]
+    assert [t.adjusted for t in tests] == pytest.approx([0.0, 0.03])
+    group = DesignGroup("demo", "Demo group", (done, other, third), contrasts=(first, second))
+    summary = group_summary(group, [], with_family_tests(sources, tests), tests=tests).payload
+    exact = summary["exact_tests"]
+    assert isinstance(exact, dict)
+    assert exact["tests"][0]["p_value"] == P_VALUE_UNDERFLOW
+    assert exact["tests"][0]["adjusted"] == ADJUSTED_P_VALUE_UNDERFLOW
+    register = build_register(
+        contrasts=[
+            replace(s, quantity=Quantity.TAIL_LAW_SENSITIVITY)
+            for s in with_family_tests(sources, tests)
+        ],
+        reasons=other_reasons(Quantity.TAIL_LAW_SENSITIVITY),
+    )
+    (part,) = register.part_envelopes().values()
+    claims = part.payload["claims"]
+    assert isinstance(claims, list)
+    assert claims[0]["value"]["p_value_holm"] == ADJUSTED_P_VALUE_UNDERFLOW
+    assert claims[1]["value"]["p_value_holm"] == pytest.approx(0.03)
+
+
+def test_a_repeated_search_claim_states_its_repetition() -> None:
+    target = ReverseTarget(
+        REFERENCE_CONFIGURATION, LatticePoint(0.0, 0.05, 1.0, True, 1.0), 5.0, "waterfall", 5
+    )
+    record = {
+        "target": target.key,
+        "status": "computed",
+        "outcome": "failure_found",
+        "verification": {"status": "converged"},
+        "candidate": {"severity": 0.1957},
+    }
+    repetition = {"repeated": True, "reason": "repeated with the full scan", "earlier": {}}
+    source = SearchSource(
+        target, None, f"{target.short_hash}-full-scan", record=record, repetition=repetition
+    )
+    register = build_register(searches=[source], reasons=other_reasons(Quantity.LEAST_SEVERE_SHOCK))
+    (claim,) = register.claims
+    assert claim.status == "reported" and claim.value is not None
+    assert claim.value["repetition"] == repetition
+    assert claim.value["candidate"] == {"severity": 0.1957}
+    assert claim.artefact == f"reverse/{target.short_hash}-full-scan"
 
 
 def test_calibration_spread_entries_of_the_stored_record() -> None:

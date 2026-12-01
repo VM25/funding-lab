@@ -128,6 +128,23 @@ NOT_APPLICABLE: Final = "not_applicable"
 CLAIM_STATUSES: Final = (REPORTED, NOT_VERIFIED, NOT_COMPUTED, UNCONVERGED, NOT_APPLICABLE)
 BY_DESIGN: Final = "not_computed_by_design"
 """Coverage count of subjects not computed by design (a subset of ``not_computed``)."""
+SMALLEST_DOUBLE: Final = math.ulp(0.0)
+"""The smallest positive double-precision value, 2**-1074."""
+P_VALUE_UNDERFLOW: Final = (
+    f"below {SMALLEST_DOUBLE!r} (2**-1074), the smallest positive value representable in "
+    "double precision: the exact p-value underflows to zero in floating point"
+)
+"""Statement of a p-value that underflows, stored in place of zero."""
+ADJUSTED_P_VALUE_UNDERFLOW: Final = (
+    "the exact p-values it adjusts underflow to zero in double precision: below the number "
+    f"of tests times {SMALLEST_DOUBLE!r} (2**-1074), the smallest positive value "
+    "representable in double precision"
+)
+"""Statement of an adjusted p-value whose p-values underflow, stored in place of zero."""
+P_VALUE_KEYS: Final = frozenset({"p_value", "halves_p", "seeds_p"})
+"""Keys holding a p-value in the stored records."""
+ADJUSTED_P_VALUE_KEYS: Final = frozenset({"p_value_holm", "halves_adjusted", "seeds_adjusted"})
+"""Keys holding an adjusted p-value; ``adjusted`` beside a ``p_value`` is one too."""
 ECL_RELATIVE_ERROR_TARGET: Final = 0.02
 """Largest relative standard error of an expected credit loss."""
 SEED_BLOCKS: Final = 3
@@ -267,6 +284,47 @@ def _mapping(value: object) -> Mapping[str, object]:
 
 def _items(value: object) -> list[object]:
     return list(value) if isinstance(value, list | tuple) else []
+
+
+def _is_zero(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value == 0
+
+
+def stated_p_values(value: object) -> object:
+    """A record with every p-value that underflows to zero stated as below the smallest
+    representable value (``P_VALUE_UNDERFLOW``, ``ADJUSTED_P_VALUE_UNDERFLOW``) instead of
+    zero; every other value unchanged."""
+    if isinstance(value, Mapping):
+        out: dict[str, object] = {}
+        for key, item in value.items():
+            adjusted = key in ADJUSTED_P_VALUE_KEYS or (key == "adjusted" and "p_value" in value)
+            if adjusted and _is_zero(item):
+                out[key] = ADJUSTED_P_VALUE_UNDERFLOW
+            elif key in P_VALUE_KEYS and _is_zero(item):
+                out[key] = P_VALUE_UNDERFLOW
+            else:
+                out[key] = stated_p_values(item)
+        return out
+    if isinstance(value, list | tuple):
+        return [stated_p_values(item) for item in value]
+    return value
+
+
+def stated_record(payload: Mapping[str, object]) -> dict[str, object]:
+    """A record payload with its underflowing p-values stated (``stated_p_values``)."""
+    stated = stated_p_values(payload)
+    assert isinstance(stated, dict)
+    return stated
+
+
+def p_value_number(value: object) -> float | None:
+    """The number of a stored p-value: zero for one stated as underflowing; None for
+    anything else that is not a finite number."""
+    if value in (P_VALUE_UNDERFLOW, ADJUSTED_P_VALUE_UNDERFLOW):
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _proportion_value(value: object) -> dict[str, object] | None:
@@ -439,7 +497,10 @@ class SearchSource:
         record_name: Name of the stored search record.
         reason: Reason nothing is stored.
         record: The stored search record, passed through unchanged with its wording and
-            resolution; None when not given.
+            resolution; None when not given. For a search repeated with the full scan, the
+            current record.
+        repetition: For a search repeated with the full scan: that it was repeated, why,
+            the earlier and the current severities; None otherwise.
     """
 
     target: ReverseTarget
@@ -447,6 +508,7 @@ class SearchSource:
     record_name: str
     reason: str | None = None
     record: Mapping[str, object] | None = None
+    repetition: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -717,12 +779,16 @@ def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim
     )
 
 
-def _record_search_claim(source: SearchSource, record: Mapping[str, object]) -> Claim:
-    """A claim carrying a stored search record unchanged."""
+def _record_search_claim(source: SearchSource, stored: Mapping[str, object]) -> Claim:
+    """A claim carrying a stored search record unchanged, with the statement of its
+    repetition when it was repeated with the full scan."""
     target = source.target
     artefact = f"reverse/{source.record_name}"
-    if record.get("target") != target.key:
+    if stored.get("target") != target.key:
         raise ClaimError(f"the stored record {artefact} is of another search")
+    record: Mapping[str, object] = (
+        stored if source.repetition is None else {**stored, "repetition": source.repetition}
+    )
     quantity = str(Quantity.LEAST_SEVERE_SHOCK)
     if record.get("status") != "computed":
         reason = record.get("reason") or record.get("statement") or source.reason
@@ -1110,12 +1176,12 @@ class ClaimRegister:
 
     def part_envelopes(self, run_id: str = "") -> dict[str, Envelope]:
         """The claims of each declared quantity with a claim as a stored record, named by
-        the quantity."""
+        the quantity, with underflowing p-values stated (``stated_p_values``)."""
         out: dict[str, Envelope] = {}
         for quantity in DECLARED_QUANTITIES:
             claims = [plain_record(c) for c in self.claims if c.quantity == quantity]
             if claims:
-                payload = {"quantity": str(quantity), "claims": claims}
+                payload = stated_record({"quantity": str(quantity), "claims": claims})
                 out[str(quantity)] = Envelope(
                     REGISTER_KIND, REGISTER_SCHEMA_VERSION, run_id, payload
                 )
@@ -1248,8 +1314,9 @@ def contrast_sources(
 
 
 def contrast_envelope(record: Mapping[str, object], run_id: str = "") -> Envelope:
-    """A comparison record as stored: kind ``contrast``, named ``short_name(key)``."""
-    return Envelope(CONTRAST_KIND, CONTRAST_SCHEMA_VERSION, run_id, dict(record))
+    """A comparison record as stored: kind ``contrast``, named ``short_name(key)``, its
+    underflowing p-values stated (``stated_p_values``)."""
+    return Envelope(CONTRAST_KIND, CONTRAST_SCHEMA_VERSION, run_id, stated_record(record))
 
 
 # Study-level records -------------------------------------------------------------------------
@@ -1997,10 +2064,10 @@ def _failure_test(record: Mapping[str, object]) -> tuple[float, str] | None:
         entry = _mapping(item)
         if entry.get("outcome") != "failure":
             continue
-        p = entry.get("p_value")
-        if isinstance(p, bool) or not isinstance(p, int | float) or not math.isfinite(p):
+        p = p_value_number(entry.get("p_value"))
+        if p is None:
             return None
-        return float(p), str(entry.get("test_method") or EXACT_MCNEMAR)
+        return p, str(entry.get("test_method") or EXACT_MCNEMAR)
     return None
 
 
@@ -2086,7 +2153,9 @@ def group_summary(
             else None
         ),
     }
-    return Envelope(GROUP_SUMMARY_KIND, GROUP_SUMMARY_SCHEMA_VERSION, run_id, payload)
+    return Envelope(
+        GROUP_SUMMARY_KIND, GROUP_SUMMARY_SCHEMA_VERSION, run_id, stated_record(payload)
+    )
 
 
 # Restatement of the resilience figures -------------------------------------------------------
@@ -2197,6 +2266,8 @@ def resilience_restatement(
 
 
 __all__ = [
+    "ADJUSTED_P_VALUE_KEYS",
+    "ADJUSTED_P_VALUE_UNDERFLOW",
     "BY_DESIGN",
     "CELL_HEADLINE_QUANTITIES",
     "CELL_QUANTITIES",
@@ -2217,6 +2288,8 @@ __all__ = [
     "NO_DEFAULT_CALIBRATION_REASON",
     "PAIRED_HEADLINE_POLICIES",
     "PAIRED_HEADLINE_QUANTITY",
+    "P_VALUE_KEYS",
+    "P_VALUE_UNDERFLOW",
     "REGISTER_KIND",
     "RESILIENCE_COMPUTED",
     "RESILIENCE_GRID",
@@ -2225,6 +2298,7 @@ __all__ = [
     "SEARCH_SCOPES",
     "SEED_BLOCKS",
     "SIZING_REPLACED",
+    "SMALLEST_DOUBLE",
     "UNCONVERGED",
     "CalibrationQuantity",
     "CellSource",
@@ -2260,6 +2334,7 @@ __all__ = [
     "headline_estimates",
     "interaction_claims",
     "items_for",
+    "p_value_number",
     "paired_headline",
     "paired_items_for",
     "resilience_restatement",
@@ -2267,6 +2342,8 @@ __all__ = [
     "short_name",
     "sizing_claims",
     "sizing_figure_grid",
+    "stated_p_values",
+    "stated_record",
     "stored_calibration_claims",
     "with_family_tests",
 ]

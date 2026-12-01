@@ -76,6 +76,12 @@ depends on the number of workers. Identical points are evaluated once per search
 Budget. A search that has not finished when its declared time budget is exceeded stops
 before its next batch and is reported as not computed, with its evaluation counts and no
 candidate.
+
+Repetition. A stored search may be repeated with the full scan on the same direction set,
+shock definition and evaluator. The new result is stored as a record of its own
+(``repeat_record_name``) that names the record it supersedes and the reason
+(``RepeatReason``); the earlier record is kept in place, its result unchanged, and marked
+superseded with a pointer to its successor (``mark_superseded``).
 """
 
 from __future__ import annotations
@@ -272,6 +278,29 @@ UNCONVERGED_STATEMENT: Final = (
     "one and no least-severe statement is made"
 )
 """Statement of a failure found whose final verification did not converge."""
+
+SUPERSEDED_BY: Final = "superseded_by"
+"""Key of the marker added to a search record that a later record supersedes."""
+SUPERSEDES: Final = "supersedes"
+"""Key of the block of a repeated search's record that names the record it supersedes."""
+REPEAT_NAME_SUFFIX: Final = "full-scan"
+"""Suffix of the record name of a search repeated with the full scan."""
+
+
+class RepeatReason(StrEnum):
+    """Why a stored search is repeated with the full scan."""
+
+    AUDIT_CLASS = "audit_class"
+    CONTRADICTED = "contradicting_evaluation"
+
+
+REPEAT_STATEMENTS: Final[Mapping[RepeatReason, str]] = {
+    RepeatReason.AUDIT_CLASS: (
+        "repeated with the full scan after an audit violation in its lattice-point class"
+    ),
+    RepeatReason.CONTRADICTED: "repeated with the full scan after a contradicting evaluation",
+}
+"""Statement of each reason for a repetition."""
 
 
 # Evaluations -------------------------------------------------------------------------------
@@ -573,6 +602,66 @@ def search_geometry(
     axes and the diagonals, with its measured angular resolution; computed once per
     process and shared among searches."""
     return measured_direction_set(sobol_count, root_seed=root_seed)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanEstimate:
+    """Evaluations a search by the full scan is expected to request.
+
+    Attributes:
+        scan_radii: Grid radii scanned over every direction.
+        expected: Expected evaluations: the scan to ``scan_radii``, the bisection of the
+            directions expected to fail there, one refinement at its cap, one verification
+            cone and one replay; the scan alone when no failure is expected.
+        at_most: Largest number the method can request: every grid radius over every
+            direction, the bisection of every direction, every refinement at its cap, every
+            verification cone and two replays.
+    """
+
+    scan_radii: int
+    expected: int
+    at_most: int
+
+
+def full_scan_evaluations(
+    count: int,
+    least_failing_radius: float | None,
+    failing_directions: int,
+    settings: SearchSettings | None = None,
+) -> ScanEstimate:
+    """Evaluations of a full scan over ``count`` directions when its first failing grid
+    radius is expected at ``least_failing_radius`` rounded up to the grid (the whole ball
+    when None) with ``failing_directions`` directions failing there.
+
+    Raises:
+        ReverseError: If a count is negative or the radius is not finite and positive.
+    """
+    chosen = SearchSettings(method=SearchMethod.FULL_SCAN) if settings is None else settings
+    for name, value in (("count", count), ("failing_directions", failing_directions)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ReverseError(f"{name} is a non-negative integer, got {value!r}")
+    steps = chosen.scan_steps
+    bisection = math.ceil(math.log2(chosen.scan_step / chosen.radial_resolution))
+    rounds = chosen.max_restarts + 1
+    at_most = (
+        count * (steps + bisection)
+        + rounds * (chosen.refinement_evaluations + chosen.verification_points)
+        + 2
+    )
+    if least_failing_radius is None:
+        return ScanEstimate(steps, count * steps, at_most)
+    radius = float(least_failing_radius)
+    if not (math.isfinite(radius) and radius > 0.0):
+        raise ReverseError("a failing radius is finite and positive")
+    radii = min(steps, max(1, math.ceil(radius / chosen.scan_step - 1e-9)))
+    expected = (
+        count * radii
+        + max(1, failing_directions) * bisection
+        + chosen.refinement_evaluations
+        + chosen.verification_points
+        + 1
+    )
+    return ScanEstimate(radii, expected, at_most)
 
 
 def study_sobol_count(target: ReverseTarget, named_points: Iterable[LatticePoint]) -> int:
@@ -1947,10 +2036,31 @@ def evidence_summaries(result: ReverseResult) -> tuple[tuple[EvaluatedPoint, Pat
     return tuple(evidence)
 
 
-def store_search(store: StudyStore, result: ReverseResult, run_id: str) -> tuple[Path, ...]:
-    """Store a search: its record (kind ``reverse``, named by the target's short hash), the
-    full-run summary row of each reported failure as the single chunk of its deterministic
-    cell, and the measured time as an unpublished record.
+def repeat_record_name(target: ReverseTarget) -> str:
+    """Name of the record of a search repeated with the full scan."""
+    return f"{target.short_hash}-{REPEAT_NAME_SUFFIX}"
+
+
+def store_search(
+    store: StudyStore,
+    result: ReverseResult,
+    run_id: str,
+    *,
+    name: str | None = None,
+    supersedes: Mapping[str, object] | None = None,
+) -> tuple[Path, ...]:
+    """Store a search: its record (kind ``reverse``, named by the target's short hash
+    unless ``name`` is given), the full-run summary row of each reported failure as the
+    single chunk of its deterministic cell, and the measured time as an unpublished record
+    of the same name.
+
+    Args:
+        store: Storage of the study.
+        result: The search.
+        run_id: Run identifier of the record.
+        name: Record name; the target's short hash when None.
+        supersedes: Block naming the record this one supersedes and why, stored under
+            ``SUPERSEDES``; none when None.
 
     Returns:
         The files written: the record, the chunks, the timing record.
@@ -1960,11 +2070,15 @@ def store_search(store: StudyStore, result: ReverseResult, run_id: str) -> tuple
         StorageError: If a stored chunk differs from the one computed.
     """
     target = result.target
+    record_name = target.short_hash if name is None else name
     evidence = evidence_summaries(result)
+    payload = result.payload()
+    if supersedes is not None:
+        payload[SUPERSEDES] = dict(supersedes)
     written = [
         store.write_record(
-            Envelope(REVERSE_RECORD_KIND, REVERSE_SCHEMA_VERSION, run_id, result.payload()),
-            target.short_hash,
+            Envelope(REVERSE_RECORD_KIND, REVERSE_SCHEMA_VERSION, run_id, payload),
+            record_name,
         )
     ]
     for point, summary in evidence:
@@ -1983,8 +2097,59 @@ def store_search(store: StudyStore, result: ReverseResult, run_id: str) -> tuple
             "engine_runs": result.engine_runs,
         },
     )
-    written.append(store.write_record(timing, target.short_hash, published=False))
+    written.append(store.write_record(timing, record_name, published=False))
     return tuple(written)
+
+
+def supersession_marker(successor: str, reason: RepeatReason) -> dict[str, object]:
+    """The marker of a record superseded by the record ``successor`` of kind ``reverse``."""
+    reason = RepeatReason(reason)
+    return {
+        "record": f"{REVERSE_RECORD_KIND}/{successor}",
+        "reason": REPEAT_STATEMENTS[reason],
+        "basis": str(reason),
+        "statement": (
+            "superseded: this result is kept as computed; the current result of the search "
+            "is the record named here"
+        ),
+    }
+
+
+def mark_superseded(
+    store: StudyStore, target: ReverseTarget, successor: str, reason: RepeatReason
+) -> Path:
+    """Mark the stored record of a search superseded by the record ``successor``: the
+    record is rewritten with the marker under ``SUPERSEDED_BY`` and is otherwise unchanged.
+    Marking a record again with the same marker changes nothing.
+
+    Raises:
+        ReverseError: If the record is not stored, holds another search, or is already
+            superseded by another record.
+    """
+    path = store.record_path(REVERSE_RECORD_KIND, target.short_hash)
+    found = store.read_record(
+        REVERSE_RECORD_KIND, target.short_hash, schema_version=REVERSE_SCHEMA_VERSION
+    )
+    if found is None:
+        raise ReverseError(f"the record {target.short_hash} is not stored")
+    if found.payload.get("target") != target.key:
+        raise ReverseError(f"the record {target.short_hash} holds another search")
+    marker = supersession_marker(successor, reason)
+    existing = found.payload.get(SUPERSEDED_BY)
+    if existing is not None:
+        if existing != marker:
+            raise ReverseError(f"the record {target.short_hash} is superseded by another record")
+        return path
+    payload = {**found.payload, SUPERSEDED_BY: marker}
+    return store.write_record(
+        Envelope(found.kind, found.schema_version, found.run_id, payload), target.short_hash
+    )
+
+
+def without_supersession(payload: Mapping[str, object]) -> dict[str, object]:
+    """A stored search payload without the marker of its supersession: the payload the
+    search wrote."""
+    return {k: v for k, v in payload.items() if k != SUPERSEDED_BY}
 
 
 __all__ = [
@@ -1996,6 +2161,8 @@ __all__ = [
     "PROBE_BATCH",
     "RADIAL_RESOLUTION",
     "REFINEMENT_EVALUATIONS",
+    "REPEAT_NAME_SUFFIX",
+    "REPEAT_STATEMENTS",
     "REVERSE_RECORD_KIND",
     "REVERSE_SCHEMA_VERSION",
     "REVERSE_TIMING_KIND",
@@ -2004,6 +2171,8 @@ __all__ = [
     "SHORT_END_INCONSISTENCY_PER_UNIT_MOVE",
     "SMALL_SET_SOBOL",
     "STATEMENTS",
+    "SUPERSEDED_BY",
+    "SUPERSEDES",
     "UNCONVERGED_STATEMENT",
     "VERIFICATION_FRACTION",
     "VERIFICATION_POINTS",
@@ -2019,9 +2188,11 @@ __all__ = [
     "Phase",
     "PointOutcome",
     "PoolEvaluator",
+    "RepeatReason",
     "Replay",
     "ReverseError",
     "ReverseResult",
+    "ScanEstimate",
     "SearchGeometry",
     "SearchMethod",
     "SearchSettings",
@@ -2032,14 +2203,19 @@ __all__ = [
     "audit_directions",
     "audit_radii",
     "evidence_summaries",
+    "full_scan_evaluations",
+    "mark_superseded",
     "order_digest",
     "pool_audits",
     "preferred_order",
     "ray_failures_of",
+    "repeat_record_name",
     "reverse_search",
     "search_geometry",
     "shock_model",
     "store_search",
     "study_sobol_count",
+    "supersession_marker",
     "violation_rate_bound",
+    "without_supersession",
 ]

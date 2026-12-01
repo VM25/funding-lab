@@ -10,9 +10,11 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
+from marginbound.reporting.paired import FORECAST_DISCLOSURE
 from marginbound.reporting.results import (
     REASON_CORRECTIONS,
     audit_concentration,
+    compared_severities,
     optimiser_counts,
     term_changes,
 )
@@ -117,6 +119,35 @@ def test_audit_concentration_by_family_and_point_class() -> None:
     assert found["violating_directions"] == [
         {"direction_set": "sobol256_axes_diagonals", "directions": [249]}
     ]
+
+
+def test_audit_rows_of_the_rolling_horizon_policy_carry_the_disclosure() -> None:
+    rolling = {
+        **_payload("r", "no_failure_found", None),
+        "policy": "rolling_horizon",
+        "configuration": "lev64-cash10",
+    }
+    payloads = [rolling, _payload("w", "failure_found", 0.2, violating=(89,))]
+    found = cast(dict[str, Any], audit_concentration(payloads))
+    rows = {r["policy"]: r for r in found["by_family"]}
+    assert rows["rolling_horizon"]["disclosure"] == FORECAST_DISCLOSURE
+    assert "disclosure" not in rows["waterfall"]
+    assert all("disclosure" not in r for r in found["by_point_class"])
+
+
+def test_compared_severities_of_a_repeated_search() -> None:
+    assert compared_severities(3.2, 0.1957) == {
+        "earlier": 3.2,
+        "current": 0.1957,
+        "comparison": "smaller",
+        "difference": pytest.approx(3.2 - 0.1957),
+    }
+    assert compared_severities(None, 0.2)["comparison"] == "found only by the full scan"
+    assert compared_severities(None, 0.2)["difference"] is None
+    assert compared_severities(1.0, None)["comparison"] == "found only by probe and bisect"
+    assert compared_severities(None, None)["comparison"] == "no failure found by either"
+    assert compared_severities(1.0, 1.5)["comparison"] == "larger"
+    assert compared_severities(1.0, 1.0)["difference"] == 0.0
 
 
 def test_optimiser_counts_over_stored_paths() -> None:

@@ -1,5 +1,5 @@
 """Command line of the study: ``run`` (scenario, study, budget, results), ``stress`` (run,
-reverse) and ``verify`` (invariants, reproduction).
+reverse, repeat, recompute) and ``verify`` (invariants, reproduction).
 
 ``run study`` executes the plan with a chosen number of workers; it is checkpointed and
 resumable, writes per-path summaries under ``data/local/study`` and aggregates and study
@@ -23,10 +23,12 @@ from typing import Annotated, Final
 
 import typer
 
+from marginbound.calibration.parameters import read_parameters
 from marginbound.counterparty.dependence import study as dependence_study_command
-from marginbound.reporting.manifest import ManifestError, file_sha256
+from marginbound.reporting.manifest import ManifestError, code_digest, file_sha256
 from marginbound.reporting.results import ResultsBuilder, ResultsError
 from marginbound.stress.cells import (
+    Cell,
     CellError,
     LatticePoint,
     ReverseTarget,
@@ -55,10 +57,12 @@ from marginbound.stress.publish import (
     pack_records,
     restore_records,
 )
-from marginbound.stress.reproduction import STATEMENT, ReproductionError, verify_reproduction
+from marginbound.stress.recompute import RecomputeError, recomputation_record, recompute_cells
+from marginbound.stress.reproduction import Platform, ReproductionError, verify_reproduction
 from marginbound.stress.reverse import (
     EngineEvaluation,
     PoolEvaluator,
+    ReverseResult,
     SerialEvaluator,
     reverse_search,
     search_geometry,
@@ -71,8 +75,25 @@ from marginbound.stress.runner import (
     RunnerError,
     StudyRunner,
     read_cell_rows,
+    stored_plan,
 )
-from marginbound.stress.scenarios import ResolverFactory, StudyResolver, run_deterministic
+from marginbound.stress.scenarios import (
+    PARAMETER_FILE,
+    ResolverFactory,
+    StudyResolver,
+    run_deterministic,
+)
+from marginbound.stress.searching import (
+    PointClass,
+    RepeatSelection,
+    RepeatWork,
+    SearchError,
+    SearchFamily,
+    SearchPool,
+    repeat_listing,
+    run_repeats,
+    select_repeats,
+)
 from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore
 from marginbound.stress.study import (
     StudyError,
@@ -698,6 +719,221 @@ def stress_reverse(
     )
 
 
+@stress_app.command("repeat")
+def stress_repeat(
+    policy: Annotated[
+        str | None,
+        typer.Option("--policy", help="Policy of the searches selected by lattice-point class."),
+    ] = None,
+    point_class: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--class",
+            help="Lattice-point class as coordinate values, such as rho=0,k=1 or "
+            "renew=0,standby=0 (coordinates rho, h, k, renew, m, standby); repeatable.",
+        ),
+    ] = None,
+    family: Annotated[
+        str | None,
+        typer.Option(
+            "--family",
+            help="Limit the class selection to one family, configuration:ramp:sobol such as "
+            "lev14-cash10:5:256; every family when not given.",
+        ),
+    ] = None,
+    search: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--search",
+            help="A search contradicted by an evaluation, by target key or short hash; repeatable.",
+        ),
+    ] = None,
+    search_file: Annotated[
+        Path | None,
+        typer.Option("--search-file", help="File listing such searches, one per line."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run", help="List what would be repeated with its expected evaluations."
+        ),
+    ] = False,
+    workers: Annotated[int, typer.Option("--workers", min=0)] = DEFAULT_WORKERS,
+    concurrency: Annotated[
+        int, typer.Option("--concurrency", min=1, help="Searches repeated at once.")
+    ] = DEFAULT_WORKERS,
+    study_root: StudyRootOption = None,
+    fraction: FractionOption = 1.0,
+    paths_floor: FloorOption = 1,
+    sample_floor: SampleFloorOption = 1,
+    lattice_points: LatticeOption = None,
+    scenario_shocks: ShocksOption = None,
+    sobol: SobolOption = None,
+) -> None:
+    """Repeat stored searches with the full scan on the same direction set, shock
+    definition and evaluator: each new result is stored as a new record naming the record
+    it supersedes and why, and the earlier record is kept, marked superseded. Checkpointed
+    and resumable; --dry-run runs nothing."""
+    scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
+    plan = _plan(scale)
+    store = _store(study_root)
+    keys = list(search or [])
+    try:
+        if search_file is not None:
+            lines = search_file.read_text(encoding="utf-8").splitlines()
+            keys += [line.strip() for line in lines if line.strip()]
+        selection = RepeatSelection(
+            policy=policy,
+            classes=tuple(PointClass.parse(text) for text in point_class or ()),
+            family=None if family is None else SearchFamily.parse(family),
+            keys=tuple(keys),
+        )
+        works = plan.searches()
+        choice = select_repeats(store, works, selection)
+        listing = repeat_listing(store, works, choice)
+    except OSError as exc:
+        raise _fail(f"cannot read the search file: {exc.strerror}") from None
+    except SearchError as exc:
+        raise _fail(str(exc)) from None
+    listing["selection"] = selection.as_record()
+    if dry_run:
+        typer.echo(json.dumps(listing, indent=1))
+        return
+    try:
+        run_id = _run_id(store)
+    except ResultsError as exc:
+        raise _fail(str(exc)) from None
+    model = shock_model(read_parameters(ROOT / PARAMETER_FILE))
+    pool = SearchPool(ResolverFactory(ROOT), workers)
+
+    def report(repeat: RepeatWork, result: ReverseResult | None) -> None:
+        state = "marked" if result is None else f"{result.statement}: {result.severity}"
+        typer.echo(f"repeat {repeat.work.target.short_hash}: {state}")
+
+    try:
+        session = run_repeats(
+            choice.repeats,
+            store,
+            pool,
+            model,
+            run_id,
+            concurrency=concurrency,
+            code_version=code_digest(),
+            on_done=report,
+        )
+    except SearchError as exc:
+        raise _fail(str(exc)) from None
+    finally:
+        pool.close()
+    typer.echo(
+        json.dumps(
+            {
+                "selection": selection.as_record(),
+                "repeated": len(session.completed),
+                "already_repeated": len(choice.done),
+                "skipped": len(choice.skipped),
+                "evaluations": session.evaluations,
+                "engine_runs": session.engine_runs,
+                "wall_seconds": session.wall_seconds,
+                "workers": workers,
+            },
+            indent=1,
+        )
+    )
+
+
+@stress_app.command("recompute")
+def stress_recompute(
+    cell: Annotated[
+        list[str],
+        typer.Option("--cell", help="A cell of the plan, by key or short hash; repeatable."),
+    ],
+    reason: Annotated[
+        str, typer.Option("--reason", help="Why the cells are computed again; stored with each.")
+    ],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="List the cells, their plans and paths only.")
+    ] = False,
+    workers: Annotated[int, typer.Option("--workers", min=0)] = DEFAULT_WORKERS,
+    study_root: StudyRootOption = None,
+    fraction: FractionOption = 1.0,
+    paths_floor: FloorOption = 1,
+    sample_floor: SampleFloorOption = 1,
+    lattice_points: LatticeOption = None,
+    scenario_shocks: ShocksOption = None,
+    sobol: SobolOption = None,
+) -> None:
+    """Compute finished cells again at the current code on exactly the paths their stored
+    plans name: the earlier per-path files and states are kept beside the new ones, marked
+    superseded, and each cell's state records why and at which code it was computed again
+    and its statuses before and after. Resumable; --dry-run runs nothing."""
+    scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
+    plan = _plan(scale)
+    store = _store(study_root)
+    by_name: dict[str, Cell] = {}
+    for item in plan.cells():
+        by_name[item.key] = item
+        by_name[item.short_hash] = item
+    unknown = [name for name in cell if name not in by_name]
+    if unknown:
+        raise _fail(f"not cells of the plan: {unknown}")
+    cells = list(dict.fromkeys(by_name[name] for name in cell))
+    specs = plan.plans()
+    if dry_run:
+        listing = []
+        for item in cells:
+            names = [spec.name for spec in specs.get(item.key, ())]
+            stored = [stored_plan(store, item, name) for name in names]
+            listing.append(
+                {
+                    "cell": item.key,
+                    "record": item.short_hash,
+                    "plans": [
+                        {"name": name, "path_count": None if p is None else p.path_count}
+                        for name, p in zip(names, stored, strict=True)
+                    ],
+                    "earlier": recomputation_record(store, item),
+                }
+            )
+        typer.echo(json.dumps({"cells": listing, "reason": reason}, indent=1))
+        return
+    try:
+        outcome = recompute_cells(
+            store,
+            cells,
+            specs,
+            ResolverFactory(ROOT),
+            reason=reason,
+            code_version=code_digest(),
+            workers=workers,
+            piece_paths=PIECE_PATHS,
+        )
+    except RecomputeError as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        json.dumps(
+            {
+                "cells": [
+                    {
+                        "cell": item.cell.key,
+                        "record": item.cell.short_hash,
+                        "index": item.index,
+                        "earlier": item.earlier,
+                        "current": item.current,
+                        "escalation": item.escalation,
+                    }
+                    for item in outcome.cells
+                ],
+                "path_runs": outcome.path_runs,
+                "machine_seconds": outcome.machine_seconds,
+                "wall_seconds": outcome.wall_seconds,
+                "workers": workers,
+            },
+            indent=1,
+        )
+    )
+
+
 @verify_app.command("invariants")
 def verify_invariants(
     study_root: StudyRootOption = None,
@@ -805,26 +1041,43 @@ def verify_reproduction_command(
     lattice_points: LatticeOption = None,
     scenario_shocks: ShocksOption = None,
     sobol: SobolOption = None,
+    generated_on: Annotated[
+        str | None,
+        typer.Option(
+            "--generated-on",
+            help="Platform on which the stored sample was generated, system/machine such as "
+            "Darwin/arm64; recorded on a stored sample that does not record it.",
+        ),
+    ] = None,
 ) -> None:
     """Sample-based verification: re-simulate the declared sample of paths, scenarios and
-    searches and compare it bit for bit with the stored records, and rebuild every result
-    from the stored per-path records. This is not a full computational reproduction."""
+    searches and compare it with the stored records, and rebuild every result from the
+    stored per-path records. The comparison is bit for bit on the platform on which the
+    stored sample was generated and within a stated numerical tolerance on any other. This
+    is not a full computational reproduction."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
     store = _store(study_root)
     try:
         run_id = _run_id(store)
+        reference = None if generated_on is None else Platform.parse(generated_on)
 
         def rebuild(twin: StudyStore) -> None:
             ResultsBuilder(plan, store, ROOT, out=twin, run_id=run_id).build()
 
         verification = verify_reproduction(
-            plan, store, ROOT, rebuild=rebuild, workers=workers, log=typer.echo
+            plan,
+            store,
+            ROOT,
+            rebuild=rebuild,
+            workers=workers,
+            generated_on=reference,
+            log=typer.echo,
         )
     except (ReproductionError, ResultsError, RunnerError) as exc:
         raise _fail(str(exc)) from None
     typer.echo(json.dumps(verification.as_record(), indent=1))
-    typer.echo(f"This is {STATEMENT}.")
+    typer.echo(f"This is {verification.statement}.")
     if not verification.passed:
         raise typer.Exit(code=1)
 

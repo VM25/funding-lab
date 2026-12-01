@@ -170,8 +170,8 @@ def test_precision_and_register_counts() -> None:
     precision = precision_section(sources)
     assert precision["met"] == 2 and precision["not_met"] == 1
     assert precision["by_quantity"] == {
-        "contract_term_effect": {"met": 1, "not_met": 0},
-        "policy_difference": {"met": 1, "not_met": 1},
+        "contract_term_effect": {"met": 1, "not_met": 0, "not_verified": 0},
+        "policy_difference": {"met": 1, "not_met": 1, "not_verified": 0},
     }
     counts = register_section(sources)
     assert counts["entries"] == 4
@@ -223,10 +223,37 @@ def test_a_figure_carrying_repeated_verdicts_is_counted_once() -> None:
     }
     precision = precision_section(_sources({}, _plan(()), register))
     assert precision["by_quantity"] == {
-        "expected_credit_loss": {"met": 1, "not_met": 0},
-        "policy_difference": {"met": 1, "not_met": 2},
+        "expected_credit_loss": {"met": 1, "not_met": 0, "not_verified": 0},
+        "policy_difference": {"met": 1, "not_met": 2, "not_verified": 0},
     }
     assert precision["met"] == 2 and precision["not_met"] == 2
+
+
+def test_a_figure_not_verified_is_counted_apart_from_the_targets_met() -> None:
+    register = {
+        "claims": [
+            {
+                "quantity": "contract_term_effect",
+                "status": "reported",
+                "value": {"binary": [{"target_met": True}]},
+            },
+            {
+                "quantity": "contract_term_effect",
+                "status": "NOT VERIFIED",
+                "value": {
+                    "binary": [{"target_met": True}, {"target_met": True}, {"target_met": False}]
+                },
+            },
+        ],
+        "coverage": {},
+    }
+    precision = precision_section(_sources({}, _plan(()), register))
+    assert precision["by_quantity"] == {
+        "contract_term_effect": {"met": 1, "not_met": 0, "not_verified": 3}
+    }
+    assert precision["met"] == 1 and precision["not_met"] == 0
+    assert precision["not_verified"] == 3
+    assert "NOT VERIFIED" in str(precision["not_verified_note"])
 
 
 def _search(outcome: str, severity: float | None, **extra: object) -> dict[str, object]:
@@ -315,6 +342,61 @@ def test_search_rows_state_unconverged_results_and_the_disclosure() -> None:
     assert row["economic_binding_obligation"] == "variation_margin"
     assert row["disclosure"] == FORECAST_DISCLOSURE
     assert row["domain_radius"] == 8.0 and "pooled_audit" in str(row["domain"])
+
+
+def test_the_least_severe_shock_reports_current_results_and_repetitions() -> None:
+    from marginbound.stress.cells import ReverseTarget
+
+    def work(standby: float, policy: str = "waterfall") -> SimpleNamespace:
+        target = ReverseTarget(
+            "lev14-cash10", LatticePoint(0.0, 0.05, 1.0, True, 1.0), standby, policy, 5
+        )
+        return SimpleNamespace(target=target, part="frontier", sobol=256, key=target.key)
+
+    repeated, fell_back = work(5.0), work(0.0)
+    earlier = _search("no_failure_found", None, method={"fell_back": False, "used": "x"})
+    current = _search(
+        "failure_found",
+        0.1979,
+        numerical_scale=True,
+        method={"fell_back": False, "used": "full_scan"},
+        supersedes={"record": "reverse/abc", "reason": "repeated with the full scan"},
+    )
+    fallback = _search("failure_found", 0.1957, numerical_scale=True, method={"fell_back": True})
+    repetition = {"searches": [{"target": repeated.key}], "non_monotonicity": [{"x": 1}]}
+    plan = cast(
+        StudyPlan,
+        SimpleNamespace(groups=[], find=lambda _: None, searches=lambda: (repeated, fell_back)),
+    )
+    sources = HeadlineSources(
+        plan=plan,
+        aggregates={},
+        contrasts={},
+        searches={repeated.key: current, fell_back.key: fallback},
+        superseded={repeated.key: earlier},
+        escalated={},
+        audit={"audit": {"searches": 2}, "repetition": repetition},
+        severity_changes=(),
+        interactions=(),
+        restatement={},
+        convergence=(),
+        register={"claims": [], "coverage": {}},
+    )
+    section = headline_module.reverse_section(sources)
+    waterfall = section["frontiers"]["waterfall"]  # type: ignore[index]
+    assert waterfall["by_outcome"] == {"failure_found": 2}
+    assert waterfall["failures_found"]["numerical_scale"] == 2
+    assert section["fell_back"] == 1 and section["repeated_with_full_scan"] == 1
+    assert section["repeated_searches"] == [{"target": repeated.key}]
+    assert section["non_monotonicity"]["by_lattice_point_class"] == [{"x": 1}]  # type: ignore[index]
+    assert section["pooled_audit"] == {"audit": {"searches": 2}, "repetition": repetition}
+    row = headline_module._search_row(cast(Any, repeated), current, None, earlier)
+    assert row["repeated"] is True and row["earlier_outcome"] == "no_failure_found"
+    assert row["earlier_severity"] is None and row["severity"] == 0.1979
+    assert row["repetition_reason"] == "repeated with the full scan"
+    assert row["supersedes"] == "reverse/abc" and row["method"] == "full_scan"
+    plain = headline_module._search_row(cast(Any, fell_back), fallback, None)
+    assert plain["repeated"] is False
 
 
 def test_a_contrast_not_verified_is_flagged_and_carries_its_bounds() -> None:
