@@ -1,5 +1,6 @@
-"""Command line of the study: ``run`` (scenario, study, budget, results), ``stress`` (run,
-reverse, repeat, recompute) and ``verify`` (invariants, reproduction).
+"""Command line of the study: ``run`` (scenario, study, budget, results, publish),
+``stress`` (run, reverse, repeat, recompute) and ``verify`` (invariants, reproduction,
+published).
 
 ``run study`` executes the plan with a chosen number of workers; it is checkpointed and
 resumable, writes per-path summaries under ``data/local/study`` and aggregates and study
@@ -50,12 +51,20 @@ from marginbound.stress.exposure import (
     write_exposure,
 )
 from marginbound.stress.publish import (
+    EXCLUDED_FOLDERS,
+    PUBLICATION_KIND,
+    PUBLISHED_FOLDERS,
     RECORDS_KIND,
+    RESULT_ROLE,
     PublishError,
+    check_publication,
     compare_trees,
     json_files,
     pack_records,
+    read_publication,
     restore_records,
+    write_publication,
+    write_repeat_session,
 )
 from marginbound.stress.recompute import RecomputeError, recomputation_record, recompute_cells
 from marginbound.stress.reproduction import Platform, ReproductionError, verify_reproduction
@@ -94,7 +103,7 @@ from marginbound.stress.searching import (
     run_repeats,
     select_repeats,
 )
-from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore
+from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore, now_iso
 from marginbound.stress.study import (
     StudyError,
     StudyPlan,
@@ -521,6 +530,8 @@ def exposure(
 
 PUBLISHED_REBUILD: Final = Path("data/local/published_rebuild")
 """Default study root of a build from the published records."""
+PUBLISHED_REPRODUCTION: Final = Path("data/local/published_reproduction")
+"""Study root of a sample-based verification from the published records."""
 
 
 @run_app.command("results")
@@ -596,23 +607,39 @@ def publish(
     sobol: SobolOption = None,
 ) -> None:
     """Write the per-path records every result is built from into a few compressed,
-    deterministic files under the published study folder, with their manifest."""
+    deterministic files under the published study folder, with their manifest, the run
+    sessions, and the manifest of the published set: every published file with its size
+    and SHA-256 digest, and the rule that decides what is published. Run after the results
+    are built."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
     store = _store(study_root)
     try:
-        packed = pack_records(plan, store, run_id=_run_id(store), log=typer.echo)
+        run_id = _run_id(store)
+        packed = pack_records(plan, store, run_id=run_id, log=typer.echo)
+        publication = write_publication(store.public, run_id=run_id)
     except (ResultsError, PublishError) as exc:
         raise _fail(str(exc)) from None
+    largest = publication.largest
     typer.echo(
         json.dumps(
             {
-                "cells": packed.cells,
-                "chunks": packed.chunks,
-                "states": packed.states,
-                "rows": packed.rows,
-                "files": [f.as_record() for f in packed.files],
-                "total_bytes": packed.total_bytes,
+                "records": {
+                    "cells": packed.cells,
+                    "chunks": packed.chunks,
+                    "states": packed.states,
+                    "rows": packed.rows,
+                    "files": [f.as_record() for f in packed.files],
+                    "total_bytes": packed.total_bytes,
+                },
+                "published_set": {
+                    "manifest": f"{PUBLICATION_KIND}/manifest.json",
+                    "files": len(publication.files),
+                    "total_bytes": publication.total_bytes,
+                    "by_folder": publication.by_folder(),
+                    "largest": None if largest is None else largest.as_record(),
+                    "excluded": [dict(e) for e in publication.excluded],
+                },
             },
             indent=1,
         )
@@ -772,8 +799,9 @@ def stress_repeat(
 ) -> None:
     """Repeat stored searches with the full scan on the same direction set, shock
     definition and evaluator: each new result is stored as a new record naming the record
-    it supersedes and why, and the earlier record is kept, marked superseded. Checkpointed
-    and resumable; --dry-run runs nothing."""
+    it supersedes and why, and the earlier record is kept, marked superseded. The session's
+    start, finish, wall time and counts are stored as its session record. Checkpointed and
+    resumable; --dry-run runs nothing."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
     store = _store(study_root)
@@ -810,6 +838,7 @@ def stress_repeat(
         state = "marked" if result is None else f"{result.statement}: {result.severity}"
         typer.echo(f"repeat {repeat.work.target.short_hash}: {state}")
 
+    started_at = now_iso()
     try:
         session = run_repeats(
             choice.repeats,
@@ -825,6 +854,20 @@ def stress_repeat(
         raise _fail(str(exc)) from None
     finally:
         pool.close()
+    write_repeat_session(
+        store,
+        started_at=started_at,
+        finished_at=now_iso(),
+        wall_seconds=session.wall_seconds,
+        workers=workers,
+        concurrency=concurrency,
+        repeated=len(session.completed),
+        evaluations=session.evaluations,
+        engine_runs=session.engine_runs,
+        stopped=session.stopped,
+        selection=selection.as_record(),
+        run_id=run_id,
+    )
     typer.echo(
         json.dumps(
             {
@@ -998,8 +1041,10 @@ def verify_published(
     scenario_shocks: ShocksOption = None,
     sobol: SobolOption = None,
 ) -> None:
-    """Rebuild every result from the published records alone in a separate study root and
-    compare each result file byte for byte with the one published beside them."""
+    """Check the published set against its manifest, rebuild every result from the
+    published records alone in a separate study root, and compare each published result
+    file byte for byte with the one rebuilt. The per-cell aggregates are rebuilt but not
+    published, so they are counted, not compared."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
     store = _store(PUBLISHED_REBUILD if study_root is None else study_root)
@@ -1009,6 +1054,8 @@ def verify_published(
     if store.public.exists():
         shutil.rmtree(store.public)
     try:
+        check = check_publication(published)
+        listing = read_publication(published)
         restored = restore_records(published, store, log=typer.echo)
         inputs = json_files(store.public)
         ResultsBuilder(
@@ -1017,17 +1064,28 @@ def verify_published(
     except (ResultsError, RunnerError, PublishError) as exc:
         raise _fail(str(exc)) from None
     written = json_files(store.public) - inputs
-    same, differing = compare_trees(published, store.public, written)
+    listed = listing.paths()
+    compared = listing.paths(RESULT_ROLE) | (written & listed)
+    same, differing = compare_trees(published, store.public, compared)
+    unlisted = sorted(
+        n for n in written if n.split("/", 1)[0] in PUBLISHED_FOLDERS and n not in listed
+    )
+    not_published = sum(1 for n in written if n.split("/", 1)[0] in EXCLUDED_FOLDERS)
+    passed = check.passed and not differing and not unlisted
     record = {
+        "published_set": check.as_record(),
         "restored": dataclasses.asdict(restored),
         "records": RECORDS_KIND,
         "rebuilt_files": len(written),
+        "compared": len(compared),
         "identical": same,
         "differing": differing[:50],
-        "passed": not differing,
+        "rebuilt_in_published_folders_but_not_listed": unlisted[:50],
+        "rebuilt_not_published": not_published,
+        "passed": passed,
     }
     typer.echo(json.dumps(record, indent=1))
-    if differing:
+    if not passed:
         raise typer.Exit(code=1)
 
 
@@ -1049,21 +1107,49 @@ def verify_reproduction_command(
             "Darwin/arm64; recorded on a stored sample that does not record it.",
         ),
     ] = None,
+    published: Annotated[
+        Path | None,
+        typer.Option(
+            "--published",
+            help="Verify from the published records under this folder alone: they are "
+            "restored into data/local/published_reproduction and the rebuilt results are "
+            "compared with the published ones. The default when the principal layout holds "
+            "no per-path records.",
+        ),
+    ] = None,
 ) -> None:
     """Sample-based verification: re-simulate the declared sample of paths, scenarios and
     searches and compare it with the stored records, and rebuild every result from the
     stored per-path records. The comparison is bit for bit on the platform on which the
     stored sample was generated and within a stated numerical tolerance on any other. This
-    is not a full computational reproduction."""
+    is not a full computational reproduction. Rebuilt per-cell aggregates are compared
+    where they are stored and counted otherwise, since they are not published."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
     store = _store(study_root)
+    source = published
+    if source is None and study_root is None and not (store.local / "cells").is_dir():
+        source = PUBLIC_STUDY_DIR
+    results_folder = store.public
     try:
+        if source is not None:
+            restored_root = ROOT / PUBLISHED_REPRODUCTION
+            if (restored_root / "study").resolve() == source.resolve():
+                raise _fail("the published records are restored into a separate study root")
+            if restored_root.exists():
+                shutil.rmtree(restored_root)
+            store = _store(PUBLISHED_REPRODUCTION)
+            restored = restore_records(source, store, log=typer.echo)
+            typer.echo(json.dumps({"restored": dataclasses.asdict(restored)}, indent=1))
+            results_folder = source
         run_id = _run_id(store)
         reference = None if generated_on is None else Platform.parse(generated_on)
+        verified = store
 
         def rebuild(twin: StudyStore) -> None:
-            ResultsBuilder(plan, store, ROOT, out=twin, run_id=run_id).build()
+            ResultsBuilder(
+                plan, verified, ROOT, out=twin, run_id=run_id, published=results_folder
+            ).build()
 
         verification = verify_reproduction(
             plan,
@@ -1072,9 +1158,11 @@ def verify_reproduction_command(
             rebuild=rebuild,
             workers=workers,
             generated_on=reference,
+            results=results_folder,
+            not_published=tuple(EXCLUDED_FOLDERS),
             log=typer.echo,
         )
-    except (ReproductionError, ResultsError, RunnerError) as exc:
+    except (ReproductionError, ResultsError, RunnerError, PublishError) as exc:
         raise _fail(str(exc)) from None
     typer.echo(json.dumps(verification.as_record(), indent=1))
     typer.echo(f"This is {verification.statement}.")

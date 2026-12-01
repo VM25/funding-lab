@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy as np
 
 from marginbound.reporting import headline as headline_module
+from marginbound.reporting.disclosure import UNCONVERGED_SEARCH_STATEMENT
 from marginbound.reporting.estimate import cell_aggregate, flat_path_label
 from marginbound.reporting.headline import (
     CONDITIONING,
@@ -30,7 +31,6 @@ from marginbound.stress.cells import (
     MarketShock,
 )
 from marginbound.stress.design import HEADLINE, RESILIENCE_POINTS, RESILIENCE_POLICIES
-from marginbound.stress.reverse import UNCONVERGED_STATEMENT
 from marginbound.stress.study import StudyPlan
 from marginbound.stress.summary import SummaryArray, empty_summary
 
@@ -336,8 +336,9 @@ def test_search_rows_state_unconverged_results_and_the_disclosure() -> None:
         economic={"severity": 0.01716, "binding": {"obligation": "variation_margin"}},
     )
     row = headline_module._search_row(work, payload, "severe")
-    assert row["statement"] == UNCONVERGED_STATEMENT
-    assert row["stored_statement"] == payload["statement"]
+    assert row["statement"] == UNCONVERGED_SEARCH_STATEMENT
+    assert "stored_statement" not in row
+    assert str(payload["statement"]) not in str(row)
     assert row["numerical_scale"] is False and row["least_severe_economic"] == 0.01716
     assert row["economic_binding_obligation"] == "variation_margin"
     assert row["disclosure"] == FORECAST_DISCLOSURE

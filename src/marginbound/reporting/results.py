@@ -23,7 +23,12 @@ stored samples and escalation decisions, search records) and writes:
 
 A search repeated with the full scan is reported by its current record (the one that
 supersedes the earlier), with the statement that it was repeated, why, and both
-severities; the pooled audit keeps the counts of the searches as audited at the time.
+severities; the pooled audit keeps the counts of the searches as audited at the time. A
+search whose final verification is unconverged carries the unconverged statement in every
+derived record, whatever its stored record says; a cell computed again after the study ran
+is disclosed in its aggregate, its comparisons, its register entries, the contract-term
+section of the headline and the study results summary
+(``marginbound.reporting.disclosure``).
 Every p-value that underflows to zero is stated as below the smallest representable value.
 
 Everything is a deterministic function of the stored results, so building twice gives
@@ -87,6 +92,7 @@ from marginbound.reporting.claims import (
 from marginbound.reporting.claims import (
     contrast_sources as claim_contrast_sources,
 )
+from marginbound.reporting.disclosure import recomputation_disclosure, stated_search
 from marginbound.reporting.estimate import (
     NOT_VERIFIED,
     REPORTED,
@@ -141,6 +147,7 @@ from marginbound.stress.cells import (
 from marginbound.stress.design import HEADLINE_CELLS, PAIRED_HEADLINE_POLICIES, RESILIENCE_POLICIES
 from marginbound.stress.exposure import ExposureStudyError, stored_exposure
 from marginbound.stress.publish import MAX_FILE_BYTES
+from marginbound.stress.recompute import recomputation_record
 from marginbound.stress.reverse import SUPERSEDES, AuditCounts, pool_audits
 from marginbound.stress.runner import (
     RunnerError,
@@ -349,6 +356,7 @@ class ResultsBuilder:
         self.calibration_record: Mapping[str, object] = {}
         self.optimiser_record: Mapping[str, object] = {}
         self.tail_law_sources: list[ContrastSource] = []
+        self._again: dict[str, dict[str, object] | None] = {}
 
     # Reading -------------------------------------------------------------------------
 
@@ -394,6 +402,16 @@ class ResultsBuilder:
             found = None
         self._rows[cell.key] = found
         return found
+
+    def computed_again(self, cell: Cell) -> dict[str, object] | None:
+        """The disclosure of a cell computed again after the study ran, from its stored
+        recomputation state; None for a cell never computed again."""
+        if cell.key not in self._again:
+            found = None
+            if cell.stochastic:
+                found = recomputation_disclosure(recomputation_record(self.store, cell))
+            self._again[cell.key] = found
+        return self._again[cell.key]
 
     def sample_spec(self, cell: Cell) -> TargetedPlan | RandomPlan | None:
         """The sample plan of a sampled arm; None for a cell on a block of paths."""
@@ -471,6 +489,9 @@ class ResultsBuilder:
                 first_market_inflow=first_market_inflow(self.resolver.configuration(cell)),
             )
             record["flat_path_label"] = label.as_record()
+        again = self.computed_again(cell)
+        if again is not None:
+            record["computed_again"] = again
         return record
 
     def regime_labels(self, cells: Sequence[Cell]) -> None:
@@ -627,6 +648,13 @@ class ResultsBuilder:
             record = self.compare(contrast)
             if record is None:
                 continue
+            again = [
+                {"arm": arm, "cell": cell.key, **found}
+                for arm, cell in (("base", contrast.base), ("other", contrast.other))
+                if (found := self.computed_again(cell)) is not None
+            ]
+            if again:
+                record = {**record, "computed_again": again}
             self.contrast_records[contrast.key] = record
             self.out.write_record(contrast_envelope(record, self.run_id), short_name(contrast.key))
             self.contrasts_written += 1
@@ -895,11 +923,14 @@ class ResultsBuilder:
                 reason = self.missing(f"search {work.target.key}")
                 sources.append(SearchSource(work.target, None, work.target.short_hash, reason))
                 continue
-            payload, name = found
+            stored, name = found
+            repeated = name != work.target.short_hash
+            payload = stated_search(stored, original if repeated else None)
+            original = stated_search(original)
             audited[work.key] = original
             payloads[work.key] = payload
             repetition = None
-            if name != work.target.short_hash:
+            if repeated:
                 superseded[work.key] = original
                 repetition = repetition_of(original, payload)
             sources.append(
@@ -1005,6 +1036,16 @@ class ResultsBuilder:
             raise ResultsError(
                 f"published files above {MAX_FILE_BYTES} bytes: {', '.join(oversized)}"
             )
+
+    def cells_computed_again(self) -> list[dict[str, object]]:
+        """The disclosure of every cell with a result that was computed again after the
+        study ran, in the order of the plan."""
+        out = []
+        for cell in self.plan.cells():
+            found = self.aggregates.get(cell.key, {}).get("computed_again")
+            if isinstance(found, Mapping):
+                out.append({"cell": cell.key, "aggregate": f"cells/{cell.short_hash}", **found})
+        return out
 
     def headline_sources(
         self, register: ClaimRegister, contrast_sources: Sequence[ContrastSource] = ()
@@ -1147,6 +1188,7 @@ class ResultsBuilder:
                 "contrasts": self.contrasts_written,
                 "not_finished": sorted(self.not_finished),
                 "coverage": coverage,
+                "cells_computed_again": self.cells_computed_again(),
             },
         )
         self.log(f"register: {len(register.claims)} claims")

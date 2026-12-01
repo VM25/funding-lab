@@ -37,12 +37,16 @@ from marginbound.stress.execution import (
     StudyRunError,
 )
 from marginbound.stress.publish import (
+    EXCLUDED_FOLDERS,
     INPUT_RECORDS,
+    PUBLICATION_KIND,
     RECORDS_KIND,
+    check_publication,
     compare_trees,
     json_files,
     pack_records,
     restore_records,
+    write_publication,
 )
 from marginbound.stress.reproduction import (
     ABSOLUTE_TOLERANCE,
@@ -338,3 +342,49 @@ def test_results_rebuilt_from_the_published_records_alone(
     assert "headline/headline.json" in written
     same, differing = compare_trees(finished.public, rebuilt.public, written)
     assert differing == [] and same == len(written)
+
+
+def test_the_published_set_alone_verifies_the_sample_and_every_published_result(
+    finished: StudyStore, tmp_path: Path
+) -> None:
+    plan = small_plan()
+    root = tmp_path / "work"
+    shutil.copytree(finished.local.parent, root)
+    store = StudyStore(ROOT, study_root=root)
+    shutil.copytree(ROOT / "data" / "study" / "dependence", store.public / "dependence")
+    ResultsBuilder(plan, store, ROOT, resamples=50, published=store.public).build()
+    pack_records(plan, store)
+    publication = write_publication(store.public)
+    assert (store.public / "cells").is_dir()
+    assert not any(path.startswith("cells/") for path in publication.paths())
+    # A clean copy holding only the published set, without the per-cell aggregates.
+    clean = tmp_path / "clean" / "study"
+    for name in (*publication.paths(), f"{PUBLICATION_KIND}/manifest.json"):
+        (clean / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(store.public / name, clean / name)
+    assert check_publication(clean).passed and not (clean / "cells").exists()
+    restored = StudyStore(ROOT, study_root=tmp_path / "restored")
+    restore_records(clean, restored)
+
+    def rebuild(twin: StudyStore) -> None:
+        ResultsBuilder(plan, restored, ROOT, out=twin, resamples=50, published=clean).build()
+
+    verification = verify_reproduction(
+        plan,
+        restored,
+        ROOT,
+        rebuild=rebuild,
+        workers=0,
+        results=clean,
+        not_published=tuple(EXCLUDED_FOLDERS),
+    )
+    assert verification.passed, verification.differences
+    assert verification.paths_matching == 96 and verification.searches_matching == 2
+    assert verification.rebuilt_not_published == len(plan.cells())
+    assert verification.rebuilt_files == verification.rebuilt_matching > 0
+    assert verification.as_record()["rebuilt_not_published"] == len(plan.cells())
+    # Every published result is among those compared; an unpublished aggregate is only
+    # counted when its folder is declared unpublished.
+    strict = verify_reproduction(plan, restored, ROOT, rebuild=rebuild, workers=0, results=clean)
+    assert not strict.passed
+    assert all(d.startswith("rebuilt file cells/") for d in strict.differences)

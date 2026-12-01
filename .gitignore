@@ -39,3 +39,4 @@ node_modules/
 *.log
 .idea/
 .vscode/
+/data/study/cells/

@@ -352,6 +352,8 @@ class Verification:
         platform: Platform of this verification.
         current_records: Sampled cells computed again and sampled searches repeated after
             the study ran, each compared with its current record, as statements.
+        rebuilt_not_published: Rebuilt files of folders that are not published and are
+            absent from the results compared with, counted and not compared.
     """
 
     paths: int
@@ -366,6 +368,7 @@ class Verification:
     reference_platform: Platform
     platform: Platform
     current_records: tuple[str, ...] = ()
+    rebuilt_not_published: int = 0
 
     @property
     def passed(self) -> bool:
@@ -404,6 +407,7 @@ class Verification:
             "searches_matching": self.searches_matching,
             "rebuilt_files": self.rebuilt_files,
             "rebuilt_matching": self.rebuilt_matching,
+            "rebuilt_not_published": self.rebuilt_not_published,
             "differences": list(self.differences),
             "passed": self.passed,
             "reference_platform": self.reference_platform.as_record(),
@@ -479,8 +483,7 @@ def _resimulate_path(resolver: StudyResolver, cell: Cell, path_id: int) -> Summa
     return run_ids(inputs, [path_id]).rows
 
 
-def _published_files(store: StudyStore) -> dict[str, Path]:
-    base = store.public
+def _published_files(base: Path) -> dict[str, Path]:
     if not base.is_dir():
         return {}
     return {p.relative_to(base).as_posix(): p for p in sorted(base.rglob("*.json"))}
@@ -495,6 +498,8 @@ def verify_reproduction(
     workers: int = 0,
     generated_on: Platform | None = None,
     current: Platform | None = None,
+    results: Path | None = None,
+    not_published: Sequence[str] = (),
     log: Callable[[str], None] = lambda line: None,
 ) -> Verification:
     """Verify the stored results on the declared sample and by rebuilding every result:
@@ -510,6 +515,11 @@ def verify_reproduction(
         generated_on: Platform on which the stored sample was generated, recorded on a
             stored sample that does not record it; it must equal the one recorded.
         current: Platform of this verification; this process's when None.
+        results: Folder of the stored results the rebuilt ones are compared with;
+            ``store.public`` when None (another folder when the store was restored from the
+            published records).
+        not_published: Top-level folders of results that are not published: a rebuilt file
+            of one of them that is absent from ``results`` is counted, not compared.
         log: Receives one line per stage.
 
     Raises:
@@ -579,16 +589,22 @@ def verify_reproduction(
     log(f"reproduction: {same_searches} of {len(sample.searches)} sampled searches match")
     twin = StudyStore(root, study_root=store.local / REBUILD_DIRECTORY)
     rebuild(twin)
-    original = _published_files(store)
-    rebuilt = _published_files(twin)
+    original = _published_files(store.public if results is None else results)
+    rebuilt = _published_files(twin.public)
     same_files = 0
+    unpublished = 0
     for name, path in rebuilt.items():
         first = original.get(name)
-        if first is not None and texts_match(first.read_bytes(), path.read_bytes(), exact=exact):
+        if first is None and name.split("/", 1)[0] in not_published:
+            unpublished += 1
+        elif first is not None and texts_match(first.read_bytes(), path.read_bytes(), exact=exact):
             same_files += 1
         else:
             differences.append(f"rebuilt file {name}")
-    log(f"reproduction: {same_files} of {len(rebuilt)} rebuilt result files match")
+    compared = len(rebuilt) - unpublished
+    log(f"reproduction: {same_files} of {compared} rebuilt result files match")
+    if unpublished:
+        log(f"reproduction: {unpublished} rebuilt files of unpublished folders not compared")
     verification = Verification(
         paths=len(sample.paths),
         paths_matching=same_paths,
@@ -596,12 +612,13 @@ def verify_reproduction(
         scenarios_matching=same_scenarios,
         searches=len(sample.searches),
         searches_matching=same_searches,
-        rebuilt_files=len(rebuilt),
+        rebuilt_files=compared,
         rebuilt_matching=same_files,
         differences=tuple(differences),
         reference_platform=reference,
         platform=here,
         current_records=tuple(latest_records.values()),
+        rebuilt_not_published=unpublished,
     )
     store.write_record(
         Envelope(VERIFICATION_KIND, 1, "", verification.as_record()),

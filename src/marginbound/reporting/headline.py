@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from marginbound.reporting.claims import TERM_DIRECTION_SET_NOTE
+from marginbound.reporting.disclosure import UNCONVERGED_SEARCH_STATEMENT, search_unconverged
 from marginbound.reporting.estimate import NOT_VERIFIED
 from marginbound.reporting.paired import FORECAST_DISCLOSURE
 from marginbound.stress.cells import (
@@ -35,7 +36,7 @@ from marginbound.stress.design import (
     ResiliencePoint,
     headline_label,
 )
-from marginbound.stress.reverse import SUPERSEDES, UNCONVERGED_STATEMENT
+from marginbound.stress.reverse import SUPERSEDES
 from marginbound.stress.study import SearchWork, StudyPlan
 
 HEADLINE_KIND: Final = "headline"
@@ -366,6 +367,9 @@ def _contrast_row(
     disclosure = record.get("disclosure")
     if disclosure:
         row["disclosure"] = disclosure
+    again = record.get("computed_again")
+    if again:
+        row["computed_again"] = again
     return row
 
 
@@ -485,7 +489,11 @@ def _repetition(
         "repetition_reason": block.get("reason"),
         "supersedes": block.get("record"),
         "earlier_outcome": earlier.get("outcome"),
-        "earlier_statement": earlier.get("statement"),
+        "earlier_statement": (
+            UNCONVERGED_SEARCH_STATEMENT
+            if search_unconverged(earlier)
+            else earlier.get("statement")
+        ),
         "earlier_severity": candidate.get("severity") if candidate else None,
         "earlier_numerical_scale": candidate.get("numerical_scale") if candidate else None,
         "earlier_least_severe_economic": _severity_of(earlier.get("least_severe_economic")),
@@ -521,7 +529,7 @@ def _search_row(
     economic_binding = _map(economic.get("binding"))
     resolution = _map(payload.get("resolution"))
     domain = _map(payload.get("domain"))
-    unconverged = payload.get("outcome") == "failure_found" and not payload.get("converged")
+    unconverged = search_unconverged(payload)
     row.update(
         computed=True,
         outcome=payload.get("outcome"),
@@ -535,8 +543,7 @@ def _search_row(
         economic_binding_obligation=economic_binding.get("obligation"),
         economic_binding_counterparty=economic_binding.get("counterparty"),
         economic_binding_day=economic_binding.get("day"),
-        statement=UNCONVERGED_STATEMENT if unconverged else payload.get("statement"),
-        stored_statement=payload.get("statement") if unconverged else None,
+        statement=UNCONVERGED_SEARCH_STATEMENT if unconverged else payload.get("statement"),
         angular_resolution=resolution.get("angular"),
         overstatement_fraction=resolution.get("overstatement_fraction"),
         overstatement_bound=resolution.get("overstatement_bound"),
@@ -651,9 +658,7 @@ def reverse_section(sources: HeadlineSources) -> dict[str, object]:
             "by_lattice_point_class": _list(repetition.get("non_monotonicity")),
             "note": repetition.get("note"),
         },
-        "unconverged": sum(
-            1 for p in computed if p.get("outcome") == "failure_found" and not p.get("converged")
-        ),
+        "unconverged": sum(1 for p in computed if search_unconverged(p)),
         "outcomes": dict(sorted(Counter(str(p.get("outcome")) for p in computed).items())),
         "wording": (
             "a least-severe failure found by this search at the stated resolution; never a "
@@ -681,8 +686,26 @@ def terms_section(sources: HeadlineSources) -> dict[str, object]:
             escalated_to_every_path=bool(sources.escalated.get(other.key, False)),
         )
         rows.append(row)
+    again = []
+    group = sources.plan.find("D")
+    for cell in () if group is None else group.design.cells:
+        found = _map(sources.aggregates.get(cell.key)).get("computed_again")
+        if isinstance(found, Mapping):
+            again.append(
+                {
+                    "cell": cell.key,
+                    "variant": cell.terms.key,
+                    "standby_limit": cell.standby_limit,
+                    "funding": str(getattr(cell.funding, "name", cell.funding)),
+                    "configuration": cell.configuration,
+                    "covariance": cell.covariance,
+                    "policy": cell.policy,
+                    **found,
+                }
+            )
     return {
         "contrasts": rows,
+        "cells_computed_again": again,
         "not_verified": [r["contrast"] for r in rows if r.get("computed") and not r["finding"]],
         "least_severe_shock_changes": [dict(c) for c in sources.severity_changes],
         "direction_set": TERM_DIRECTION_SET_NOTE,
@@ -938,6 +961,20 @@ def precision_section(sources: HeadlineSources) -> dict[str, object]:
     }
 
 
+def unconverged_section(sources: HeadlineSources) -> dict[str, object]:
+    """The searches whose current result found a failure that its final verification did
+    not confirm as the least severe found, counted over current results only."""
+    keys = sorted(
+        str(p.get("target")) for p in sources.searches.values() if search_unconverged(_map(p))
+    )
+    return {
+        "current_results": len(keys),
+        "searches": keys,
+        "statement": UNCONVERGED_SEARCH_STATEMENT,
+        "counted_over": ("the current result of every search; a superseded result is not counted"),
+    }
+
+
 def register_section(sources: HeadlineSources) -> dict[str, object]:
     """Counts of register entries computed and not computed, the latter by reason."""
     statuses: Counter[str] = Counter()
@@ -1011,6 +1048,7 @@ def headline_record(sources: HeadlineSources) -> dict[str, object]:
         "headline_policy_differences": headline_differences(sources),
         "flat_path_failures": flat_path_section(sources),
         "least_severe_shock": reverse_section(sources),
+        "unconverged_searches": unconverged_section(sources),
         "contract_terms": terms_section(sources),
         "tail_law": tail_law_section(sources),
         "interaction": interaction_section(sources),

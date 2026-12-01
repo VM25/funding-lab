@@ -16,7 +16,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stress"))
 
+import json
 import shutil
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -25,6 +27,8 @@ from test_stress_execution import execute, small_plan
 from test_stress_runner_resolvers import FaultyResolver, ReferenceResolver
 
 from marginbound.calibration.parameters import read_parameters
+from marginbound.reporting.claims import short_name
+from marginbound.reporting.disclosure import RECOMPUTED_STATEMENT
 from marginbound.reporting.results import ResultsBuilder
 from marginbound.stress.cells import Cell, DesignGroup, PathRole, role_path_ids
 from marginbound.stress.publish import RECORDS_KIND, pack_records, restore_records
@@ -262,3 +266,95 @@ def test_the_verification_compares_cells_and_searches_with_their_current_records
     assert summaries_identical(
         read_cell_rows(restored, variant, ("random.terms", "escalation.terms")), current
     )
+
+
+def _payload(path: Path) -> dict[str, object]:
+    payload = json.loads(path.read_text())["payload"]
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_every_result_resting_on_a_cell_computed_again_says_so(
+    small_study: Path, tmp_path: Path
+) -> None:
+    shutil.copytree(small_study, tmp_path / "root")
+    store = StudyStore(ROOT, study_root=tmp_path / "root")
+    plan = small_plan()
+    variant = plan.group("D").design.cells[1]
+    recompute_cells(
+        store,
+        [variant],
+        plan.plans(),
+        ResolverFactory(ROOT),
+        reason=REASON,
+        code_version=CODE,
+        workers=0,
+    )
+    published = tmp_path / "published"
+    shutil.copytree(ROOT / "data" / "study" / "dependence", published / "dependence")
+    ResultsBuilder(plan, store, ROOT, resamples=50, published=published).build()
+    public = store.public
+
+    # The cell's aggregate: computed again, why, at which code, before and after, and the
+    # earlier records kept as superseded.
+    aggregate = store.read_aggregate(variant)
+    assert aggregate is not None
+    again = aggregate["computed_again"]
+    assert isinstance(again, dict)
+    assert again["statement"] == RECOMPUTED_STATEMENT
+    assert again["earlier_records"] == "kept as superseded"
+    (computation,) = again["computations"]
+    assert (computation["reason"], computation["code_version"], computation["index"]) == (
+        REASON,
+        CODE,
+        1,
+    )
+    assert [p["plan"] for p in computation["plans"]] == ["random.terms", "escalation.terms"]
+    before, after = computation["before"], computation["after"]
+    assert before["paths"] == after["paths"] > 0
+    assert set(before["statuses"]) == set(after["statuses"]) and "failures" in before
+    assert computation["superseded_files"]
+    assert all(n.startswith("superseded-1-") for n in computation["superseded_files"])
+    for cell in plan.cells():
+        if cell.key != variant.key:
+            assert "computed_again" not in (store.read_aggregate(cell) or {})
+
+    # Every comparison involving it, and no other.
+    contrasts = [c for g in plan.groups for c in g.design.contrasts]
+    involved = {c.key for c in contrasts if variant.key in (c.base.key, c.other.key)}
+    assert involved
+    for contrast in contrasts:
+        record = _payload(public / "contrast" / f"{short_name(contrast.key)}.json")
+        if contrast.key in involved:
+            (arm,) = cast(list[dict[str, Any]], record["computed_again"])
+            assert arm["cell"] == variant.key and arm["arm"] == "other"
+            assert arm["computations"] == again["computations"]
+        else:
+            assert "computed_again" not in record
+
+    # Its register entries and those of its comparisons, and no other.
+    index = _payload(public / "claim_register" / "register.json")
+    claims = [
+        claim
+        for part in index["parts"]  # type: ignore[attr-defined]
+        for claim in _payload(public / "claim_register" / f"{part['quantity']}.json")["claims"]  # type: ignore[attr-defined]
+    ]
+    resting = {variant.key, *involved}
+    carrying = [c for c in claims if "computed_again" in c]
+    assert carrying and {c["subject"] for c in carrying} == resting
+    assert all(c["computed_again"][0]["statement"] == RECOMPUTED_STATEMENT for c in carrying)
+
+    # The contract-term section of the headline, its group summary and the study results.
+    terms = _payload(public / "headline" / "headline.json")["contract_terms"]
+    assert isinstance(terms, dict)
+    (listed,) = terms["cells_computed_again"]
+    assert listed["cell"] == variant.key and listed["computations"] == again["computations"]
+    rows = [r for r in terms["contrasts"] if r["contrast"] in involved]
+    assert rows and all("computed_again" in r for r in rows)
+    assert all("computed_again" not in r for r in terms["contrasts"] if r not in rows)
+    group = _payload(public / "group_summary" / "terms.json")
+    assert [g["cell"] for g in group["computed_again"]] == [variant.key]  # type: ignore[attr-defined]
+    assert "computed_again" not in _payload(public / "group_summary" / "flat.json")
+    summary = _payload(public / "study_results" / "summary.json")
+    (entry,) = cast(list[dict[str, Any]], summary["cells_computed_again"])
+    assert entry["cell"] == variant.key and entry["aggregate"] == f"cells/{variant.short_hash}"

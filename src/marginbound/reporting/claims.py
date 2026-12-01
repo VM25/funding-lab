@@ -50,6 +50,11 @@ from marginbound.counterparty.estimators import (
     convergence_checks,
 )
 from marginbound.counterparty.types import CONVERGENCE_MIN_EVENTS, MARGIN_PERIOD_DAYS
+from marginbound.reporting.disclosure import (
+    UNCONVERGED_SEARCH_STATEMENT,
+    search_unconverged,
+    stated_search,
+)
 from marginbound.reporting.estimate import (
     HORIZON_DAYS,
     LEVEL,
@@ -238,6 +243,9 @@ class Claim:
             computed.
         reason: Documented reason a value is not computed or not reported as a finding.
         by_design: True for a subject the study design does not compute.
+        computed_again: Disclosure of each cell the entry rests on that was computed again
+            after the study ran (``recomputation_disclosure``, with the cell's key and, for
+            a comparison, its arm); empty, and left out of the stored entry, otherwise.
     """
 
     quantity: str
@@ -247,6 +255,7 @@ class Claim:
     value: Mapping[str, object] | None
     reason: str | None = None
     by_design: bool = False
+    computed_again: tuple[Mapping[str, object], ...] = ()
 
     def __post_init__(self) -> None:
         if self.quantity not in {str(q) for q in Quantity}:
@@ -262,6 +271,15 @@ class Claim:
             raise ClaimError(f"{self.subject}: a {self.status} claim states why")
         if self.by_design and self.status != NOT_COMPUTED:
             raise ClaimError(f"{self.subject}: only a value not computed is so by design")
+
+
+def claim_record(claim: Claim) -> dict[str, object]:
+    """Plain data of a register entry; the disclosure of cells computed again only when the
+    entry rests on one."""
+    record = plain_record(claim)
+    if not claim.computed_again:
+        record.pop("computed_again", None)
+    return record
 
 
 def short_name(key: str) -> str:
@@ -558,8 +576,9 @@ def _cell_claims(source: CellSource) -> list[Claim]:
         if status == REPORTED
         else "paths with a computational status exceed 0.1% or no path is financial"
     )
+    again = _cell_disclosure(cell, aggregate)
     if cell.stochastic and aggregate.get("sampled") is not None:
-        return _sampled_claims(source, aggregate, str(status), reason)
+        return _sampled_claims(source, aggregate, str(status), reason, again)
     claims = []
     for quantity in quantities:
         if quantity in _SECTION:
@@ -576,13 +595,45 @@ def _cell_claims(source: CellSource) -> list[Claim]:
                 "label": aggregate.get("flat_path_label"),
             }
         claims.append(
-            Claim(str(quantity), cell.key, f"{artefact}#{quantity}", str(status), value, reason)
+            Claim(
+                str(quantity),
+                cell.key,
+                f"{artefact}#{quantity}",
+                str(status),
+                value,
+                reason,
+                computed_again=again,
+            )
         )
     return claims
 
 
+def _cell_disclosure(
+    cell: Cell, aggregate: Mapping[str, object]
+) -> tuple[Mapping[str, object], ...]:
+    """The disclosure of a cell computed again, as its aggregate carries it; empty
+    otherwise."""
+    found = aggregate.get("computed_again")
+    if not isinstance(found, Mapping):
+        return ()
+    return ({"cell": cell.key, **found},)
+
+
+def _contrast_disclosure(record: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
+    """The disclosures of the cells of a comparison computed again, as its record carries
+    them; empty otherwise."""
+    found = record.get("computed_again")
+    if not isinstance(found, list | tuple):
+        return ()
+    return tuple(item for item in found if isinstance(item, Mapping))
+
+
 def _sampled_claims(
-    source: CellSource, aggregate: Mapping[str, object], status: str, reason: str | None
+    source: CellSource,
+    aggregate: Mapping[str, object],
+    status: str,
+    reason: str | None,
+    again: tuple[Mapping[str, object], ...] = (),
 ) -> list[Claim]:
     """Claims of an arm run on a paired sample: its design-weighted incidence; every other
     cell quantity is reported as a change from the reference in its comparison records."""
@@ -602,10 +653,11 @@ def _sampled_claims(
                 "weighted_incidence": aggregate.get("weighted_incidence"),
             },
             reason,
+            computed_again=again,
         )
     ]
     claims += [
-        Claim(str(q), cell.key, artefact, NOT_COMPUTED, None, statement)
+        Claim(str(q), cell.key, artefact, NOT_COMPUTED, None, statement, computed_again=again)
         for q in CELL_QUANTITIES
         if q is not Quantity.FAILURE_INCIDENCE
     ]
@@ -776,6 +828,7 @@ def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim
         NOT_VERIFIED if not_verified else REPORTED,
         value,
         "a cell of the contrast is not verified" if not_verified else None,
+        computed_again=_contrast_disclosure(record),
     )
 
 
@@ -786,8 +839,9 @@ def _record_search_claim(source: SearchSource, stored: Mapping[str, object]) -> 
     artefact = f"reverse/{source.record_name}"
     if stored.get("target") != target.key:
         raise ClaimError(f"the stored record {artefact} is of another search")
+    stated = stated_search(stored)
     record: Mapping[str, object] = (
-        stored if source.repetition is None else {**stored, "repetition": source.repetition}
+        stated if source.repetition is None else {**stated, "repetition": source.repetition}
     )
     quantity = str(Quantity.LEAST_SEVERE_SHOCK)
     if record.get("status") != "computed":
@@ -795,8 +849,7 @@ def _record_search_claim(source: SearchSource, stored: Mapping[str, object]) -> 
         if not (isinstance(reason, str) and reason.strip()):
             raise ClaimError(f"no documented reason for {target.key}")
         return Claim(quantity, target.key, artefact, NOT_COMPUTED, None, reason)
-    verification = _mapping(record.get("verification"))
-    if record.get("outcome") == "failure_found" and verification.get("status") != "converged":
+    if search_unconverged(record):
         return Claim(
             quantity,
             target.key,
@@ -838,6 +891,7 @@ def _search_claim(source: SearchSource) -> Claim:
     if not outcome.failure_found:
         value["statement"] = "no failure found within the searched ball"
     if not outcome.converged:
+        value["statement"] = UNCONVERGED_SEARCH_STATEMENT
         return Claim(
             str(Quantity.LEAST_SEVERE_SHOCK),
             target.key,
@@ -1171,7 +1225,7 @@ class ClaimRegister:
             "quantities": [str(q) for q in DECLARED_QUANTITIES],
             "coverage": self.coverage(),
             "reasons": dict(self.reasons),
-            "claims": [plain_record(c) for c in self.claims],
+            "claims": [claim_record(c) for c in self.claims],
         }
 
     def part_envelopes(self, run_id: str = "") -> dict[str, Envelope]:
@@ -1179,7 +1233,7 @@ class ClaimRegister:
         the quantity, with underflowing p-values stated (``stated_p_values``)."""
         out: dict[str, Envelope] = {}
         for quantity in DECLARED_QUANTITIES:
-            claims = [plain_record(c) for c in self.claims if c.quantity == quantity]
+            claims = [claim_record(c) for c in self.claims if c.quantity == quantity]
             if claims:
                 payload = stated_record({"quantity": str(quantity), "claims": claims})
                 out[str(quantity)] = Envelope(
@@ -2129,6 +2183,12 @@ def group_summary(
             raise ClaimError(f"{item.contrast.key} is not a contrast of {group.id}")
         done += item.record is not None
     m = len(group.contrasts)
+    again = [
+        disclosure
+        for source in cells
+        if source.aggregate is not None
+        for disclosure in _cell_disclosure(source.cell, source.aggregate)
+    ]
     payload: dict[str, object] = {
         "id": group.id,
         "title": group.title,
@@ -2153,6 +2213,8 @@ def group_summary(
             else None
         ),
     }
+    if again:
+        payload["computed_again"] = again
     return Envelope(
         GROUP_SUMMARY_KIND, GROUP_SUMMARY_SCHEMA_VERSION, run_id, stated_record(payload)
     )
@@ -2319,6 +2381,7 @@ __all__ = [
     "calibration_reweighting",
     "cell_sources",
     "check_design",
+    "claim_record",
     "contrast_envelope",
     "contrast_sources",
     "convergence",
