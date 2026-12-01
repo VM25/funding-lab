@@ -104,7 +104,12 @@ from marginbound.reporting.estimate import (
     plain_record,
     scenario_outcome,
 )
-from marginbound.reporting.headline import HEADLINE_KIND, HeadlineSources, headline_record
+from marginbound.reporting.headline import (
+    HEADLINE_KIND,
+    HEADLINE_SCHEMA_VERSION,
+    HeadlineSources,
+    headline_record,
+)
 from marginbound.reporting.interaction import interaction
 from marginbound.reporting.manifest import Envelope
 from marginbound.reporting.paired import (
@@ -202,6 +207,12 @@ EXPOSURE_REASON: Final = (
 CALIBRATION_KIND: Final = "calibration"
 """Kind of the calibration-spread record of the default effects."""
 CALIBRATION_RECORD: Final = "default_effect"
+RECORD_SCHEMAS: Final[Mapping[str, int]] = {
+    HEADLINE_KIND: HEADLINE_SCHEMA_VERSION,
+    CALIBRATION_KIND: 2,
+}
+"""Schema versions of the record kinds whose fields have changed since version 1; every
+other kind is written at ``RECORD_SCHEMA``."""
 FORECAST_NOTE: Final = (
     "paired on the paths drawn from the certainty stratum of the targeted sample of the "
     "headline cell: the change is that of those paths, not of the whole cell"
@@ -595,7 +606,11 @@ class ResultsBuilder:
             n = int(other.shape[0])
             weighted = with_design_weights(base[:n], other)
             found = compare(contrast, weighted, other, opening_nav=nav, resamples=self.resamples)
-            return self._with_status(contrast, found.as_record(), weighted, other)
+            record = found.as_record()
+            # The comparison pairs the first paths of the base cell with the forced arm; the
+            # record states the base cell's own path count, as for every other contrast.
+            record["base_paths"] = int(base.shape[0])
+            return self._with_status(contrast, record, weighted, other)
         spec = self.sample_spec(other_cell)
         if spec is None or self.escalated(other_cell):
             found = compare(contrast, base, other, opening_nav=nav, resamples=self.resamples)
@@ -680,7 +695,13 @@ class ResultsBuilder:
         """Write a study record, its underflowing p-values stated; returns its artefact
         name."""
         self.out.write_record(
-            Envelope(kind, RECORD_SCHEMA, self.run_id, stated_record(payload)), name
+            Envelope(
+                kind,
+                RECORD_SCHEMAS.get(kind, RECORD_SCHEMA),
+                self.run_id,
+                stated_record(payload),
+            ),
+            name,
         )
         return f"{kind}/{name}"
 

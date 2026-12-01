@@ -20,7 +20,11 @@ from marginbound.reporting.claims import (
     DECLARED_QUANTITIES,
     DEPENDENCE_SPREAD_NOT_STORED,
     ESS_NOT_STORED,
+    EVERY_PATH,
     EXACT_MCNEMAR,
+    FACTOR_QUANTITY,
+    FIRST_PATHS,
+    FIRST_PATHS_NOTE,
     NO_DEFAULT_CALIBRATION_REASON,
     NOT_APPLICABLE,
     NOT_COMPUTED,
@@ -75,7 +79,7 @@ from marginbound.reporting.estimate import (
     scenario_outcome,
 )
 from marginbound.reporting.paired import SearchOutcome, compare, sizing_comparison
-from marginbound.reporting.weighted import targeted_compare, targeted_sample
+from marginbound.reporting.weighted import sampled_rows, targeted_compare, targeted_sample
 from marginbound.sizing.model import PathOutcomes
 from marginbound.stress.cells import (
     REFERENCE_CONFIGURATION,
@@ -87,6 +91,8 @@ from marginbound.stress.cells import (
     LatticePoint,
     MarketShock,
     ReverseTarget,
+    Sensitivity,
+    SensitivityName,
 )
 from marginbound.stress.storage import StudyStore
 from marginbound.stress.summary import SummaryArray, empty_summary
@@ -838,3 +844,107 @@ def test_targeted_contrast_record_in_the_register(tmp_path: Path) -> None:
             contrasts=[ContrastSource(wrong, result.as_record())],
             reasons=other_reasons(Quantity.POLICY_DIFFERENCE),
         )
+
+
+# Paths a paired contrast is on ---------------------------------------------------------------
+
+
+def _paired_value(
+    contrast: Contrast, record: dict[str, object], cells: tuple[CellSource, ...] = ()
+) -> dict[str, Any]:
+    """The register value of a paired contrast, the register also holding ``cells``."""
+    quantity = FACTOR_QUANTITY[contrast.factor]
+    register = build_register(
+        cells=cells,
+        contrasts=[ContrastSource(contrast, record)],
+        reasons=other_reasons(quantity, *(CELL_QUANTITIES if cells else ())),
+    )
+    (claim,) = (c for c in register.claims if c.quantity == str(quantity))
+    assert claim.status == REPORTED and claim.value is not None
+    return dict(claim.value)
+
+
+def test_a_paired_contrast_on_every_path_of_both_cells_says_every_path() -> None:
+    contrast = Contrast(Factor.POLICY, cell("waterfall"), cell("buffer"))
+    base, other = build(40, failures=3), build(40, failures=1)
+    record = compare(contrast, base, other, opening_nav=100.0, resamples=50).as_record()
+    value = _paired_value(contrast, record)
+    assert value["sampling"] == EVERY_PATH == "every path" and value["n_paths"] == 40
+    assert not {"note", "sample", "base_paths", "other_paths"} & set(value)
+    # a record that does not state the paths its cells hold is not said to be on every path
+    unstated = {k: v for k, v in record.items() if k not in ("base_paths", "other_paths")}
+    assert _paired_value(contrast, unstated)["sampling"] is None
+
+
+def test_a_paired_contrast_on_the_first_paths_of_a_larger_cell_states_both_counts() -> None:
+    contrast = Contrast(Factor.POLICY, cell("waterfall"), cell("buffer"))
+    base, other = build(60, failures=3), build(40, failures=1)
+    record = compare(contrast, base, other, opening_nav=100.0, resamples=50).as_record()
+    value = _paired_value(contrast, record)
+    assert value["sampling"] == FIRST_PATHS == "first paths of each cell"
+    assert (value["n_paths"], value["base_paths"], value["other_paths"]) == (40, 60, 40)
+    assert value["note"] == FIRST_PATHS_NOTE and "sample" not in value
+    stored = cast(list[dict[str, Any]], record["binary"])
+    assert value["binary"][0]["difference"] == stored[0]["difference"] == pytest.approx(-0.05)
+
+
+def test_a_cell_holding_more_paths_than_the_record_states_is_not_on_every_path() -> None:
+    base_cell, other_cell = cell("waterfall"), cell("buffer")
+    contrast = Contrast(Factor.POLICY, base_cell, other_cell)
+    base, other = build(60, failures=3), build(40, failures=1)
+    # the record of arms cut to equal length before the comparison states 40 paths of each
+    record = compare(contrast, base[:40], other, opening_nav=100.0, resamples=50).as_record()
+    assert record["base_paths"] == record["other_paths"] == record["n_paths"] == 40
+    assert _paired_value(contrast, record)["sampling"] == EVERY_PATH
+    cells = (
+        CellSource(base_cell, cell_aggregate(base_cell, base, opening_nav=100.0)),
+        CellSource(other_cell, cell_aggregate(other_cell, other, opening_nav=100.0)),
+    )
+    value = _paired_value(contrast, record, cells)
+    assert value["sampling"] == FIRST_PATHS and value["note"] == FIRST_PATHS_NOTE
+    assert (value["n_paths"], value["base_paths"], value["other_paths"]) == (40, 60, 40)
+    whole = (
+        CellSource(base_cell, cell_aggregate(base_cell, base[:40], opening_nav=100.0)),
+        cells[1],
+    )
+    assert _paired_value(contrast, record, whole)["sampling"] == EVERY_PATH
+
+
+def test_another_cell_holding_more_paths_than_the_record_states_is_not_on_every_path() -> None:
+    base_cell, other_cell = cell("waterfall"), cell("buffer")
+    contrast = Contrast(Factor.POLICY, base_cell, other_cell)
+    base, other = build(40, failures=3), build(60, failures=1)
+    record = compare(contrast, base, other[:40], opening_nav=100.0, resamples=50).as_record()
+    assert record["base_paths"] == record["other_paths"] == record["n_paths"] == 40
+    cells = (
+        CellSource(base_cell, cell_aggregate(base_cell, base, opening_nav=100.0)),
+        CellSource(other_cell, cell_aggregate(other_cell, other, opening_nav=100.0)),
+    )
+    value = _paired_value(contrast, record, cells)
+    assert value["sampling"] == FIRST_PATHS and value["note"] == FIRST_PATHS_NOTE
+    assert (value["n_paths"], value["base_paths"], value["other_paths"]) == (40, 40, 60)
+
+
+def test_a_paired_contrast_on_a_subsample_carries_its_sample_and_note() -> None:
+    base_cell = cell("rolling_horizon")
+    level = Sensitivity(SensitivityName.FUNDING_FORECAST, "no_rollover")
+    contrast = Contrast(Factor.SENSITIVITY, base_cell, base_cell.but(sensitivity=level))
+    ids = [0, 3, 4, 8]
+    design = targeted_sample(ids, ["certainty"] * 4, [0.4] * 4, {"certainty": 10})
+    base = sampled_rows(build(20, failures=4), design)
+    other = sampled_rows(build(20, failures=1), design)
+    record = compare(contrast, base, other, opening_nav=100.0, resamples=50).as_record()
+    assert record["base_paths"] == record["other_paths"] == record["n_paths"] == 4
+    sample = {"plan": "random.forecast", "design": design.as_record()}
+    note = "paired on the paths drawn from the certainty stratum: not the whole cell"
+    value = _paired_value(contrast, {**record, "sample": sample, "note": note})
+    assert value["sampling"] == "subsample of the certainty stratum"
+    assert value["sample"] == sample and value["note"] == note and value["n_paths"] == 4
+    assert value["sample"]["design"]["strata"][0]["inclusion_probability"] == 0.4
+    stored = cast(list[dict[str, Any]], record["binary"])
+    # of the four paths only path 3 fails in the base arm alone: the change is -1 / 4
+    assert value["binary"][0]["difference"] == stored[0]["difference"] == pytest.approx(-0.25)
+    assert value["factor"] == "sensitivity" and value["disclosure"] is not None
+    several = {**sample, "design": {"strata": [{"name": "certainty"}, {"name": "random"}]}}
+    value = _paired_value(contrast, {**record, "sample": several, "note": note})
+    assert value["sampling"] == "subsample" and value["sample"] == several

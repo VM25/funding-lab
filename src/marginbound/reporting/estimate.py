@@ -1253,16 +1253,20 @@ class WeightedEstimate:
     """A self-normalised weighted estimate with its batched standard error.
 
     Attributes:
-        estimate: ``sum F_n y_n / sum F_n`` over paths with a financial status.
+        estimate: ``sum F_n y_n / sum F_n`` over the included paths.
         standard_error: Delete-one-batch jackknife standard error.
         lower: Two-sided normal lower limit.
         upper: Two-sided normal upper limit.
-        effective_sample_size: ``(sum F_n)^2 / sum F_n^2``.
+        effective_sample_size: ``(sum F_n)^2 / sum F_n^2`` over the included paths.
         n_paths: Paths included.
         computational: Paths excluded for a non-financial status.
+        not_defined: Paths with a financial status left out because the quantity is not
+            defined on them (a close-out amount not fixed within the run, for instance).
+            These are not computational paths.
         events: Unweighted count of included paths with a non-zero outcome.
-        bound_low: Estimate with excluded paths at the outcome's lower bound; None
-            without declared bounds.
+        bound_low: Estimate with every computational path at the outcome's lower bound;
+            None without declared bounds, and None when ``not_defined`` is not zero, since
+            a path on which the quantity is not defined has no unknown outcome to bound.
         bound_high: The same at the upper bound.
         precision: Half-width achieved (no target applies).
     """
@@ -1274,14 +1278,20 @@ class WeightedEstimate:
     effective_sample_size: float
     n_paths: int
     computational: int
+    not_defined: int
     events: int
     bound_low: float | None
     bound_high: float | None
     precision: Precision
 
 
-def _weighted(item: SelfNormalisedEstimate) -> WeightedEstimate:
+def _weighted(
+    item: SelfNormalisedEstimate, *, computational: int, not_defined: int
+) -> WeightedEstimate:
+    if computational + not_defined != item.computational_paths:
+        raise EstimateError("the paths left out of a weighted estimate do not add up")
     low, high = item.interval(LEVEL)
+    bounded = not_defined == 0
     return WeightedEstimate(
         precision=precision_of(item.estimate, low, high),
         estimate=item.estimate,
@@ -1290,10 +1300,11 @@ def _weighted(item: SelfNormalisedEstimate) -> WeightedEstimate:
         upper=high,
         effective_sample_size=item.effective_sample_size,
         n_paths=item.n_paths,
-        computational=item.computational_paths,
+        computational=computational,
+        not_defined=not_defined,
         events=item.events,
-        bound_low=item.lower_bound,
-        bound_high=item.upper_bound,
+        bound_low=item.lower_bound if bounded else None,
+        bound_high=item.upper_bound if bounded else None,
     )
 
 
@@ -1321,9 +1332,10 @@ def weighted_mean(
     bounds: tuple[float, float] | None,
     batches: int = BATCH_COUNT,
 ) -> WeightedEstimate | None:
-    """Self-normalised weighted mean of a per-path outcome (NaN marks a path excluded for
-    a non-financial status); None when the paths carry no weights or fewer than two paths
-    are included.
+    """Self-normalised weighted mean of a per-path outcome; None when the paths carry no
+    weights or fewer than two paths are included. NaN marks a path left out, and the two
+    reasons are counted apart: a non-financial status (``computational``), or a financial
+    path on which the quantity is not defined (``not_defined``).
 
     Raises:
         EstimateError: If the weights of the included paths sum to zero.
@@ -1333,9 +1345,11 @@ def weighted_mean(
     if weights is None:
         return None
     values = np.asarray(outcomes, dtype=np.float64)
-    included = int(np.count_nonzero(np.isfinite(values)))
+    left_out = ~np.isfinite(values)
+    included = int(values.size - np.count_nonzero(left_out))
     if included < 2:
         return None
+    financial = financial_mask(array)
     try:
         estimate = self_normalised(
             weights,
@@ -1346,7 +1360,11 @@ def weighted_mean(
         )
     except CounterpartyError as exc:
         raise EstimateError(str(exc)) from None
-    return _weighted(estimate)
+    return _weighted(
+        estimate,
+        computational=int(np.count_nonzero(left_out & ~financial)),
+        not_defined=int(np.count_nonzero(left_out & financial)),
+    )
 
 
 def _indicator(array: SummaryArray, mask: BoolArray) -> FloatArray:

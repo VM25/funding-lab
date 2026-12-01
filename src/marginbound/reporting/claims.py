@@ -10,7 +10,9 @@ subjects not computed are always told apart, and subjects outside the study desi
 resilience cells and reverse-stress searches it does not compute) are entered as not
 computed by design. A cell whose share of computational paths exceeds 0.1% is listed as
 not verified; an unconverged reverse-stress search carries no least-severe statement, and
-a reverse-stress record is passed through unchanged with its wording and resolution.
+a reverse-stress record is passed through unchanged with its wording and resolution. The
+entry of a paired contrast states which paths it is on: every path of both cells, the
+first paths of each cell where one holds more, a subsample, or a targeted sample.
 
 Also here, each from stored per-path summaries or records:
 
@@ -121,11 +123,19 @@ from marginbound.stress.summary import SummaryArray, check_summary, financial_ma
 FloatArray = npt.NDArray[np.float64]
 
 REGISTER_KIND: Final = "claim_register"
-REGISTER_SCHEMA_VERSION: Final = 3
+REGISTER_SCHEMA_VERSION: Final = 4
 GROUP_SUMMARY_KIND: Final = "group_summary"
 GROUP_SUMMARY_SCHEMA_VERSION: Final = 1
 CONTRAST_KIND: Final = "contrast"
 CONTRAST_SCHEMA_VERSION: Final = 1
+EVERY_PATH: Final = "every path"
+"""Sampling of a paired comparison on every path that both of its cells hold."""
+FIRST_PATHS: Final = "first paths of each cell"
+"""Sampling of a paired comparison on fewer paths than one of its cells holds."""
+FIRST_PATHS_NOTE: Final = (
+    "paired on the first n_paths paths of each cell: the later paths of a cell that holds "
+    "more are not compared"
+)
 NOT_COMPUTED: Final = "not_computed"
 UNCONVERGED: Final = "unconverged"
 NOT_APPLICABLE: Final = "not_applicable"
@@ -306,6 +316,10 @@ def _items(value: object) -> list[object]:
 
 def _is_zero(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and value == 0
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def stated_p_values(value: object) -> object:
@@ -776,7 +790,45 @@ def _targeted_value(record: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim:
+def _paired_sampling(
+    record: Mapping[str, object], base_paths: int | None, other_paths: int | None
+) -> dict[str, object]:
+    """Which paths a paired comparison is on, as its register entry states it.
+
+    * A record carrying the sample its pairs were drawn by is on a subsample: the entry
+      names the stratum when the design of the sample holds one stratum, and carries the
+      sample and the note of the record.
+    * ``EVERY_PATH`` only when the paths compared are every path that both cells hold.
+    * ``FIRST_PATHS`` otherwise, with the paths each cell holds and ``FIRST_PATHS_NOTE``.
+    * None when the record does not state the paths compared or held.
+
+    ``base_paths`` and ``other_paths`` are the paths the cells hold by their aggregates;
+    where one is None the count of the record stands for it.
+    """
+    sample = record.get("sample")
+    if isinstance(sample, Mapping):
+        strata = _items(_get(sample, "design", "strata"))
+        name = _mapping(strata[0]).get("name") if len(strata) == 1 else None
+        label = f"subsample of the {name} stratum" if name else "subsample"
+        return {"sampling": label, "sample": dict(sample), "note": record.get("note")}
+    compared = _count(record.get("n_paths"))
+    base = _count(record.get("base_paths")) if base_paths is None else base_paths
+    other = _count(record.get("other_paths")) if other_paths is None else other_paths
+    if compared is None or base is None or other is None:
+        return {"sampling": None}
+    if compared == base == other:
+        return {"sampling": EVERY_PATH}
+    return {
+        "sampling": FIRST_PATHS,
+        "base_paths": base,
+        "other_paths": other,
+        "note": FIRST_PATHS_NOTE,
+    }
+
+
+def _contrast_claim(
+    source: ContrastSource, reasons: Mapping[str, str], paths: Mapping[str, int]
+) -> Claim:
     contrast = source.contrast
     quantity = FACTOR_QUANTITY[contrast.factor] if source.quantity is None else source.quantity
     artefact = f"{CONTRAST_KIND}/{short_name(contrast.key)}"
@@ -815,7 +867,7 @@ def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim
         value.update(_targeted_value(record))
     else:
         value.update(
-            sampling="every path",
+            _paired_sampling(record, paths.get(contrast.base.key), paths.get(contrast.other.key)),
             n_paths=record.get("n_paths"),
             binary=_binary_value(record),
             continuous=_continuous_value(record),
@@ -1292,13 +1344,17 @@ def build_register(
     """
     claims: list[Claim] = []
     unverified: dict[str, str] = {}
+    paths: dict[str, int] = {}
     for source in cells:
         made = _cell_claims(source)
         claims.extend(made)
         if made and made[0].status != REPORTED:
             unverified[source.cell.key] = made[0].reason or made[0].status
+        held = _count(_get(source.aggregate or {}, "counts", "paths"))
+        if held is not None:
+            paths[source.cell.key] = held
     for item in contrasts:
-        claims.append(_contrast_claim(item, unverified))
+        claims.append(_contrast_claim(item, unverified, paths))
     for search in searches:
         claims.append(_search_claim(search))
     for change in severity_changes:
@@ -1976,7 +2032,8 @@ class CalibrationQuantity:
         quantity: Headline quantity.
         sets: Calibration sets, increasing; set 0 is the production curve.
         values: The quantity under the weights of each set.
-        effective_sample_sizes: Kish effective sample size under each set's weights.
+        effective_sample_sizes: Kish effective sample size of each set's weights over the
+            paths the quantity is taken over.
         production: The value under set 0.
         minimum: Smallest value.
         maximum: Largest value.
@@ -2340,8 +2397,11 @@ __all__ = [
     "DEPENDENCE_SPREAD_NOT_STORED",
     "ECL_RELATIVE_ERROR_TARGET",
     "ESS_NOT_STORED",
+    "EVERY_PATH",
     "EXACT_MCNEMAR",
     "FACTOR_QUANTITY",
+    "FIRST_PATHS",
+    "FIRST_PATHS_NOTE",
     "GROUP_SUMMARY_KIND",
     "HEADLINE_QUANTITIES",
     "HEADROOM_QUANTILE",

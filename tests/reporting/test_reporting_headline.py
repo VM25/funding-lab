@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy as np
 
 from marginbound.reporting import headline as headline_module
+from marginbound.reporting.claims import FIRST_PATHS_NOTE
 from marginbound.reporting.disclosure import UNCONVERGED_SEARCH_STATEMENT
 from marginbound.reporting.estimate import cell_aggregate, flat_path_label
 from marginbound.reporting.headline import (
@@ -306,7 +307,9 @@ def test_frontier_summary_splits_numerical_scale_failures() -> None:
     assert summary["failures_found"] == {
         "economic": 2,
         "numerical_scale": 2,
-        "numerical_scale_without_economic_failure": 1,
+        "numerical_scale_without_economic_statement": 1,
+        "numerical_scale_without_economic_statement_full_scan": 0,
+        "numerical_scale_note": headline_module.NO_ECONOMIC_STATEMENT_NOTE,
     }
     found = summary["least_severe_found"]
     assert isinstance(found, dict)
@@ -319,6 +322,65 @@ def test_frontier_summary_splits_numerical_scale_failures() -> None:
     assert found["numerical_scale_candidates"]["smallest_across_points"] == 0.1957
     assert found["least_severe_economic"]["smallest_across_points"] == 0.8265
     assert "minimum" not in str(sorted(found["economic_candidates"]))
+
+
+def _frontier_row(severity: float, **fields: object) -> dict[str, object]:
+    return {
+        "computed": True,
+        "outcome": "failure_found",
+        "converged": True,
+        "severity": severity,
+        "numerical_scale": False,
+        "least_severe_economic": None,
+        "method": "probe_bisect",
+        **fields,
+    }
+
+
+def test_frontier_summary_counts_numerical_scale_results_stating_no_economic_failure() -> None:
+    rows = [
+        _frontier_row(0.1957, numerical_scale=True, method="full_scan"),
+        _frontier_row(0.1962, numerical_scale=True, method="full_scan"),
+        _frontier_row(0.1990, numerical_scale=True),
+        _frontier_row(0.1979, numerical_scale=True, method="full_scan", least_severe_economic=0.8),
+        _frontier_row(3.2, method="full_scan", least_severe_economic=3.2),
+    ]
+    found = headline_module._severity_summary(rows)["failures_found"]
+    assert isinstance(found, dict)
+    assert "numerical_scale_without_economic_failure" not in found
+    assert found["economic"] == 1
+    assert found["numerical_scale"] == 4
+    assert found["numerical_scale_without_economic_statement"] == 3
+    assert found["numerical_scale_without_economic_statement_full_scan"] == 2
+    note = found["numerical_scale_note"]
+    assert note == headline_module.NO_ECONOMIC_STATEMENT_NOTE
+    assert "a full scan stops at the first radius at which any direction fails" in note
+    assert "state no least-severe economically significant failure" in note
+    assert (
+        "numerical_scale_without_economic_statement_full_scan those of them found by a full scan"
+        in note
+    )
+    assert (
+        "not a statement that no economically significant failure exists inside the domain" in note
+    )
+
+
+def test_frontier_statistics_are_stated_as_over_converged_results() -> None:
+    rows = [
+        _frontier_row(3.2, least_severe_economic=3.2),
+        _frontier_row(0.5, converged=False, least_severe_economic=0.5),
+    ]
+    summary = headline_module._severity_summary(rows)
+    found = summary["least_severe_found"]
+    assert isinstance(found, dict)
+    assert summary["failures_found"]["economic"] == 2  # type: ignore[index]
+    assert summary["unconverged"] == 1
+    assert found["economic_candidates"]["count"] == 1
+    assert found["least_severe_economic"]["count"] == 1
+    note = found["least_severe_note"]
+    assert note == headline_module.CONVERGED_RESULTS_NOTE
+    assert "over converged results only" in note
+    assert "an unconverged search carries no least-severe statement" in note
 
 
 def test_search_rows_state_unconverged_results_and_the_disclosure() -> None:
@@ -363,7 +425,12 @@ def test_the_least_severe_shock_reports_current_results_and_repetitions() -> Non
         method={"fell_back": False, "used": "full_scan"},
         supersedes={"record": "reverse/abc", "reason": "repeated with the full scan"},
     )
-    fallback = _search("failure_found", 0.1957, numerical_scale=True, method={"fell_back": True})
+    fallback = _search(
+        "failure_found",
+        0.1957,
+        numerical_scale=True,
+        method={"fell_back": True, "used": "full_scan"},
+    )
     repetition = {"searches": [{"target": repeated.key}], "non_monotonicity": [{"x": 1}]}
     plan = cast(
         StudyPlan,
@@ -387,6 +454,8 @@ def test_the_least_severe_shock_reports_current_results_and_repetitions() -> Non
     waterfall = section["frontiers"]["waterfall"]  # type: ignore[index]
     assert waterfall["by_outcome"] == {"failure_found": 2}
     assert waterfall["failures_found"]["numerical_scale"] == 2
+    assert waterfall["failures_found"]["numerical_scale_without_economic_statement"] == 2
+    assert waterfall["failures_found"]["numerical_scale_without_economic_statement_full_scan"] == 2
     assert section["fell_back"] == 1 and section["repeated_with_full_scan"] == 1
     assert section["repeated_searches"] == [{"target": repeated.key}]
     assert section["non_monotonicity"]["by_lattice_point_class"] == [{"x": 1}]  # type: ignore[index]
@@ -398,6 +467,32 @@ def test_the_least_severe_shock_reports_current_results_and_repetitions() -> Non
     assert row["supersedes"] == "reverse/abc" and row["method"] == "full_scan"
     plain = headline_module._search_row(cast(Any, fell_back), fallback, None)
     assert plain["repeated"] is False
+
+
+def test_a_row_paired_on_the_first_paths_of_a_larger_cell_says_so() -> None:
+    base = HEADLINE["H2"].cell("waterfall")
+    contrast = Contrast(Factor.STANDBY_LIMIT, base, base.but(standby_limit=0.0))
+    record: dict[str, object] = {
+        "status": "reported",
+        "computational": {"base": 0, "other": 0, "paths": 2000},
+        "binary": [],
+        "continuous": [],
+        "n_paths": 2000,
+        "base_paths": 8000,
+        "other_paths": 2000,
+    }
+    row = headline_module._contrast_row(contrast, record)
+    assert row["paired_paths"] == {
+        "n_paths": 2000,
+        "base_paths": 8000,
+        "other_paths": 2000,
+        "note": FIRST_PATHS_NOTE,
+    }
+    whole = headline_module._contrast_row(contrast, {**record, "base_paths": 2000})
+    assert "paired_paths" not in whole
+    assert "paired_paths" not in headline_module._contrast_row(
+        contrast, {**record, "n_paths": None}
+    )
 
 
 def test_a_contrast_not_verified_is_flagged_and_carries_its_bounds() -> None:
@@ -446,3 +541,84 @@ def test_flat_rows_of_the_rolling_horizon_policy_carry_the_disclosure() -> None:
     by_policy = {r["policy"]: r for r in rows}
     assert by_policy["rolling_horizon"]["disclosure"] == FORECAST_DISCLOSURE
     assert "disclosure" not in by_policy["waterfall"]
+
+
+def test_a_weighted_record_keeps_undefined_paths_apart_from_computational_paths() -> None:
+    stored = {
+        "estimate": 0.4,
+        "lower": 0.3,
+        "upper": 0.5,
+        "n_paths": 1512,
+        "events": 799,
+        "effective_sample_size": 1512.0,
+        "computational": 0,
+        "not_defined": 488,
+    }
+    row = headline_module._weighted(stored)
+    assert row is not None
+    assert row["computational"] == 0
+    assert row["not_defined"] == 488
+    assert row["n_paths"] == 1512
+
+
+def test_interaction_section_explains_the_close_out_counts() -> None:
+    def stored(n_paths: int, not_defined: int) -> dict[str, object]:
+        return {
+            "estimate": 0.4,
+            "lower": 0.3,
+            "upper": 0.5,
+            "n_paths": n_paths,
+            "events": 7,
+            "effective_sample_size": float(n_paths),
+            "computational": 0,
+            "not_defined": not_defined,
+        }
+
+    forced = SimpleNamespace(
+        key="cell/forced",
+        policy="waterfall",
+        default=SimpleNamespace(beta=0.0, dealer="dealer_a"),
+        funding=SimpleNamespace(name="normal"),
+        covariance="full",
+    )
+    contrast = SimpleNamespace(
+        key="contrast/default", base=SimpleNamespace(policy="waterfall"), other=forced
+    )
+    group = SimpleNamespace(letter="F", design=SimpleNamespace(contrasts=(contrast,)))
+    plan = cast(
+        StudyPlan,
+        SimpleNamespace(
+            groups=[group],
+            find=lambda letter: group if letter == "F" else None,
+            searches=lambda: (),
+        ),
+    )
+    close_out = {
+        "trapped_collateral": stored(1990, 10),
+        "payable": stored(1512, 488),
+        "in_horizon_share": stored(1990, 10),
+    }
+    section = headline_module.interaction_section(
+        _sources({forced.key: {"conditional": {"close_out": close_out}}}, plan)
+    )
+    note = section["close_out_counts"]
+    assert note == headline_module.CLOSE_OUT_COUNTS_NOTE
+    assert isinstance(note, str)
+    assert "n_paths counts the paths the figure is taken over" in note
+    assert "computational counts paths with a non-financial status" in note
+    assert (
+        "the path's liquidity failure came before the dealer's default was determined "
+        "(all three close-out figures)"
+    ) in note
+    assert (
+        "for the cash payable at close-out only, the close-out valuation day fell after the "
+        "horizon so the amount was not fixed"
+    ) in note
+    effects = section["default_effects"]
+    assert isinstance(effects, list)
+    (row,) = effects
+    assert row["dealer"] == "dealer_a" and row["beta"] == 0.0
+    assert row["cash_payable_at_close_out"]["not_defined"] == 488
+    assert row["cash_payable_at_close_out"]["n_paths"] == 1512
+    assert row["trapped_collateral"]["not_defined"] == 10
+    assert row["close_out_in_horizon_share"]["not_defined"] == 10

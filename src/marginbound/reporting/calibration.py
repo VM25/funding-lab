@@ -19,10 +19,19 @@ from the market paths and the frozen scale curves only: no event-engine run is i
 For each contrast of a forced default the spread holds, under each set, the paired
 difference in contractual and economically significant failure, the incidence with and
 without the default, the difference in mean minimum headroom, and the trapped collateral
-and cash payable at close-out of the forced arm, each with the Kish effective sample size
-``(sum w)^2 / sum w^2`` of the set's weights, and the minimum, maximum and standard deviation
-across the sets. Before any reweighting the production weights and forced days computed
-again are checked against the stored rows bit for bit.
+and cash payable at close-out of the forced arm, with the minimum, maximum and standard
+deviation across the sets. Each quantity carries the Kish effective sample size
+``(sum w)^2 / sum w^2`` of each set's weights over the paths it is taken over: the paths
+with a financial status in both arms for the failure quantities, the financial paths of the
+forced arm on which the dealer's default was determined for the trapped collateral, those
+of them whose close-out amount was fixed within the run for the cash payable, and the
+smaller of the two arms' sizes for the difference in mean headroom.
+
+Before any reweighting the production weights computed again are checked against the stored
+weights bit for bit, and the forced days computed again against the stored default days of
+the dealer. A path on which no default was determined, because its liquidity failure came
+before its forced day or it ended with a non-financial status, has a stored day of 0 and
+is counted apart; any other difference in days is an error.
 """
 
 from __future__ import annotations
@@ -40,9 +49,16 @@ from marginbound.counterparty.study import CounterpartyModel
 from marginbound.market.streams import CALIBRATION_SET_COUNT
 from marginbound.reporting.estimate import close_out_effect, weighted_mean
 from marginbound.reporting.paired import paired_binary
-from marginbound.stress.summary import SummaryArray, check_summary, financial_mask
+from marginbound.stress.summary import (
+    SummaryArray,
+    check_summary,
+    failure_mask,
+    financial_mask,
+    trapped_collateral,
+)
 
 FloatArray = npt.NDArray[np.float64]
+BoolArray = npt.NDArray[np.bool_]
 
 SPREAD_QUANTITIES: Final = (
     "failure_difference",
@@ -57,13 +73,22 @@ SPREAD_QUANTITIES: Final = (
 METHOD: Final = (
     "reweighting: the stored outcomes of both arms on the same paths, each path weighted "
     "by the probability under the calibration set of a default on its forced day divided "
-    "by that day's conditional probability under the production set; no engine run"
+    "by that day's conditional probability under the production set; no engine run; "
+    "before reweighting the stored weights and default days are compared with those "
+    "computed again, and days_not_determined counts paths with a stored day of 0 on which "
+    "no default was determined, the path having failed before its forced day or ended with "
+    "a non-financial status; an effective sample size is (sum w)^2 / sum w^2 of a set's "
+    "weights over the paths its quantity is taken over: the paths with a financial status "
+    "in both arms for the failure quantities, the paths with a determined default for the "
+    "trapped collateral, those of them with a fixed close-out amount for the payable, and, "
+    "for min_headroom_mean_difference, whose two means are each over its own arm's paths, "
+    "the smaller of the two arms' sizes"
 )
 
 
 class CalibrationError(ValueError):
     """Raised when the reweighting cannot be formed or the stored rows disagree with the
-    recomputed production weights."""
+    recomputed production weights or forced days."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,12 +101,17 @@ class ReweightingCheck:
             for bit.
         days_identical: Paths whose stored default day of the dealer equals the
             recomputed forced day.
+        days_not_determined: Paths with a forced day whose stored day is 0 because no
+            default was determined on them: the liquidity failure came on an earlier day,
+            or the path ended with a non-financial status. Every path is counted here or
+            in ``days_identical``.
         zero_weight_paths: Paths with ``F_n = 0``, on which no default could be forced.
     """
 
     paths: int
     weights_identical: int
     days_identical: int
+    days_not_determined: int
     zero_weight_paths: int
 
 
@@ -93,7 +123,9 @@ class SpreadQuantity:
         quantity: Name, one of ``SPREAD_QUANTITIES``.
         sets: Calibration sets, increasing; set 0 is production.
         values: The quantity under each set's weights; None where it cannot be formed.
-        effective_sample_sizes: Kish effective sample size of each set's weights.
+        effective_sample_sizes: Kish effective sample size of each set's weights over the
+            paths the quantity is taken over, those with a finite outcome; the smaller of
+            the two arms' sizes for a difference of arm means.
         production: The value under set 0.
         minimum: Smallest value.
         maximum: Largest value.
@@ -135,9 +167,11 @@ def calibration_weights(
         sets: Calibration sets; must include 0.
 
     Raises:
-        CalibrationError: If set 0 is missing, the model is not at the production set, the
-            stored weights or days differ from the recomputed ones, or a set gives a
-            positive default probability on a path whose production weight is zero.
+        CalibrationError: If set 0 is missing, the model is not at the production set, a
+            stored weight differs from the recomputed one, a stored default day differs
+            from the recomputed forced day on a path whose run did not end before the
+            default was determined, or a set gives a positive default probability on a
+            path whose production weight is zero.
     """
     array = check_summary(rows)
     chosen = tuple(sorted(set(sets)))
@@ -150,16 +184,27 @@ def calibration_weights(
     stored = np.asarray(array["default_weight"], dtype=np.float64)
     days = np.asarray(sample.days, dtype=np.int64)
     column = "default_day_a" if dealer == "dealer_a" else "default_day_b"
+    stored_days = np.asarray(array[column], dtype=np.int64)
+    same_day = days == stored_days
+    ended = np.where(failure_mask(array), array["failure_day"] < days, ~financial_mask(array))
+    not_determined = ~same_day & (stored_days == 0) & ended
     check = ReweightingCheck(
         paths=int(ids.shape[0]),
         weights_identical=int(np.count_nonzero(produced == stored)),
-        days_identical=int(np.count_nonzero(days == np.asarray(array[column]))),
+        days_identical=int(np.count_nonzero(same_day)),
+        days_not_determined=int(np.count_nonzero(not_determined)),
         zero_weight_paths=int(np.count_nonzero(days == NO_DEFAULT)),
     )
     if check.weights_identical != check.paths:
         raise CalibrationError(
             f"{check.paths - check.weights_identical} stored weights differ from the "
             "recomputed production weights"
+        )
+    different = check.paths - check.days_identical - check.days_not_determined
+    if different:
+        raise CalibrationError(
+            f"{different} stored default days differ from the recomputed forced days on "
+            "paths whose default was determined"
         )
     forced = days != NO_DEFAULT
     base = np.asarray(paths.intensities[dealer].cumulative, dtype=np.float64)
@@ -222,6 +267,32 @@ def _quantities(base: SummaryArray, forced: SummaryArray, dealer: str) -> dict[s
     }
 
 
+def _taken_over(
+    base: SummaryArray, forced: SummaryArray, dealer: str
+) -> dict[str, tuple[BoolArray, ...]]:
+    """Paths each quantity is taken over, those with a finite outcome: one mask for each
+    arm mean the quantity is formed from."""
+    in_base, in_forced = financial_mask(base), financial_mask(forced)
+    both = in_base & in_forced
+    suffix = "_a" if dealer == "dealer_a" else "_b"
+    defaulted = in_forced & (forced["default_day" + suffix] > 0)
+    trapped = defaulted & np.isfinite(trapped_collateral(forced, dealer))
+    payable = defaulted & np.isfinite(forced["closeout_payable" + suffix])
+    headroom = (
+        in_forced & np.isfinite(forced["min_headroom"]),
+        in_base & np.isfinite(base["min_headroom"]),
+    )
+    return {
+        "failure_difference": (both,),
+        "economic_failure_difference": (both,),
+        "failure_with_default": (both,),
+        "failure_without_default": (both,),
+        "min_headroom_mean_difference": headroom,
+        "trapped_collateral_mean": (trapped,),
+        "payable_mean": (payable,),
+    }
+
+
 def default_effect_spread(
     base: SummaryArray,
     forced: SummaryArray,
@@ -229,7 +300,8 @@ def default_effect_spread(
     weights: Mapping[int, FloatArray],
 ) -> tuple[SpreadQuantity, ...]:
     """Spread of the default-effect quantities across calibration sets: the stored
-    outcomes of both arms on the same paths under each set's weights.
+    outcomes of both arms on the same paths under each set's weights, each quantity with
+    the effective sample size of each set over the paths it is taken over.
 
     Raises:
         CalibrationError: If the arms are not on the same paths or a weight vector does
@@ -241,13 +313,14 @@ def default_effect_spread(
         raise CalibrationError("the arms of a default contrast are on identical paths")
     sets = tuple(sorted(weights))
     by_set: dict[int, dict[str, float | None]] = {}
-    sizes: dict[int, float] = {}
+    vectors: dict[int, FloatArray] = {}
     for k in sets:
         w = np.asarray(weights[k], dtype=np.float64)
         if w.shape != (first.shape[0],):
             raise CalibrationError(f"calibration set {k}: one weight per path")
         by_set[k] = _quantities(_with_weights(first, w), _with_weights(second, w), dealer)
-        sizes[k] = _kish(w)
+        vectors[k] = w
+    taken = _taken_over(first, second, dealer)
     out = []
     for name in SPREAD_QUANTITIES:
         values = tuple(by_set[k][name] for k in sets)
@@ -266,7 +339,9 @@ def default_effect_spread(
                 quantity=name,
                 sets=sets,
                 values=values,
-                effective_sample_sizes=tuple(sizes[k] for k in sets),
+                effective_sample_sizes=tuple(
+                    min(_kish(vectors[k][mask]) for mask in taken[name]) for k in sets
+                ),
                 production=production,
                 minimum=minimum,
                 maximum=maximum,

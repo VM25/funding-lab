@@ -363,6 +363,55 @@ def test_weighted_conditional_incidence_and_close_out() -> None:
     assert conditional_estimate(stochastic(), a) is None
 
 
+def test_weighted_close_out_counts_paths_without_the_quantity_apart_from_computational() -> None:
+    a = build(7)
+    a["default_weight"] = [0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.2]
+    a["default_day_a"] = [3, 3, 25, 25, 3, 3, 0]
+    a["closeout_posted_a"] = [1.0, 2.0, 0.0, 0.0, 1.0, 1.0, NAN]
+    a["closeout_ia_a"] = [3.6, 3.6, 3.6, 3.6, 3.6, 3.6, NAN]
+    a["closeout_payable_a"] = [0.5, 0.7, NAN, NAN, 0.9, 0.4, NAN]
+    a["closeout_in_horizon_a"] = [1, 1, 0, 0, 1, 1, -1]
+    computational(a, 5)
+    # Path 6 fails before the dealer's default day, so no default is determined on it.
+    fail(a, 6, 2, 1.0)
+    close = close_out_effect(a, "dealer_a")
+    # Three financial paths fixed the amount, three financial paths did not (two defaulted
+    # too late, one never reached its default), one path has a computational status: the
+    # last two counts are different things and are kept apart.
+    assert close.payable is not None
+    assert close.payable.n_paths == 3
+    assert close.payable.not_defined == 3
+    assert close.payable.computational == 1
+    assert close.payable.estimate == pytest.approx((0.1 * 0.5 + 0.2 * 0.7 + 0.2 * 0.9) / 0.5)
+    assert close.payable.bound_low is None and close.payable.bound_high is None
+    assert close.trapped_collateral is not None
+    assert close.trapped_collateral.n_paths == 5
+    assert close.trapped_collateral.not_defined == 1
+    assert close.trapped_collateral.computational == 1
+    assert close.in_horizon_share is not None
+    assert close.in_horizon_share.n_paths == 5
+    assert close.in_horizon_share.not_defined == 1
+    assert close.in_horizon_share.bound_low is None
+    assert close.failure_in_horizon is not None
+    assert close.failure_in_horizon.n_paths == 3
+    assert close.failure_in_horizon.not_defined == 3
+    assert close.failure_in_horizon.computational == 1
+
+
+def test_weighted_incidence_keeps_its_bounds_when_only_computational_paths_are_left_out() -> None:
+    a = build(5)
+    a["default_weight"] = [0.2, 0.2, 0.2, 0.2, 0.2]
+    fail(a, 0, 5, 1.0)
+    computational(a, 4)
+    design = DefaultDesign(DefaultMode.FORCED, "dealer_a", "medium", 0.0)
+    result = conditional_estimate(stochastic(default=design), a)
+    assert result is not None and result.incidence is not None
+    assert result.incidence.computational == 1 and result.incidence.not_defined == 0
+    assert result.incidence.estimate == pytest.approx(0.25)
+    assert result.incidence.bound_low == pytest.approx(0.2)
+    assert result.incidence.bound_high == pytest.approx(0.4)
+
+
 # Flat-path labels ----------------------------------------------------------------------------
 
 

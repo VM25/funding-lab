@@ -253,7 +253,9 @@ def test_results_register_and_sample_based_verification(
     }
     register = json.loads(summary.register.read_text())["payload"]
     assert "exposure" in register["reasons"]
-    assert (finished.public / "headline" / "headline.json").is_file()
+    headline = json.loads((finished.public / "headline" / "headline.json").read_text())
+    assert headline["kind"] == "headline" and headline["schema_version"] == 2
+    assert json.loads(summary.register.read_text())["schema_version"] == 4
     assert len(_register_claims(summary.register)) == register["claims"]
     terms = json.loads((finished.public / "group_summary" / "terms.json").read_text())
     assert terms["payload"]["exact_tests"]["adjustment"] == "holm"

@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from marginbound.reporting.claims import TERM_DIRECTION_SET_NOTE
+from marginbound.reporting.claims import FIRST_PATHS_NOTE, TERM_DIRECTION_SET_NOTE
 from marginbound.reporting.disclosure import UNCONVERGED_SEARCH_STATEMENT, search_unconverged
 from marginbound.reporting.estimate import NOT_VERIFIED
 from marginbound.reporting.paired import FORECAST_DISCLOSURE
@@ -36,11 +36,11 @@ from marginbound.stress.design import (
     ResiliencePoint,
     headline_label,
 )
-from marginbound.stress.reverse import SUPERSEDES
+from marginbound.stress.reverse import SUPERSEDES, SearchMethod
 from marginbound.stress.study import SearchWork, StudyPlan
 
 HEADLINE_KIND: Final = "headline"
-HEADLINE_SCHEMA_VERSION: Final = 1
+HEADLINE_SCHEMA_VERSION: Final = 2
 HEADROOM_LEVEL: Final = 0.05
 """Quantile of the daily minimum headroom reported for every resilience cell."""
 FRONTIER_POLICIES: Final = ("waterfall", "buffer")
@@ -73,9 +73,30 @@ CURRENT_RESULTS_NOTE: Final = (
     "by its repetition, with its earlier result kept and stated beside it; the pooled audit "
     "counts the searches as audited at the time"
 )
+NO_ECONOMIC_STATEMENT_NOTE: Final = (
+    "numerical_scale_without_economic_statement counts results whose least-severe failure "
+    "found is of numerical scale and that state no least-severe economically significant "
+    "failure, numerical_scale_without_economic_statement_full_scan those of them found by a "
+    "full scan; a full scan stops at the first radius at which any direction fails, so the "
+    "count is not a statement that no economically significant failure exists inside the "
+    "domain"
+)
+CONVERGED_RESULTS_NOTE: Final = (
+    "the statistics are over converged results only: an unconverged search carries no "
+    "least-severe statement, so its failure is counted in failures_found and in unconverged "
+    "and not here"
+)
 NOT_VERIFIED_TARGETS: Final = (
     "a figure whose status is NOT VERIFIED is not a finding: its target verdict is counted "
     "under not_verified, neither as met nor as not met"
+)
+CLOSE_OUT_COUNTS_NOTE: Final = (
+    "in each close-out figure, n_paths counts the paths the figure is taken over; not_defined "
+    "counts paths with a financial status on which the quantity is not defined within the "
+    "run: the path's liquidity failure came before the dealer's default was determined (all "
+    "three close-out figures), or, for the cash payable at close-out only, the close-out "
+    "valuation day fell after the horizon so the amount was not fixed; "
+    "computational counts paths with a non-financial status"
 )
 GAUSSIAN_POLICY_NOTE: Final = (
     "the paired difference in incidence between the waterfall and buffer policies under "
@@ -370,7 +391,22 @@ def _contrast_row(
     again = record.get("computed_again")
     if again:
         row["computed_again"] = again
+    paired = _paired_paths(record)
+    if paired:
+        row["paired_paths"] = paired
     return row
+
+
+def _paired_paths(record: Mapping[str, object]) -> dict[str, object] | None:
+    """The path counts of a comparison made on fewer paths than one of its cells holds,
+    with the note that says so; None for every other comparison."""
+    counts = [record.get(name) for name in ("n_paths", "base_paths", "other_paths")]
+    if any(isinstance(c, bool) or not isinstance(c, int) for c in counts):
+        return None
+    n, base, other = (int(str(c)) for c in counts)
+    if max(base, other) <= n:
+        return None
+    return {"n_paths": n, "base_paths": base, "other_paths": other, "note": FIRST_PATHS_NOTE}
 
 
 def _group_contrasts(plan: StudyPlan, letter: str) -> tuple[Contrast, ...]:
@@ -574,15 +610,19 @@ def _across_points(values: Sequence[float]) -> dict[str, object]:
 def _severity_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
     """Outcomes of the searches of a frontier, with the failures found split into those of
     numerical scale (unmet amount below 1e-6) and economically significant ones, and the
-    least-severe shocks found summarised across lattice points: over the economically
-    significant candidates, and over each search's least-severe economically significant
-    failure (whether or not its candidate is of numerical scale)."""
+    least-severe shocks found summarised across lattice points over the converged results:
+    over the economically significant candidates, and over each search's least-severe
+    economically significant failure (whether or not its candidate is of numerical scale).
+    The numerical-scale results that state no least-severe economically significant
+    failure are counted, with how many of them are results of a full scan; the count does
+    not say that no economically significant failure exists inside the domain."""
     computed = [r for r in rows if r.get("computed")]
     outcomes = Counter(str(r.get("outcome")) for r in computed)
     failing = [r for r in computed if r.get("outcome") == "failure_found"]
     numerical = [r for r in failing if r.get("numerical_scale") is True]
     economic = [r for r in failing if r.get("numerical_scale") is not True]
     converged = [r for r in failing if r.get("converged")]
+    unstated = [r for r in numerical if r.get("least_severe_economic") is None]
 
     def severities(items: Sequence[Mapping[str, object]], name: str) -> list[float]:
         return [float(str(r[name])) for r in items if isinstance(r.get(name), int | float)]
@@ -594,9 +634,11 @@ def _severity_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]
         "failures_found": {
             "economic": len(economic),
             "numerical_scale": len(numerical),
-            "numerical_scale_without_economic_failure": sum(
-                1 for r in numerical if r.get("least_severe_economic") is None
+            "numerical_scale_without_economic_statement": len(unstated),
+            "numerical_scale_without_economic_statement_full_scan": sum(
+                1 for r in unstated if r.get("method") == SearchMethod.FULL_SCAN
             ),
+            "numerical_scale_note": NO_ECONOMIC_STATEMENT_NOTE,
         },
         "unconverged": sum(1 for r in failing if not r.get("converged")),
         "least_severe_found": {
@@ -609,6 +651,7 @@ def _severity_summary(rows: Sequence[Mapping[str, object]]) -> dict[str, object]
                 severities([r for r in converged if r.get("numerical_scale") is True], "severity")
             ),
             "least_severe_economic": _across_points(severities(converged, "least_severe_economic")),
+            "least_severe_note": CONVERGED_RESULTS_NOTE,
             "wording": (
                 "statistics across lattice points of the least-severe failure found by each "
                 "search at its stated resolution; none is a minimum"
@@ -772,7 +815,8 @@ def _effects(record: Mapping[str, object], group: str) -> list[dict[str, object]
 
 
 def interaction_section(sources: HeadlineSources) -> dict[str, object]:
-    """The interaction decompositions and the liquidity effect of a default."""
+    """The interaction decompositions and the liquidity effect of a default, with what the
+    path counts of the close-out figures count."""
     decompositions = []
     for record in sources.interactions:
         decompositions.append(
@@ -806,7 +850,11 @@ def interaction_section(sources: HeadlineSources) -> dict[str, object]:
             close_out_in_horizon_share=_weighted(_get(close_out, "in_horizon_share")),
         )
         effects.append(row)
-    return {"decompositions": decompositions, "default_effects": effects}
+    return {
+        "decompositions": decompositions,
+        "default_effects": effects,
+        "close_out_counts": CLOSE_OUT_COUNTS_NOTE,
+    }
 
 
 def _weighted(value: object) -> dict[str, object] | None:
@@ -821,6 +869,7 @@ def _weighted(value: object) -> dict[str, object] | None:
         "events": item.get("events"),
         "effective_sample_size": item.get("effective_sample_size"),
         "computational": item.get("computational"),
+        "not_defined": item.get("not_defined"),
         "precision": precision_of(item),
     }
 

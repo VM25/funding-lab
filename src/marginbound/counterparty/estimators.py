@@ -880,11 +880,13 @@ class SelfNormalisedEstimate:
     a default.
 
     Attributes:
-        estimate: The ratio over paths with a financial status.
+        estimate: The ratio over the included paths.
         standard_error: Delete-one-batch jackknife standard error.
         effective_sample_size: ``(sum F_n)^2 / sum F_n^2`` over those paths.
-        n_paths: Paths with a financial status.
-        computational_paths: Paths with a non-financial status, excluded.
+        n_paths: Paths included: those with a finite outcome.
+        computational_paths: Paths left out: those with a NaN outcome. They are the paths
+            with a non-financial status, unless the caller also leaves out financial paths
+            on which its quantity is not defined.
         weight_sum: ``sum F_n`` over the included paths.
         batches: Batches of the standard error.
         lower_bound: Estimate with the excluded paths at the outcome's lower bound, in
@@ -909,12 +911,13 @@ class SelfNormalisedEstimate:
 
     @property
     def computational_share(self) -> float:
-        """Share of paths with a non-financial status."""
+        """Share of paths left out; the share with a non-financial status when the caller
+        leaves out no other path."""
         return self.computational_paths / (self.n_paths + self.computational_paths)
 
     @property
     def verified(self) -> bool:
-        """True when the share of non-financial paths is at most 0.1%."""
+        """True when the share of paths left out is at most 0.1%."""
         return self.computational_share <= COMPUTATIONAL_SHARE_LIMIT
 
     @property
@@ -943,8 +946,11 @@ def self_normalised(
     move: float = 0.0,
 ) -> SelfNormalisedEstimate:
     """Self-normalised weighted mean of an outcome with its batched standard error and
-    effective sample size. NaN outcomes mark paths with a non-financial status: they are
-    excluded from the estimate and bound it at the declared outcome bounds.
+    effective sample size. NaN outcomes mark paths left out of the estimate: paths with a
+    non-financial status and, where a caller's quantity is not defined on every financial
+    path, those paths too. ``computational_paths`` counts every path left out; a caller that
+    leaves out financial paths reports the two counts apart and states no bound. The paths
+    left out bound the estimate at the declared outcome bounds.
 
     Raises:
         CounterpartyError: If the shapes disagree, a weight is negative, an outcome lies
