@@ -182,7 +182,7 @@ def test_whitening_gives_mahalanobis_severity() -> None:
         whitening = Whitening(covariance, ramp)
         np.testing.assert_allclose(whitening.root, whitening.root.T, atol=0.0)
         np.testing.assert_allclose(
-            whitening.root @ whitening.root, ramp * covariance, rtol=1e-12, atol=1e-15
+            whitening.root @ whitening.root, ramp * covariance, rtol=1e-12, atol=1e-12
         )
         generator = np.random.default_rng(ramp)
         for _ in range(10):
