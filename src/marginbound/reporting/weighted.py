@@ -25,16 +25,27 @@ probabilities, ``w_i = N_h / n_h``.
 * **Difference estimator.** The change from the reference is the weighted mean of the
   per-path change ``d = y_changed - y_reference`` over the sample; the changed arm's level
   is the reference level over every path of the cell plus that change. Its interval is
-  normal on the design plus simulation variance (for a census, the plain paired interval);
-  the exact test is the sign test of the unweighted sampled discordant pairs. The
-  half-width is checked against the paired-difference target, the larger of 0.5
-  percentage points and 10% of the absolute change.
+  normal on the design plus simulation variance (for a census, the plain paired interval).
+  The design variance alone is the stratified variance with the finite-population
+  correction named for the targeted design; adding the simulation variance widens the
+  interval, so the interval on the design variance alone is reported beside it. The
+  exact test is the sign-flip test of the design-weighted statistic ``T = sum w d``:
+  under the null hypothesis that the two arms are exchangeable on every sampled path,
+  each discordant pair's sign is +1 or -1 with probability 1/2 independently, and the
+  p-value is the exact probability that ``|T|`` reaches the observed value, computed by
+  convolving the strata. With equal weights it is the exact McNemar test. The half-width
+  is checked against the paired-difference target, the larger of 0.5 percentage points
+  and 10% of the absolute change.
 * **Unsampled remainder.** When no sampled path of the stratum drawn from the rest of the
   cell changes its outcome, the estimate of the change is the change in the other strata
   alone and the possible contribution of the unsampled remainder is bounded at one-sided
   95% by ``(N_r / N) (1 - 0.05^(1 / n_r))``. Statements are conditional on that bound,
-  which is reported beside the estimate. A change observed on any path of a stratum drawn
-  at random is flagged: the design then calls for the changed arm on every path.
+  which is reported beside the estimate. When a sampled path of the remainder changes,
+  no bound applies and the estimate rests on the targeted sample. Changes in the
+  remainder and changes in another stratum sampled with equal probability (a capped
+  stratum) are counted separately. Where the design carries the escalation rule, a change
+  in the remainder calls for the changed arm on every path of the cell; where it does
+  not, the statement says that the changed arm was not run on the unsampled paths.
 * **Incidence intervals.** Clopper-Pearson on the effective count: ``n* = N / deff`` with
   ``deff`` the ratio of the total variance to the binomial variance at ``N``, ``x* = p
   n*``. At zero events the one-sided 95% bound at the Kish effective size, worded "no
@@ -117,8 +128,22 @@ CONDITIONAL_NOTE: Final = (
     "cell, reported beside it."
 )
 ESCALATION_NOTE: Final = (
-    "A path of a stratum drawn at random changed its failure outcome; the design calls for "
-    "the changed arm on every path of the cell."
+    "A sampled path of the remainder changed its failure outcome; the design's escalation "
+    "rule calls for the changed arm on every path of the cell, which is not reflected in "
+    "this estimate."
+)
+NO_ESCALATION_NOTE: Final = (
+    "A sampled path of the remainder changed its failure outcome, so no bound on the "
+    "unsampled remainder applies; the changed arm was not run on the unsampled paths of the "
+    "cell, and the estimate is the design-weighted change over the targeted sample."
+)
+WEIGHTED_SIGN_FLIP: Final = "exact_sign_flip_design_weighted"
+"""Test of a targeted paired change: exact sign-flip test of the design-weighted
+statistic."""
+VARIANCE_NOTE: Final = (
+    "The interval adds the Monte Carlo variance of the full-cell value to the stratified "
+    "design variance with the finite-population correction; the interval on the design "
+    "variance alone is reported beside it."
 )
 
 
@@ -843,6 +868,47 @@ def remainder_bound(
     return (remainder / population) * (1.0 - float((1.0 - level) ** (1.0 / sampled)))
 
 
+def weighted_sign_test(strata: Sequence[tuple[Fraction, int, int]]) -> float:
+    """Two-sided exact sign-flip test of the design-weighted paired change.
+
+    Each stratum is ``(w_h, a_h, b_h)``: the exact weight of its sampled paths and its
+    discordant pairs with the event in the changed arm only (``a_h``) and in the reference
+    arm only (``b_h``). The statistic is ``T = sum_h w_h (a_h - b_h)``. Under the null
+    hypothesis that the arms are exchangeable on every sampled path each discordant sign is
+    +1 or -1 with probability 1/2 independently, so ``T* = sum_h w_h (2 A_h - k_h)`` with
+    ``A_h ~ Binomial(k_h, 1/2)``; the p-value is ``P(|T*| >= |T|)``, computed exactly on the
+    integer lattice of the weights. With one weight it is ``mcnemar_exact``; 1 with no
+    discordant pair.
+
+    Raises:
+        WeightedError: If a weight is not positive or a count is negative.
+    """
+    items = [(Fraction(w), int(a), int(b)) for w, a, b in strata]
+    if any(w <= 0 or a < 0 or b < 0 for w, a, b in items):
+        raise WeightedError("weights are positive and discordant counts non-negative")
+    items = [item for item in items if item[1] + item[2] > 0]
+    if not items:
+        return 1.0
+    if len({w for w, _, _ in items}) == 1:
+        return mcnemar_exact(sum(a for _, a, _ in items), sum(b for _, _, b in items))
+    scale = math.lcm(*(w.denominator for w, _, _ in items))
+    values = np.zeros(1, dtype=np.int64)
+    probabilities = np.ones(1, dtype=np.float64)
+    observed = 0
+    for weight, a, b in items:
+        k = a + b
+        step = int(weight * scale)
+        observed += step * (a - b)
+        own = step * (2 * np.arange(k + 1, dtype=np.int64) - k)
+        mass = stats.binom.pmf(np.arange(k + 1), k, 0.5)
+        values, inverse = np.unique((values[:, None] + own[None, :]).ravel(), return_inverse=True)
+        probabilities = np.bincount(
+            inverse, weights=(probabilities[:, None] * mass[None, :]).ravel()
+        )
+    tail = float(probabilities[np.abs(values) >= abs(observed)].sum())
+    return min(1.0, tail)
+
+
 @dataclass(frozen=True, slots=True)
 class StratumChange:
     """Changes of a binary outcome in one stratum.
@@ -859,6 +925,7 @@ class StratumChange:
         bound: One-sided 95% bound on the contribution of the stratum's unsampled paths
             when none of its sampled paths changes; None for a stratum taken whole or one
             with a change.
+        weight: Weight ``N_h / n_h`` of each of its sampled paths.
     """
 
     name: str
@@ -870,6 +937,7 @@ class StratumChange:
     to_event: int
     from_event: int
     bound: float | None
+    weight: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -894,14 +962,23 @@ class TargetedBinary:
         upper: Upper limit.
         interval_method: ``design_and_simulation_normal``, or the plain paired method for a
             census.
-        p_value: Exact two-sided test on the unweighted sampled discordant pairs.
+        design_lower: Lower limit of the normal interval on the design variance alone;
+            None for a census.
+        design_upper: Its upper limit.
+        variance_note: ``VARIANCE_NOTE`` for a sample; None for a census.
+        p_value: Exact two-sided sign-flip test of the design-weighted change.
+        test_method: ``exact_sign_flip_design_weighted``.
         precision: Half-width against the paired-difference target.
         remainder_bound: One-sided 95% bound on the contribution of the unsampled
             remainder when none of its sampled paths changes; None otherwise.
         target_met_with_remainder: Whether the half-width plus that bound meets the target;
             None without a bound.
-        random_changes: Sampled paths of strata drawn at random whose outcome changed.
-        escalation: True when any such path changed.
+        remainder_changes: Sampled paths of the remainder whose outcome changed.
+        subsampled_changes: Sampled paths of the other strata sampled with equal
+            probability (a capped stratum) whose outcome changed.
+        escalation_rule: Whether the design carries the escalation rule.
+        escalation: True when the design carries the rule and a path of the remainder
+            changed.
         strata: Changes by stratum.
         statement: Plain statement of the estimate and what it is conditional on.
         wording: "no failure observed" when no sampled path has the event in either arm.
@@ -922,11 +999,17 @@ class TargetedBinary:
     lower: float
     upper: float
     interval_method: str
+    design_lower: float | None
+    design_upper: float | None
+    variance_note: str | None
     p_value: float
+    test_method: str
     precision: Precision
     remainder_bound: float | None
     target_met_with_remainder: bool | None
-    random_changes: int
+    remainder_changes: int
+    subsampled_changes: int
+    escalation_rule: bool
     escalation: bool
     strata: tuple[StratumChange, ...]
     statement: str
@@ -939,9 +1022,12 @@ def targeted_binary(
     other: SummaryArray,
     outcome: str = "failure",
     level: float = LEVEL,
+    *,
+    escalate: bool = False,
 ) -> TargetedBinary:
     """Difference estimator of the change of a binary outcome from the reference: the
     reference arm on every path of the cell, the changed arm on the sampled paths.
+    ``escalate`` states whether the design carries the escalation rule.
 
     Raises:
         WeightedError: If the arms do not cover the sample or no sampled pair is financial.
@@ -964,12 +1050,15 @@ def targeted_binary(
     d = np.where(keep, changed - base, np.nan)
     m = _moments(sample, d)
     mean, design, simulation, error = m.mean, m.design, m.simulation, m.standard_error
+    design_lower: float | None = None
+    design_upper: float | None = None
     if sample.census:
         lower, upper = newcombe_interval(both, other_only, base_only, neither, level)
         method = NEWCOMBE
     else:
         lower, upper = _normal(mean, error, level)
         method = DESIGN_AND_SIMULATION
+        design_lower, design_upper = _normal(mean, math.sqrt(design), level)
     financial = np.isfinite(y_full)
     events_full = int(np.count_nonzero(y_full[financial] == 1.0))
     trials_full = int(np.count_nonzero(financial))
@@ -979,22 +1068,25 @@ def targeted_binary(
         else None
     )
     strata: list[StratumChange] = []
-    random_changes = 0
+    remainder_changes = subsampled_changes = 0
     bound: float | None = None
+    signs: list[tuple[Fraction, int, int]] = []
     for h, item in enumerate(sample.strata):
         members = (sample.stratum == h) & keep
         to_event = int(np.count_nonzero(members & (changed == 1.0) & (base == 0.0)))
         from_event = int(np.count_nonzero(members & (changed == 0.0) & (base == 1.0)))
+        signs.append((item.weight, to_event, from_event))
         unchanged = to_event + from_event == 0
         own = (
             remainder_bound(sample.population, item.population, item.sampled)
             if unchanged and not item.whole
             else None
         )
-        if not item.whole:
-            random_changes += to_event + from_event
         if item.remainder:
             bound = own
+            remainder_changes += to_event + from_event
+        elif not item.whole:
+            subsampled_changes += to_event + from_event
         strata.append(
             StratumChange(
                 item.name,
@@ -1006,6 +1098,7 @@ def targeted_binary(
                 to_event,
                 from_event,
                 own,
+                float(item.weight),
             )
         )
     precision = precision_of(
@@ -1022,11 +1115,23 @@ def targeted_binary(
     if bound is not None:
         statement += (
             f"; no sampled path of the remainder changed: the unsampled remainder could "
-            f"contribute at most {bound:.6g} (one-sided {REMAINDER_LEVEL:.0%}). " + CONDITIONAL_NOTE
+            f"contribute at most {bound:.6g} (one-sided {REMAINDER_LEVEL:.0%})"
         )
-    if random_changes:
+        if with_remainder is False:
+            statement += (
+                f"; with that bound added the half-width is "
+                f"{precision.half_width + bound:.6g}: target not met once the remainder "
+                "bound is included"
+            )
+        statement += ". " + CONDITIONAL_NOTE
+    if subsampled_changes:
         statement += (
-            f"; {random_changes} sampled path(s) drawn at random changed. " + ESCALATION_NOTE
+            f"; {subsampled_changes} sampled path(s) of a stratum sampled with equal "
+            "probability (not the remainder) changed"
+        )
+    if remainder_changes:
+        statement += f"; {remainder_changes} sampled path(s) of the remainder changed. " + (
+            ESCALATION_NOTE if escalate else NO_ESCALATION_NOTE
         )
     return TargetedBinary(
         outcome=outcome,
@@ -1044,12 +1149,18 @@ def targeted_binary(
         lower=lower,
         upper=upper,
         interval_method=method,
-        p_value=mcnemar_exact(other_only, base_only),
+        design_lower=design_lower,
+        design_upper=design_upper,
+        variance_note=None if sample.census else VARIANCE_NOTE,
+        p_value=weighted_sign_test(signs),
+        test_method=WEIGHTED_SIGN_FLIP,
         precision=precision,
         remainder_bound=bound,
         target_met_with_remainder=with_remainder,
-        random_changes=random_changes,
-        escalation=random_changes > 0,
+        remainder_changes=remainder_changes,
+        subsampled_changes=subsampled_changes,
+        escalation_rule=escalate,
+        escalation=escalate and remainder_changes > 0,
         strata=tuple(strata),
         statement=statement,
         wording=NO_FAILURE_OBSERVED if both + other_only + base_only == 0 else None,
@@ -1156,10 +1267,12 @@ def targeted_compare(
     opening_nav: float,
     resamples: int = BOOTSTRAP_RESAMPLES,
     quantile_levels: Sequence[float] = COMPARISON_QUANTILES,
+    escalate: bool = False,
 ) -> TargetedContrast:
     """Targeted paired comparison: the three failure outcomes by the difference estimator,
     and every continuous outcome of ``paired.continuous_outcomes`` (means; for the minimum
     headroom also the quantiles at ``quantile_levels``) by the weighted paired bootstrap.
+    ``escalate`` states whether the design carries the escalation rule.
 
     Raises:
         WeightedError: As ``targeted_binary``.
@@ -1168,7 +1281,9 @@ def targeted_compare(
     full = check_summary(reference)
     base_rows = sampled_rows(full, sample)
     other_rows = sampled_rows(other, sample)
-    binary = tuple(targeted_binary(sample, full, other, o) for o in BINARY_OUTCOMES)
+    binary = tuple(
+        targeted_binary(sample, full, other, o, escalate=escalate) for o in BINARY_OUTCOMES
+    )
     values_base = continuous_outcomes(base_rows, opening_nav)
     values_other = continuous_outcomes(other_rows, opening_nav)
     continuous: list[PairedContinuous] = []
@@ -1266,7 +1381,10 @@ __all__ = [
     "DESIGN_AND_SIMULATION",
     "EFFECTIVE_CLOPPER_PEARSON",
     "ESCALATION_NOTE",
+    "NO_ESCALATION_NOTE",
     "REMAINDER_LEVEL",
+    "VARIANCE_NOTE",
+    "WEIGHTED_SIGN_FLIP",
     "ComputationalShare",
     "Reweighted",
     "StratifiedEstimate",
@@ -1291,5 +1409,6 @@ __all__ = [
     "weighted_mean",
     "weighted_paired_bootstrap",
     "weighted_quantile",
+    "weighted_sign_test",
     "weighted_total",
 ]

@@ -30,6 +30,7 @@ from marginbound.stress.reverse import (
     REVERSE_SCHEMA_VERSION,
     SCAN_STEP,
     SEARCH_RADIUS,
+    UNCONVERGED_STATEMENT,
     VERIFICATION_FRACTION,
     VERIFICATION_POINTS,
     Convergence,
@@ -371,6 +372,8 @@ def test_unconverged_flag() -> None:
     assert result.candidate.severity == pytest.approx(0.98 * 4.0)
     payload = result.payload()
     assert payload["least_severe_statement"] is False
+    assert payload["statement"] == UNCONVERGED_STATEMENT
+    assert "least-severe failure found" not in str(payload["statement"])
     verification = payload["verification"]
     assert isinstance(verification, dict) and verification["status"] == "unconverged"
 

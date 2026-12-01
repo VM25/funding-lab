@@ -39,9 +39,19 @@ import numpy as np
 
 from marginbound.institution.opening import open_institution
 from marginbound.market.paths import simulate
+from marginbound.market.streams import CALIBRATION_SET_COUNT
+from marginbound.reporting.calibration import METHOD as CALIBRATION_METHOD
+from marginbound.reporting.calibration import (
+    CalibrationError,
+    calibration_weights,
+    default_effect_spread,
+)
 from marginbound.reporting.claims import (
     CellSource,
+    ClaimRegister,
+    ContrastSource,
     ConvergenceItem,
+    FamilyTest,
     Quantity,
     RecordClaim,
     SearchSource,
@@ -52,8 +62,11 @@ from marginbound.reporting.claims import (
     convergence,
     convergence_claims,
     credit_loss_claims,
+    default_effect_calibration_claims,
     dependence_claims,
     design_claims,
+    exposure_claims,
+    family_tests,
     group_summary,
     interaction_claims,
     items_for,
@@ -62,6 +75,8 @@ from marginbound.reporting.claims import (
     short_name,
     sizing_claims,
     sizing_figure_grid,
+    stored_calibration_claims,
+    with_family_tests,
 )
 from marginbound.reporting.claims import (
     contrast_sources as claim_contrast_sources,
@@ -77,6 +92,7 @@ from marginbound.reporting.estimate import (
     plain_record,
     scenario_outcome,
 )
+from marginbound.reporting.headline import HEADLINE_KIND, HeadlineSources, headline_record
 from marginbound.reporting.interaction import interaction
 from marginbound.reporting.manifest import Envelope
 from marginbound.reporting.paired import (
@@ -100,9 +116,12 @@ from marginbound.reporting.weighted import (
 from marginbound.sizing.funding import regime_scenario
 from marginbound.sizing.model import Policy as SizingPolicy
 from marginbound.sizing.model import SizingOptions, prepare_book
+from marginbound.stress.cells import NAMED_LATTICE_POINTS as NAMED_POINT_NAMES
 from marginbound.stress.cells import (
+    OPTIMISED_POLICY,
     REFERENCE_TERMS,
     STANDBY_REFERENCE,
+    STANDBY_TERM_LEVELS,
     Cell,
     Contrast,
     DefaultMode,
@@ -113,20 +132,30 @@ from marginbound.stress.cells import (
     role_block,
 )
 from marginbound.stress.design import HEADLINE_CELLS, PAIRED_HEADLINE_POLICIES, RESILIENCE_POLICIES
+from marginbound.stress.exposure import ExposureStudyError, stored_exposure
+from marginbound.stress.publish import MAX_FILE_BYTES
 from marginbound.stress.reverse import AuditCounts, pool_audits
 from marginbound.stress.runner import (
     RunnerError,
+    counterparty_model,
     plan_complete,
     read_cell_rows,
+    resolve_cell,
     stored_plan,
     with_design_weights,
 )
 from marginbound.stress.sampling import PRINCIPAL_PLAN
 from marginbound.stress.scenarios import StudyResolver, first_market_inflow
 from marginbound.stress.searching import SearchError, stored_search
-from marginbound.stress.storage import StudyStore
-from marginbound.stress.study import COUNTERPARTY_RECORD, StudyPlan
-from marginbound.stress.summary import SummaryArray
+from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore
+from marginbound.stress.study import COUNTERPARTY_RECORD, RECOVERY_NOT_RUN, SearchWork, StudyPlan
+from marginbound.stress.summary import (
+    STATUS_CODES,
+    SummaryArray,
+    computational_mask,
+    failure_mask,
+    status_of,
+)
 from marginbound.stress.targeted import (
     ESCALATION_STATE_PREFIX,
     EscalationPlan,
@@ -146,14 +175,39 @@ SAMPLED_REASON: Final = (
     "design-weighted change from the reference arm in its comparison records"
 )
 EXPOSURE_REASON: Final = (
-    "the stored counterparty study record holds the dependence measure and the expected "
-    "credit losses on 1,000,000 paths but no exposure profiles; the counterparty "
-    "quantities are taken from stored results without any run"
+    "not computed: no exposure record of the exposure-only engine is stored, and the "
+    "stored counterparty study record holds the dependence measure and the expected "
+    "credit losses on 1,000,000 paths but no exposure profiles"
 )
+CALIBRATION_KIND: Final = "calibration"
+"""Kind of the calibration-spread record of the default effects."""
+CALIBRATION_RECORD: Final = "default_effect"
 FORECAST_NOTE: Final = (
     "paired on the paths drawn from the certainty stratum of the targeted sample of the "
     "headline cell: the change is that of those paths, not of the whole cell"
 )
+NOT_VERIFIED_NOTE: Final = (
+    "a cell of the contrast is not verified (paths with a computational status exceed 0.1% "
+    "of the cell): the figure is not reported as a finding; bound_low and bound_high give "
+    "the difference with every path of unknown outcome set to lower and to raise it"
+)
+RECOVERY_REASON: Final = (
+    "the recovery rate changes only the credit loss of a defaulted dealer, and H1 models no "
+    "dealer default; the stored counterparty study record holds expected credit losses at "
+    "the reference recovery of 40% only, and the exposure-only run of this study computes "
+    "exposure profiles, not credit losses (this reason replaces the one in the study_plan "
+    "record, which states that no exposure-only run is made)"
+)
+"""Corrected reason of the recovery sensitivities, replacing the stored study plan's text."""
+REASON_CORRECTIONS: Final[Mapping[str, str]] = {RECOVERY_NOT_RUN: RECOVERY_REASON}
+"""Reasons of the stored study plan that no longer hold, with the text that replaces them."""
+TAIL_LAW_POLICY_NOTE: Final = (
+    "the paired difference in incidence between the waterfall and buffer policies under "
+    "Gaussian innovations, on the same paths as the tail-law cells; no engine run beyond "
+    "those cells"
+)
+UNMET_OPTIMISER_THRESHOLD: Final = 1e-5
+"""Unmet amount below which a failure of the rolling-horizon policy is counted apart."""
 
 
 QUANTITY_GROUPS: Final[Mapping[Quantity, tuple[str, ...]]] = {
@@ -251,6 +305,7 @@ class ResultsBuilder:
         run_id: str = "",
         resamples: int = BOOTSTRAP_RESAMPLES,
         allow_incomplete: bool = False,
+        published: Path | None = None,
         log: Callable[[str], None] = lambda line: None,
     ) -> None:
         self.plan = plan
@@ -260,14 +315,26 @@ class ResultsBuilder:
         self.run_id = run_id
         self.resamples = resamples
         self.allow_incomplete = allow_incomplete
+        self.published = self.root / PUBLIC_STUDY_DIR if published is None else Path(published)
         self.log = log
         self.resolver = StudyResolver.from_root(self.root)
         self.specs = plan.plans()
         self._rows: dict[str, SummaryArray | None] = {}
         self._navs: dict[tuple[str, str, str], float] = {}
+        self._counterparty: Mapping[str, object] | None = None
         self.not_finished: dict[str, str] = {}
         self.aggregates: dict[str, Mapping[str, object]] = {}
         self.contrasts_written = 0
+        self.contrast_records: dict[str, Mapping[str, object]] = {}
+        self.search_payloads: dict[str, Mapping[str, object]] = {}
+        self.audit_record: Mapping[str, object] = {}
+        self.change_records: list[Mapping[str, object]] = []
+        self.interaction_payloads: list[Mapping[str, object]] = []
+        self.convergence_payloads: list[Mapping[str, object]] = []
+        self.restatement: Mapping[str, object] = {}
+        self.calibration_record: Mapping[str, object] = {}
+        self.optimiser_record: Mapping[str, object] = {}
+        self.tail_law_sources: list[ContrastSource] = []
 
     # Reading -------------------------------------------------------------------------
 
@@ -459,6 +526,28 @@ class ResultsBuilder:
 
     # Contrasts -----------------------------------------------------------------------
 
+    def _with_status(
+        self, contrast: Contrast, record: dict[str, object], base: SummaryArray, other: SummaryArray
+    ) -> dict[str, object]:
+        """A comparison record of paired arms with its status and the paths with a
+        computational status in each arm over the paths compared: not verified when a cell
+        of the contrast is not verified."""
+        n = min(int(base.shape[0]), int(other.shape[0]))
+        statuses = [
+            _mapping_or_empty(self.aggregates.get(c.key)).get("status")
+            for c in (contrast.base, contrast.other)
+        ]
+        verified = NOT_VERIFIED not in statuses
+        record["status"] = REPORTED if verified else NOT_VERIFIED
+        record["computational"] = {
+            "base": int(np.count_nonzero(computational_mask(base[:n]))),
+            "other": int(np.count_nonzero(computational_mask(other[:n]))),
+            "paths": n,
+        }
+        if not verified:
+            record["status_note"] = NOT_VERIFIED_NOTE
+        return record
+
     def compare(self, contrast: Contrast) -> dict[str, object] | None:
         """The comparison record of a contrast; None when an arm has no result."""
         base_cell, other_cell = contrast.base, contrast.other
@@ -470,48 +559,78 @@ class ResultsBuilder:
         if contrast.factor is Factor.DEFAULT:
             n = int(other.shape[0])
             weighted = with_design_weights(base[:n], other)
-            return compare(
-                contrast, weighted, other, opening_nav=nav, resamples=self.resamples
-            ).as_record()
+            found = compare(contrast, weighted, other, opening_nav=nav, resamples=self.resamples)
+            return self._with_status(contrast, found.as_record(), weighted, other)
         spec = self.sample_spec(other_cell)
         if spec is None or self.escalated(other_cell):
-            return compare(
-                contrast, base, other, opening_nav=nav, resamples=self.resamples
-            ).as_record()
+            found = compare(contrast, base, other, opening_nav=nav, resamples=self.resamples)
+            return self._with_status(contrast, found.as_record(), base, other)
         if isinstance(spec, RandomPlan) and spec.parent is not None:
             design = weighted_design(self.store, spec)
+            first, second = sampled_rows(base, design), sampled_rows(other, design)
             record = compare(
-                contrast,
-                sampled_rows(base, design),
-                sampled_rows(other, design),
-                opening_nav=nav,
-                resamples=self.resamples,
+                contrast, first, second, opening_nav=nav, resamples=self.resamples
             ).as_record()
             record["sample"] = {"plan": spec.name, "design": design.as_record()}
             record["note"] = FORECAST_NOTE
-            return record
+            return self._with_status(contrast, record, first, second)
         design = weighted_design(self.store, spec)
         result = targeted_compare(
-            base_cell, other_cell, design, base, other, opening_nav=nav, resamples=self.resamples
+            base_cell,
+            other_cell,
+            design,
+            base,
+            other,
+            opening_nav=nav,
+            resamples=self.resamples,
+            escalate=spec.design.escalate,
         )
         return result.as_record()
 
+    def tail_law_policy_contrasts(self) -> tuple[Contrast, ...]:
+        """The paired difference in incidence between the waterfall and buffer policies
+        under Gaussian innovations in each headline cell: both arms are cells of the
+        tail-law design on identical paths, so no engine run is needed."""
+        cells = {c.key for c in self._cells("E")}
+        base_policy, other_policy = PAIRED_HEADLINE_POLICIES
+        out = []
+        for _, point in HEADLINE_CELLS:
+            base = point.cell(base_policy).but(law="gaussian")
+            other = point.cell(other_policy).but(law="gaussian")
+            if base.key in cells and other.key in cells:
+                out.append(Contrast(Factor.POLICY, base, other))
+        return tuple(out)
+
     def write_contrasts(self) -> None:
-        """Every comparison record of the plan."""
+        """Every comparison record of the plan, and the paired policy difference under
+        Gaussian innovations of each headline cell."""
         seen: set[str] = set()
-        for group in self.plan.groups:
-            for contrast in group.design.contrasts:
-                if contrast.key in seen:
-                    continue
-                seen.add(contrast.key)
-                record = self.compare(contrast)
-                if record is None:
-                    continue
-                self.out.write_record(
-                    contrast_envelope(record, self.run_id), short_name(contrast.key)
-                )
-                self.contrasts_written += 1
+        contrasts = [c for group in self.plan.groups for c in group.design.contrasts]
+        for contrast in (*contrasts, *self.tail_law_policy_contrasts()):
+            if contrast.key in seen:
+                continue
+            seen.add(contrast.key)
+            record = self.compare(contrast)
+            if record is None:
+                continue
+            self.contrast_records[contrast.key] = record
+            self.out.write_record(contrast_envelope(record, self.run_id), short_name(contrast.key))
+            self.contrasts_written += 1
         self.log(f"comparisons: {self.contrasts_written} written")
+
+    def tail_law_policy_sources(self) -> list[ContrastSource]:
+        """Register sources of the paired policy differences under Gaussian innovations,
+        entered under the tail-law sensitivity with their exact tests Holm-adjusted across
+        them."""
+        extra = self.tail_law_policy_contrasts()
+        sources = []
+        for contrast in extra:
+            record = self.contrast_records.get(contrast.key)
+            reason = None if record is not None else self.missing(f"contrast {contrast.key}")
+            sources.append(
+                ContrastSource(contrast, record, reason, len(extra), Quantity.TAIL_LAW_SENSITIVITY)
+            )
+        return with_family_tests(sources, family_tests(sources))
 
     # Study records -------------------------------------------------------------------
 
@@ -543,6 +662,7 @@ class ResultsBuilder:
             record = interaction(cells).as_record()
             record["policy"] = policy
             record["beta"] = beta
+            self.interaction_payloads.append(record)
             artefact = self.write("interaction", f"{policy}-beta-{beta!r}", record)
             claims += interaction_claims(record, artefact)
         if not claims:
@@ -580,18 +700,127 @@ class ResultsBuilder:
                 )
             ]
         records = convergence(items)
-        artefact = self.write(
-            "convergence", "headline", {"records": [plain_record(r) for r in records]}
-        )
+        self.convergence_payloads = [plain_record(r) for r in records]
+        artefact = self.write("convergence", "headline", {"records": self.convergence_payloads})
         return convergence_claims(records, artefact)
 
     def calibration_records(self) -> list[RecordClaim]:
-        """The calibration-uncertainty spread of the headline quantities."""
+        """The calibration-uncertainty spread: not applicable to the headline cells, which
+        model no dealer default; by reweighting for the default effects of the interaction
+        design; from the stored dependence record for the expected credit loss and the
+        dependence measure."""
         claims: list[RecordClaim] = []
         for _, point in HEADLINE_CELLS:
             for policy in RESILIENCE_POLICIES:
                 claims += calibration_claims(point.cell(policy), None, "design/calibration")
+        claims += self.default_effect_calibration()
+        kind, name = COUNTERPARTY_RECORD
+        claims += stored_calibration_claims(self.counterparty_record(), f"{kind}/{name}")
         return claims
+
+    def default_effect_calibration(self) -> list[RecordClaim]:
+        """Calibration spread of the default-effect quantities of every forced-default
+        contrast by reweighting the stored outcomes; written as a study record."""
+        group = self.plan.find("F")
+        if group is None:
+            return []
+        artefact = f"{CALIBRATION_KIND}/{CALIBRATION_RECORD}"
+        claims: list[RecordClaim] = []
+        entries: list[dict[str, object]] = []
+        for contrast in group.design.contrasts:
+            if contrast.factor is not Factor.DEFAULT:
+                continue
+            forced = contrast.other
+            design = forced.default
+            base_rows, forced_rows = self.rows(contrast.base), self.rows(forced)
+            if base_rows is None or forced_rows is None or design.dealer is None:
+                reason = self.missing(f"contrast {contrast.key}")
+                claims.append(
+                    RecordClaim(
+                        f"calibration_spread|{contrast.key}", artefact, None, "not_computed", reason
+                    )
+                )
+                continue
+            if design.calibration_set != 0:
+                raise ResultsError(f"{forced.short_hash} is not at the production calibration")
+            model = counterparty_model(resolve_cell(self.resolver, forced))
+            try:
+                weights, check = calibration_weights(model, design.dealer, forced_rows)
+                n = int(forced_rows.shape[0])
+                spread = default_effect_spread(base_rows[:n], forced_rows, design.dealer, weights)
+            except CalibrationError as exc:
+                raise ResultsError(f"{forced.short_hash}: {exc}") from None
+            items = [plain_record(q) for q in spread]
+            entries.append(
+                {
+                    "contrast": contrast.key,
+                    "policy": forced.policy,
+                    "beta": design.beta,
+                    "dealer": design.dealer,
+                    "check": plain_record(check),
+                    "quantities": items,
+                }
+            )
+            claims += default_effect_calibration_claims(contrast, items, artefact)
+        self.calibration_record = {
+            "method": CALIBRATION_METHOD,
+            "sets": list(range(CALIBRATION_SET_COUNT)),
+            "contrasts": entries,
+        }
+        self.write(CALIBRATION_KIND, CALIBRATION_RECORD, self.calibration_record)
+        self.log(f"calibration spread: {len(entries)} default contrasts reweighted")
+        return claims
+
+    def optimiser_records(self) -> list[RecordClaim]:
+        """Properties of the rolling-horizon policy over every stored path it ran: actions
+        the engine rejected (every executed action passed the common validator when
+        none), proposals the common validator rejected or clipped inside the policy before
+        execution, failures with an unmet amount below 1e-5 and below 1e-6, statuses and
+        reconciliation, per cell and in total; written as a study record."""
+        cells = []
+        total: dict[str, int] = {}
+        for cell in self.plan.cells():
+            if cell.policy != OPTIMISED_POLICY:
+                continue
+            rows = self.rows(cell)
+            if rows is None:
+                continue
+            item = optimiser_counts(rows)
+            for name, value in item.items():
+                if isinstance(value, int):
+                    total[name] = total.get(name, 0) + value
+                elif isinstance(value, Mapping):
+                    for status, count in value.items():
+                        key = f"status:{status}"
+                        total[key] = total.get(key, 0) + int(count)
+            cells.append({"cell": cell.key, **item})
+        if not cells:
+            return []
+        totals: dict[str, object] = {k: v for k, v in total.items() if not k.startswith("status:")}
+        totals["statuses"] = {
+            k.removeprefix("status:"): v for k, v in total.items() if k.startswith("status:")
+        }
+        record = {
+            "policy": OPTIMISED_POLICY,
+            "cells": cells,
+            "total": totals,
+            "unmet_threshold": UNMET_OPTIMISER_THRESHOLD,
+            "statement": OPTIMISER_STATEMENT,
+        }
+        self.optimiser_record = record
+        artefact = self.write("optimiser", "properties", record)
+        return [RecordClaim(f"optimiser_properties|{OPTIMISED_POLICY}", artefact, record)]
+
+    def exposure_records(self) -> list[RecordClaim]:
+        """Claims of the stored exposure record; none when it is not stored."""
+        try:
+            found = stored_exposure(self.published)
+        except ExposureStudyError as exc:
+            raise ResultsError(str(exc)) from None
+        if found is None:
+            return []
+        artefact, payload = found
+        return exposure_claims(_mapping_of(payload.get("exposure")), artefact)
 
     def sizing_records(self) -> list[RecordClaim]:
         """The first-order sizing model beside the engine on every resilience cell."""
@@ -645,18 +874,7 @@ class ResultsBuilder:
                 continue
             payloads[work.key] = payload
             sources.append(SearchSource(work.target, None, work.target.short_hash, record=payload))
-        changes: list[SeverityChange] = []
-        for work in self.plan.searches():
-            if work.part != "terms" or work.key not in payloads:
-                continue
-            base = replace(work.target, terms=REFERENCE_TERMS, standby_limit=STANDBY_REFERENCE)
-            if base.key not in payloads:
-                continue
-            changes.append(
-                severity_change(
-                    search_outcome(payloads[base.key]), search_outcome(payloads[work.key])
-                )
-            )
+        changes = term_changes(self.plan.searches(), payloads)
         searched = [p for p in payloads.values() if _searched(p)]
         pooled = pool_audits(AuditCounts.from_payload(p) for p in searched)
         audit = {
@@ -665,30 +883,46 @@ class ResultsBuilder:
             "flat_path_failures_not_searched": len(payloads) - len(searched),
             "audit": pooled.record(),
             "fell_back": sum(1 for p in searched if _fell_back(p)),
+            "concentration": audit_concentration(searched),
         }
+        self.search_payloads = payloads
+        self.audit_record = audit
+        self.change_records = [plain_record(c) for c in changes]
         artefact = self.write("reverse_audit", "pooled", audit)
         return sources, changes, RecordClaim("reverse_audit|pooled", artefact, audit)
+
+    def counterparty_record(self) -> Mapping[str, object]:
+        """The stored dependence record of the counterparty study.
+
+        Raises:
+            ResultsError: If it cannot be read.
+        """
+        if self._counterparty is None:
+            kind, name = COUNTERPARTY_RECORD
+            path = self.published / kind / f"{name}.json"
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ResultsError(f"the stored counterparty record cannot be read: {exc}") from exc
+            self._counterparty = _mapping_of(record)
+        return self._counterparty
 
     def counterparty_records(self) -> tuple[list[RecordClaim], list[RecordClaim]]:
         """Dependence and credit-loss claims of the stored counterparty study record."""
         kind, name = COUNTERPARTY_RECORD
-        path = self.root / "data" / "study" / kind / f"{name}.json"
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ResultsError(f"the stored counterparty record cannot be read: {exc}") from exc
+        record = self.counterparty_record()
         artefact = f"{kind}/{name}"
         return dependence_claims(record, artefact), credit_loss_claims(record, artefact)
 
     def not_computed_records(self) -> dict[Quantity, list[RecordClaim]]:
-        """Declared subjects the plan enters as not computed."""
+        """Declared subjects the plan enters as not computed, each with its reason (a
+        reason of the stored study plan that no longer holds is replaced by its correction)."""
         out: dict[Quantity, list[RecordClaim]] = {}
         for group in self.plan.groups:
             for item in group.not_computed:
+                reason = REASON_CORRECTIONS.get(item.reason, item.reason)
                 out.setdefault(Quantity(item.quantity), []).append(
-                    RecordClaim(
-                        item.subject, f"design/{group.id}", None, "not_computed", item.reason
-                    )
+                    RecordClaim(item.subject, f"design/{group.id}", None, "not_computed", reason)
                 )
         return out
 
@@ -722,6 +956,57 @@ class ResultsBuilder:
 
     # Register ------------------------------------------------------------------------
 
+    def check_sizes(self) -> None:
+        """Refuse a build that leaves any published record above the size limit.
+
+        Raises:
+            ResultsError: If a published file exceeds ``MAX_FILE_BYTES``.
+        """
+        oversized = sorted(
+            path.relative_to(self.out.public).as_posix()
+            for path in self.out.public.rglob("*")
+            if path.is_file() and path.stat().st_size > MAX_FILE_BYTES
+        )
+        if oversized:
+            raise ResultsError(
+                f"published files above {MAX_FILE_BYTES} bytes: {', '.join(oversized)}"
+            )
+
+    def headline_sources(
+        self, register: ClaimRegister, contrast_sources: Sequence[ContrastSource] = ()
+    ) -> HeadlineSources:
+        """Everything the headline record is assembled from, as built."""
+        escalated = {
+            cell.key: self.escalated(cell)
+            for letter in ("D", "G")
+            for cell in self._cells(letter)
+            if self.sample_spec(cell) is not None
+        }
+        named = dict(
+            zip(NAMED_POINT_NAMES, named_lattice_points(self.resolver.lattice), strict=True)
+        )
+        return HeadlineSources(
+            plan=self.plan,
+            aggregates=self.aggregates,
+            contrasts=self.contrast_records,
+            searches=self.search_payloads,
+            escalated=escalated,
+            audit=self.audit_record,
+            severity_changes=self.change_records,
+            interactions=self.interaction_payloads,
+            restatement=self.restatement,
+            convergence=self.convergence_payloads,
+            register=register.as_record(),
+            calibration=self.calibration_record,
+            named_points=named,
+            adjusted_p_values={
+                s.contrast.key: s.adjusted_p_value
+                for s in (*contrast_sources, *self.tail_law_sources)
+            },
+            gaussian_policy=self.tail_law_policy_contrasts(),
+            optimiser=self.optimiser_record,
+        )
+
     def build(self) -> BuildSummary:
         """Build every result and the register."""
         groups = [g.design for g in self.plan.groups if g.design.cells or g.design.targets]
@@ -732,7 +1017,14 @@ class ResultsBuilder:
         )
         cells = self.write_aggregates()
         self.write_contrasts()
-        contrast_sources = list(claim_contrast_sources(self.out, groups))
+        stored_sources = list(claim_contrast_sources(self.out, groups))
+        tests: dict[str, tuple[FamilyTest, ...]] = {}
+        for design in groups:
+            keys = {c.key for c in design.contrasts}
+            tests[design.id] = family_tests([s for s in stored_sources if s.contrast.key in keys])
+        contrast_sources = with_family_tests(
+            stored_sources, [t for found in tests.values() for t in found]
+        )
         for source in contrast_sources:
             if source.record is None and not any(
                 c.cell.key in (source.contrast.base.key, source.contrast.other.key)
@@ -740,13 +1032,17 @@ class ResultsBuilder:
                 for c in cells
             ):
                 self.missing(f"contrast {source.contrast.key}")
+        tail_law_sources = self.tail_law_policy_sources()
         searches, changes, audit = self.search_sources()
         dependence, credit = self.counterparty_records()
+        exposure = self.exposure_records()
         records: dict[Quantity, list[RecordClaim]] = {
+            Quantity.POLICY_DIFFERENCE: self.optimiser_records(),
             Quantity.INTERACTION: self.interaction_records(),
             Quantity.CONVERGENCE: self.convergence_records(),
             Quantity.CALIBRATION_SPREAD: self.calibration_records(),
             Quantity.SIZING_COMPARISON: self.sizing_records(),
+            Quantity.EXPOSURE: exposure,
             Quantity.DEPENDENCE: dependence,
             Quantity.EXPECTED_CREDIT_LOSS: credit,
             Quantity.LEAST_SEVERE_SHOCK: [audit],
@@ -767,7 +1063,8 @@ class ResultsBuilder:
             for c in self._cells("A")
             if (rows := self.rows(c)) is not None
         ]
-        self.write("resilience", "restatement", resilience_restatement(resilience, flat))
+        self.restatement = resilience_restatement(resilience, flat)
+        self.write("resilience", "restatement", self.restatement)
         for group in self.plan.groups:
             design = group.design
             if not (design.cells or design.targets):
@@ -779,23 +1076,33 @@ class ResultsBuilder:
                 [s for s in cells if s.cell.key in keys],
                 [s for s in contrast_sources if s.contrast.key in ckeys],
                 self.run_id,
+                tests.get(design.id, ()),
             )
             self.out.write_record(envelope, design.id)
-        reasons = {Quantity.EXPOSURE: EXPOSURE_REASON}
+        reasons = {} if exposure else {Quantity.EXPOSURE: EXPOSURE_REASON}
         for quantity, letters in QUANTITY_GROUPS.items():
             if not any(self.plan.find(letter) for letter in letters):
                 reasons[quantity] = f"the plan holds no group {' or '.join(letters)}"
         register = build_register(
             cells=cells,
-            contrasts=contrast_sources,
+            contrasts=[*contrast_sources, *tail_law_sources],
             searches=searches,
             severity_changes=changes,
             records=records,
             reasons=reasons,
             by_design=design_claims(),
         )
+        for name, part in register.part_envelopes(self.run_id).items():
+            self.out.write_record(part, name)
         path = self.out.write_record(register.envelope(self.run_id), "register")
         coverage = register.coverage()
+        self.tail_law_sources = tail_law_sources
+        self.write(
+            HEADLINE_KIND,
+            HEADLINE_KIND,
+            headline_record(self.headline_sources(register, contrast_sources)),
+        )
+        self.log("headline record written")
         self.write(
             RESULTS_KIND,
             "summary",
@@ -808,6 +1115,7 @@ class ResultsBuilder:
             },
         )
         self.log(f"register: {len(register.claims)} claims")
+        self.check_sizes()
         return BuildSummary(
             aggregates=len(self.aggregates),
             contrasts=self.contrasts_written,
@@ -815,6 +1123,207 @@ class ResultsBuilder:
             register=path,
             coverage=coverage,
         )
+
+
+def term_changes(
+    searches: Sequence[SearchWork], payloads: Mapping[str, Mapping[str, object]]
+) -> list[SeverityChange]:
+    """Changes of the least-severe shock of every contract-term variant from its reference
+    search: each search of a term variant against the search at reference terms and the
+    reference standby limit, then each standby limit of the term design against that
+    reference wherever the plan searches it under another part (the standby limit 0 is
+    searched at the named points)."""
+    changes: list[SeverityChange] = []
+    bases: list[str] = []
+    compared: set[str] = set()
+    targets = {w.key: w.target for w in searches}
+    for work in searches:
+        if work.part != "terms" or work.key not in payloads:
+            continue
+        base = replace(work.target, terms=REFERENCE_TERMS, standby_limit=STANDBY_REFERENCE)
+        if base.key not in payloads:
+            continue
+        if base.key not in bases:
+            bases.append(base.key)
+        compared.add(work.key)
+        changes.append(
+            severity_change(search_outcome(payloads[base.key]), search_outcome(payloads[work.key]))
+        )
+    for key in bases:
+        target = targets.get(key)
+        if target is None:
+            continue
+        for level in STANDBY_TERM_LEVELS:
+            variant = replace(target, standby_limit=level)
+            if variant.key in compared or variant.key not in payloads:
+                continue
+            compared.add(variant.key)
+            changes.append(
+                severity_change(
+                    search_outcome(payloads[key]), search_outcome(payloads[variant.key])
+                )
+            )
+    return changes
+
+
+CONCENTRATION_NOTE: Final = (
+    "the pooled bound treats every audited direction of the study alike; the violations "
+    "found are tabulated here by search family and, within a family with a violation, by "
+    "the overnight rollover, uncommitted availability, term renewal and standby limit of "
+    "the lattice point, so that their concentration can be read beside the pooled bound; "
+    "a search without a violation in its own audit did not scan the directions found "
+    "violating in other searches"
+)
+
+
+def _mapping_or_empty(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _funding_coordinates(text: str) -> dict[str, object]:
+    """Overnight rollover, uncommitted availability and term renewal of a lattice point's
+    canonical text; empty for a funding regime."""
+    if not text.startswith("lattice:"):
+        return {}
+    fields = dict(part.split("=", 1) for part in text.removeprefix("lattice:").split(":"))
+    return {
+        "overnight_rollover": float(fields["rho"]),
+        "uncommitted_availability": float(fields["k"]),
+        "term_renewal": fields["renew"] == "1",
+    }
+
+
+def _family(payload: Mapping[str, object]) -> tuple[str, str, int, str]:
+    directions = _mapping_or_empty(payload.get("directions"))
+    ramp = payload.get("ramp_days")
+    return (
+        str(payload.get("configuration")),
+        str(payload.get("policy")),
+        ramp if isinstance(ramp, int) else 0,
+        str(directions.get("set")),
+    )
+
+
+def audit_concentration(payloads: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """The audit of the searched results by family (configuration, policy, ramp and
+    direction set), the audit within each family with a violation by lattice-point class
+    (overnight rollover, uncommitted availability, term renewal and standby limit), every
+    search with a violation, and the directions found violating in each direction set."""
+    families: dict[tuple[str, str, int, str], AuditCounts] = {}
+    classes: dict[tuple[str, str, int, str, str], AuditCounts] = {}
+    violating: dict[str, set[int]] = {}
+    found: list[dict[str, object]] = []
+    for payload in payloads:
+        family = _family(payload)
+        counts = AuditCounts.from_payload(payload)
+        families[family] = families.get(family, AuditCounts()) + counts
+        coordinates = _funding_coordinates(str(payload.get("funding")))
+        point = {**coordinates, "standby_limit": payload.get("standby_limit")}
+        key = (*family, json.dumps(point, sort_keys=True))
+        classes[key] = classes.get(key, AuditCounts()) + counts
+        bad = [
+            int(v)
+            for v in _list_of(_mapping_or_empty(payload.get("audit")).get("violating"))
+            if isinstance(v, int)
+        ]
+        if not bad:
+            continue
+        violating.setdefault(family[3], set()).update(bad)
+        candidate = _mapping_or_empty(payload.get("candidate"))
+        found.append(
+            {
+                "target": payload.get("target"),
+                "configuration": family[0],
+                "policy": family[1],
+                "ramp_days": family[2],
+                "direction_set": family[3],
+                "funding": payload.get("funding"),
+                "standby_limit": payload.get("standby_limit"),
+                "violating_directions": sorted(bad),
+                "fell_back": _fell_back(payload),
+                "outcome": payload.get("outcome"),
+                "severity": candidate.get("severity"),
+                "numerical_scale": candidate.get("numerical_scale"),
+            }
+        )
+    with_violation = {f for f, c in families.items() if c.violations}
+    return {
+        "by_family": [
+            {
+                "configuration": f[0],
+                "policy": f[1],
+                "ramp_days": f[2],
+                "direction_set": f[3],
+                **c.record(),
+            }
+            for f, c in sorted(families.items())
+        ],
+        "by_point_class": [
+            {
+                "configuration": k[0],
+                "policy": k[1],
+                "ramp_days": k[2],
+                "direction_set": k[3],
+                **json.loads(k[4]),
+                **c.record(),
+            }
+            for k, c in sorted(classes.items())
+            if k[:4] in with_violation
+        ],
+        "searches_with_violation": sorted(found, key=lambda r: str(r["target"])),
+        "violating_directions": [
+            {"direction_set": name, "directions": sorted(found_set)}
+            for name, found_set in sorted(violating.items())
+        ],
+        "note": CONCENTRATION_NOTE,
+    }
+
+
+OPTIMISER_STATEMENT: Final = (
+    "engine_rejections counts actions the engine rejected at execution, so zero means every "
+    "executed action passed the common validator; policy_rejections and policy_clips count "
+    "proposals the common validator rejected or clipped inside the rolling-horizon policy "
+    "before execution; failures with an unmet amount below 1e-5 are counted apart"
+)
+
+
+def optimiser_counts(rows: SummaryArray) -> dict[str, object]:
+    """Counts of the rolling-horizon policy over the stored paths of one cell."""
+    failed = failure_mask(rows)
+    unmet = rows["unmet_amount"]
+    recorded = rows["policy_rejections"] >= 0
+    statuses = {
+        str(status_of(code)): int(np.count_nonzero(rows["status"] == code))
+        for code in STATUS_CODES.values()
+    }
+    return {
+        "path_runs": int(rows.shape[0]),
+        "engine_rejections": int(rows["engine_rejections"][rows["engine_rejections"] > 0].sum()),
+        "paths_with_engine_rejection": int(np.count_nonzero(rows["engine_rejections"] > 0)),
+        "validator_rejections": int(rows["policy_rejections"][recorded].sum()),
+        "paths_with_validator_rejection": int(np.count_nonzero(rows["policy_rejections"] > 0)),
+        "validator_clips": int(rows["policy_clips"][rows["policy_clips"] > 0].sum()),
+        "paths_with_validation_record": int(np.count_nonzero(recorded)),
+        "failures": int(np.count_nonzero(failed)),
+        "failures_unmet_below_1e-5": int(
+            np.count_nonzero(failed & (unmet < UNMET_OPTIMISER_THRESHOLD))
+        ),
+        "failures_unmet_below_1e-6": int(np.count_nonzero(failed & (unmet < 1e-6))),
+        "reconciliation_violations": int(
+            rows["reconciliation_violations"][rows["reconciliation_violations"] > 0].sum()
+        ),
+        "statuses": statuses,
+    }
+
+
+def _list_of(value: object) -> list[object]:
+    return list(value) if isinstance(value, list | tuple) else []
+
+
+def _mapping_of(value: object) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise ResultsError("a stored record is not a mapping")
+    return value
 
 
 def _searched(payload: Mapping[str, object]) -> bool:
@@ -828,6 +1337,7 @@ def _fell_back(payload: Mapping[str, object]) -> bool:
 
 
 __all__ = [
+    "CONCENTRATION_NOTE",
     "EXPOSURE_REASON",
     "FORECAST_NOTE",
     "NOT_FINISHED",
@@ -837,5 +1347,8 @@ __all__ = [
     "BuildSummary",
     "ResultsBuilder",
     "ResultsError",
+    "audit_concentration",
+    "optimiser_counts",
+    "term_changes",
     "weighted_design",
 ]

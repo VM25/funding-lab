@@ -109,7 +109,7 @@ from marginbound.reporting.manifest import Envelope, RunManifest
 from marginbound.simulation.engine import RunOptions
 from marginbound.simulation.errors import InvalidInputError, OptimiserError
 from marginbound.simulation.policy import Policy
-from marginbound.simulation.records import PathStatus
+from marginbound.simulation.records import ErrorRecord, PathStatus
 from marginbound.simulation.standard import (
     run_standard,
     run_with_defaults,
@@ -217,6 +217,9 @@ class RunnerError(RuntimeError):
     that differs from the stored one, or arms that would not share their market paths."""
 
 
+_FINANCIAL_STATUSES: Final = (PathStatus.VALID, PathStatus.LIQUIDITY_FAILURE)
+
+
 def default_workers() -> int:
     """Worker processes by default: every core but one, which the coordinator and the
     operating system keep."""
@@ -321,6 +324,18 @@ class PathFault:
             str(status_of_exception(error)),
             type(error).__name__,
             _message(error),
+        )
+
+    @classmethod
+    def of_record(cls, path_id: int, error: ErrorRecord) -> PathFault:
+        """Fault of one path to which the engine itself gave a non-financial status, from
+        the error the engine recorded."""
+        return cls(
+            int(path_id),
+            int(path_id),
+            str(error.status),
+            error.error_type,
+            _message(Exception(error.message)),
         )
 
     def as_record(self) -> dict[str, object]:
@@ -535,14 +550,16 @@ def _setups(
     return setups
 
 
-def _run_one(inputs: PathInputs, setup: _PathSetup) -> PathSummary:
+def _run_one(inputs: PathInputs, setup: _PathSetup) -> tuple[PathSummary, ErrorRecord | None]:
+    """Summary row of one path, with the error the engine recorded when it gave the path a
+    non-financial status itself."""
     opened = open_institution(inputs.configuration, inputs.parameters)
     opening_nav = opened.state.nav()
     policy = inputs.policy()
     states = setup.states()
     if setup.schedule is None:
         record = run_standard(opened, states, inputs.conditions, policy, PATH_OPTIONS)
-        return summarise(
+        row = summarise(
             record,
             path_id=setup.path_id,
             opening_nav=opening_nav,
@@ -550,6 +567,7 @@ def _run_one(inputs: PathInputs, setup: _PathSetup) -> PathSummary:
             policy=policy,
             default_weight=setup.weight,
         )
+        return row, record.error
     design = inputs.default
     defaulted = run_with_defaults(
         opened,
@@ -562,7 +580,7 @@ def _run_one(inputs: PathInputs, setup: _PathSetup) -> PathSummary:
         default_move=design.move,
         options=PATH_OPTIONS,
     )
-    return summarise(
+    row = summarise(
         defaulted,
         path_id=setup.path_id,
         opening_nav=opening_nav,
@@ -570,6 +588,7 @@ def _run_one(inputs: PathInputs, setup: _PathSetup) -> PathSummary:
         policy=policy,
         default_weight=setup.weight,
     )
+    return row, defaulted.record.error
 
 
 def _block_ids(block: PathBlock | None) -> list[int]:
@@ -596,8 +615,10 @@ def run_block(
 ) -> BlockResult:
     """Run and summarise the paths of a block (None for a deterministic scenario).
 
-    A path that raises gets a non-financial status and a fault; if the block's market
-    paths or defaults cannot be built, every path of the block does.
+    A path that raises gets a non-financial status and a fault, and so does a path to which
+    the engine itself gives a non-financial status (its fault carries the error the engine
+    recorded); if the block's market paths or defaults cannot be built, every path of the
+    block does.
 
     Args:
         inputs: Resolved inputs of the cell or arm.
@@ -614,7 +635,7 @@ def run_block(
     faults: list[PathFault] = []
     for setup in setups:
         try:
-            rows.append(_run_one(inputs, setup))
+            row, recorded = _run_one(inputs, setup)
         except Exception as error:
             rows.append(
                 unavailable_row(
@@ -622,6 +643,10 @@ def run_block(
                 )
             )
             faults.append(PathFault.of(setup.path_id, setup.path_id, error))
+            continue
+        rows.append(row)
+        if recorded is not None and recorded.status not in _FINANCIAL_STATUSES:
+            faults.append(PathFault.of_record(setup.path_id, recorded))
     return BlockResult(summary_array(rows), tuple(faults))
 
 

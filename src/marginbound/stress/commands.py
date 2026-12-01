@@ -12,8 +12,10 @@ work of the plan and its cost at given unit costs without running anything.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +40,21 @@ from marginbound.stress.execution import (
     hours,
     load_plan,
 )
+from marginbound.stress.exposure import (
+    EXPOSURE_PATHS,
+    ExposureStudyError,
+    compute_exposure,
+    default_public,
+    write_exposure,
+)
+from marginbound.stress.publish import (
+    RECORDS_KIND,
+    PublishError,
+    compare_trees,
+    json_files,
+    pack_records,
+    restore_records,
+)
 from marginbound.stress.reproduction import STATEMENT, ReproductionError, verify_reproduction
 from marginbound.stress.reverse import (
     EngineEvaluation,
@@ -56,7 +73,7 @@ from marginbound.stress.runner import (
     read_cell_rows,
 )
 from marginbound.stress.scenarios import ResolverFactory, StudyResolver, run_deterministic
-from marginbound.stress.storage import StudyStore
+from marginbound.stress.storage import PUBLIC_STUDY_DIR, StudyStore
 from marginbound.stress.study import (
     StudyError,
     StudyPlan,
@@ -443,6 +460,48 @@ def budget(
     )
 
 
+@run_app.command("exposure")
+def exposure(
+    protocol: Annotated[
+        Path,
+        typer.Option(
+            "--protocol", help="The study design document; only its SHA-256 checksum is stored."
+        ),
+    ],
+    paths: Annotated[int, typer.Option("--paths", min=1, help="Production paths.")] = (
+        EXPOSURE_PATHS
+    ),
+) -> None:
+    """Exposure profiles of the reference book by the exposure-only engine, stored with
+    their run manifest under data/study/exposure; no event-engine run."""
+    try:
+        checksum = file_sha256(protocol)
+        started = time.perf_counter()
+        computed = compute_exposure(ROOT, protocol_checksum=checksum, n_paths=paths)
+        record, manifest = write_exposure(default_public(ROOT), computed)
+    except (ManifestError, ExposureStudyError) as exc:
+        raise _fail(str(exc)) from None
+    payload = computed.record.payload
+    exposure_part = payload.get("exposure")
+    profiles = exposure_part.get("profiles") if isinstance(exposure_part, dict) else None
+    typer.echo(
+        json.dumps(
+            {
+                "record": record.as_posix(),
+                "manifest": manifest.as_posix(),
+                "paths": paths,
+                "profiles": len(profiles) if isinstance(profiles, list) else 0,
+                "elapsed_seconds": round(time.perf_counter() - started, 1),
+            },
+            indent=1,
+        )
+    )
+
+
+PUBLISHED_REBUILD: Final = Path("data/local/published_rebuild")
+"""Default study root of a build from the published records."""
+
+
 @run_app.command("results")
 def results(
     study_root: StudyRootOption = None,
@@ -458,18 +517,38 @@ def results(
             "--allow-incomplete", help="Enter cells and searches not finished as not computed."
         ),
     ] = False,
+    published: Annotated[
+        Path | None,
+        typer.Option(
+            "--published",
+            help="Build from the published records under this folder alone: they are "
+            "restored into the study root (data/local/published_rebuild when not given) and "
+            "the results are written there.",
+        ),
+    ] = None,
 ) -> None:
-    """Build every aggregate, comparison, the sizing comparison and the claim register
-    from the stored results."""
+    """Build every aggregate, comparison, the sizing comparison, the claim register and
+    the headline record from the stored results, or from the published records alone."""
     scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
     plan = _plan(scale)
+    if published is not None and study_root is None:
+        study_root = PUBLISHED_REBUILD
     store = _store(study_root)
     try:
+        if published is not None:
+            restored = restore_records(published, store, log=typer.echo)
+            typer.echo(json.dumps({"restored": dataclasses.asdict(restored)}, indent=1))
         run_id = _run_id(store)
         summary = ResultsBuilder(
-            plan, store, ROOT, run_id=run_id, allow_incomplete=allow_incomplete, log=typer.echo
+            plan,
+            store,
+            ROOT,
+            run_id=run_id,
+            allow_incomplete=allow_incomplete,
+            published=published,
+            log=typer.echo,
         ).build()
-    except (ResultsError, RunnerError) as exc:
+    except (ResultsError, RunnerError, PublishError) as exc:
         raise _fail(str(exc)) from None
     typer.echo(
         json.dumps(
@@ -479,6 +558,40 @@ def results(
                 "not_finished": summary.not_finished,
                 "register": summary.register.as_posix(),
                 "coverage": summary.coverage,
+            },
+            indent=1,
+        )
+    )
+
+
+@run_app.command("publish")
+def publish(
+    study_root: StudyRootOption = None,
+    fraction: FractionOption = 1.0,
+    paths_floor: FloorOption = 1,
+    sample_floor: SampleFloorOption = 1,
+    lattice_points: LatticeOption = None,
+    scenario_shocks: ShocksOption = None,
+    sobol: SobolOption = None,
+) -> None:
+    """Write the per-path records every result is built from into a few compressed,
+    deterministic files under the published study folder, with their manifest."""
+    scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
+    plan = _plan(scale)
+    store = _store(study_root)
+    try:
+        packed = pack_records(plan, store, run_id=_run_id(store), log=typer.echo)
+    except (ResultsError, PublishError) as exc:
+        raise _fail(str(exc)) from None
+    typer.echo(
+        json.dumps(
+            {
+                "cells": packed.cells,
+                "chunks": packed.chunks,
+                "states": packed.states,
+                "rows": packed.rows,
+                "files": [f.as_record() for f in packed.files],
+                "total_bytes": packed.total_bytes,
             },
             indent=1,
         )
@@ -633,6 +746,52 @@ def verify_invariants(
     }
     typer.echo(json.dumps(record, indent=1))
     if violations:
+        raise typer.Exit(code=1)
+
+
+@verify_app.command("published")
+def verify_published(
+    published: Annotated[
+        Path, typer.Option("--published", help="Folder of the published records.")
+    ] = PUBLIC_STUDY_DIR,
+    study_root: StudyRootOption = None,
+    fraction: FractionOption = 1.0,
+    paths_floor: FloorOption = 1,
+    sample_floor: SampleFloorOption = 1,
+    lattice_points: LatticeOption = None,
+    scenario_shocks: ShocksOption = None,
+    sobol: SobolOption = None,
+) -> None:
+    """Rebuild every result from the published records alone in a separate study root and
+    compare each result file byte for byte with the one published beside them."""
+    scale = _scale(fraction, paths_floor, sample_floor, lattice_points, scenario_shocks, sobol)
+    plan = _plan(scale)
+    store = _store(PUBLISHED_REBUILD if study_root is None else study_root)
+    principal = (ROOT / PUBLIC_STUDY_DIR).resolve()
+    if store.public.resolve() in (principal, published.resolve()):
+        raise _fail("the rebuild is written to a separate study root")
+    if store.public.exists():
+        shutil.rmtree(store.public)
+    try:
+        restored = restore_records(published, store, log=typer.echo)
+        inputs = json_files(store.public)
+        ResultsBuilder(
+            plan, store, ROOT, run_id=_run_id(store), published=published, log=typer.echo
+        ).build()
+    except (ResultsError, RunnerError, PublishError) as exc:
+        raise _fail(str(exc)) from None
+    written = json_files(store.public) - inputs
+    same, differing = compare_trees(published, store.public, written)
+    record = {
+        "restored": dataclasses.asdict(restored),
+        "records": RECORDS_KIND,
+        "rebuilt_files": len(written),
+        "identical": same,
+        "differing": differing[:50],
+        "passed": not differing,
+    }
+    typer.echo(json.dumps(record, indent=1))
+    if differing:
         raise typer.Exit(code=1)
 
 

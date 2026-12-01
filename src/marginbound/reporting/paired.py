@@ -885,6 +885,15 @@ class SeverityChange:
             converged.
         resolution: Sum of the two searches' radial resolutions and angular bounds.
         statement: Plain statement of the comparison.
+        base_severity: Least severity found by the base search; None without a failure
+            (zero for a failure on the flat market path).
+        other_severity: The same for the other search.
+        bound: When only one search found a failure: the gap between that severity and
+            the radius of the searched ball, which the size of the change exceeds at the
+            stated resolution; None otherwise.
+        direction: ``increase`` when only the base search found a failure (the change is
+            above ``+bound``), ``decrease`` when only the other did (below ``-bound``);
+            None otherwise.
     """
 
     base: str
@@ -892,6 +901,10 @@ class SeverityChange:
     difference: float | None
     resolution: float | None
     statement: str
+    base_severity: float | None = None
+    other_severity: float | None = None
+    bound: float | None = None
+    direction: str | None = None
 
 
 def _field(record: Mapping[str, object], *path: str) -> object:
@@ -940,25 +953,69 @@ def search_outcome(record: Mapping[str, object]) -> SearchOutcome:
     )
 
 
+def _found(severity: float) -> str:
+    if severity == 0.0:
+        return "fails on the flat market path (severity zero)"
+    return f"least severity found {severity:.6g}"
+
+
 def severity_change(base: SearchOutcome, other: SearchOutcome) -> SeverityChange:
-    """Change of the least-severe failing shock between two searches."""
+    """Change of the least-severe failing shock between two searches. A failure on the flat
+    market path has severity zero. When only one search found a failure within the ball of
+    the searched radius, no difference is formed; the change is one-sided, its size above
+    the gap between the found severity and that radius at the stated resolution."""
     if not (base.computed and other.computed):
         return SeverityChange(base.key, other.key, None, None, "not computed")
     if not (base.converged and other.converged):
         return SeverityChange(
-            base.key, other.key, None, None, "not compared: a search did not converge"
+            base.key,
+            other.key,
+            None,
+            None,
+            "not compared: a search did not converge",
+            base.severity,
+            other.severity,
         )
-    if base.severity is None or other.severity is None:
-        if base.severity is None and other.severity is None:
-            text = "no failure found within the searched ball in either search"
-        else:
-            text = "a failure was found in one search only; no difference is formed"
-        return SeverityChange(base.key, other.key, None, None, text)
+    found_base, found_other = base.severity, other.severity
+    if found_base is not None and found_other is None:
+        gap = other.domain_radius - found_base
+        text = (
+            f"base: {_found(found_base)}; variant: no failure found within radius "
+            f"{other.domain_radius:g}; the change exceeds +{gap:.6g} at the stated "
+            "resolution; no difference is formed"
+        )
+        return SeverityChange(
+            base.key, other.key, None, None, text, found_base, None, gap, "increase"
+        )
+    if found_base is None and found_other is not None:
+        gap = base.domain_radius - found_other
+        text = (
+            f"variant: {_found(found_other)}; base: no failure found within radius "
+            f"{base.domain_radius:g}; the change is below -{gap:.6g} at the stated "
+            "resolution; no difference is formed"
+        )
+        return SeverityChange(
+            base.key, other.key, None, None, text, None, found_other, gap, "decrease"
+        )
+    if found_base is None or found_other is None:
+        return SeverityChange(
+            base.key,
+            other.key,
+            None,
+            None,
+            "no failure found within the searched ball in either search",
+        )
     resolution = (
         base.radial_resolution + other.radial_resolution + base.angular_bound + other.angular_bound
     )
     return SeverityChange(
-        base.key, other.key, other.severity - base.severity, resolution, "both converged"
+        base.key,
+        other.key,
+        found_other - found_base,
+        resolution,
+        "both converged",
+        found_base,
+        found_other,
     )
 
 

@@ -36,7 +36,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final
 
@@ -49,7 +49,7 @@ from marginbound.counterparty.estimators import (
     calibration_spread,
     convergence_checks,
 )
-from marginbound.counterparty.types import CONVERGENCE_MIN_EVENTS
+from marginbound.counterparty.types import CONVERGENCE_MIN_EVENTS, MARGIN_PERIOD_DAYS
 from marginbound.reporting.estimate import (
     HORIZON_DAYS,
     LEVEL,
@@ -72,6 +72,7 @@ from marginbound.reporting.paired import (
     SeverityChange,
     SizingComparison,
     binary_outcome,
+    holm_adjusted,
 )
 from marginbound.reporting.weighted import (
     Reweighted,
@@ -115,14 +116,16 @@ from marginbound.stress.summary import SummaryArray, check_summary, financial_ma
 FloatArray = npt.NDArray[np.float64]
 
 REGISTER_KIND: Final = "claim_register"
-REGISTER_SCHEMA_VERSION: Final = 2
+REGISTER_SCHEMA_VERSION: Final = 3
 GROUP_SUMMARY_KIND: Final = "group_summary"
 GROUP_SUMMARY_SCHEMA_VERSION: Final = 1
 CONTRAST_KIND: Final = "contrast"
 CONTRAST_SCHEMA_VERSION: Final = 1
 NOT_COMPUTED: Final = "not_computed"
 UNCONVERGED: Final = "unconverged"
-CLAIM_STATUSES: Final = (REPORTED, NOT_VERIFIED, NOT_COMPUTED, UNCONVERGED)
+NOT_APPLICABLE: Final = "not_applicable"
+"""Status of a subject to which a declared quantity does not apply."""
+CLAIM_STATUSES: Final = (REPORTED, NOT_VERIFIED, NOT_COMPUTED, UNCONVERGED, NOT_APPLICABLE)
 BY_DESIGN: Final = "not_computed_by_design"
 """Coverage count of subjects not computed by design (a subset of ``not_computed``)."""
 ECL_RELATIVE_ERROR_TARGET: Final = 0.02
@@ -212,7 +215,8 @@ class Claim:
         quantity: Declared quantity.
         subject: Cell, contrast or search key, or the name of a study record.
         artefact: Where the full result is stored.
-        status: ``reported``, ``NOT VERIFIED``, ``not_computed`` or ``unconverged``.
+        status: ``reported``, ``NOT VERIFIED``, ``not_computed``, ``unconverged`` or
+            ``not_applicable``.
         value: Reported value with its interval, counts and conditioning; None when not
             computed.
         reason: Documented reason a value is not computed or not reported as a finding.
@@ -232,7 +236,7 @@ class Claim:
             raise ClaimError(f"{self.quantity!r} is not a declared quantity")
         if self.status not in CLAIM_STATUSES:
             raise ClaimError(f"unknown claim status {self.status!r}")
-        if self.status == NOT_COMPUTED:
+        if self.status in (NOT_COMPUTED, NOT_APPLICABLE):
             if self.value is not None or not (self.reason and self.reason.strip()):
                 raise ClaimError(f"{self.subject}: a value not computed carries its reason")
         elif self.value is None:
@@ -350,6 +354,8 @@ def _cell_value(quantity: Quantity, aggregate: Mapping[str, object]) -> dict[str
             quantile_1pct=_quantile_value(dist, 0.01),
             median=_quantile_value(dist, 0.5),
             negative=_proportion_value(section.get("negative")),
+            negative_numerical=_proportion_value(section.get("negative_numerical")),
+            numerical_threshold=section.get("threshold"),
         )
     elif quantity is Quantity.SOLVENCY_AT_FAILURE:
         value.update(
@@ -408,12 +414,17 @@ class ContrastSource:
         record: Stored comparison record; None when not computed.
         reason: Reason it was not computed.
         family_size: Contrasts reported together with it.
+        quantity: Declared quantity it is entered under; that of its factor when None.
+        adjusted_p_value: Holm-adjusted exact-test p-value of its contractual failure
+            difference across its family; None when not adjusted.
     """
 
     contrast: Contrast
     record: Mapping[str, object] | None
     reason: str | None = None
     family_size: int = 1
+    quantity: Quantity | None = None
+    adjusted_p_value: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -565,6 +576,8 @@ def _binary_value(record: Mapping[str, object]) -> list[dict[str, object]]:
                     "precision_target",
                     "target_met",
                     "precision",
+                    "bound_low",
+                    "bound_high",
                     "weighted",
                     "market_selection",
                     "wording",
@@ -617,11 +630,17 @@ _TARGETED_BINARY_FIELDS: Final = (
     "lower",
     "upper",
     "interval_method",
+    "design_lower",
+    "design_upper",
+    "variance_note",
     "p_value",
+    "test_method",
     "precision",
     "remainder_bound",
     "target_met_with_remainder",
-    "random_changes",
+    "remainder_changes",
+    "subsampled_changes",
+    "escalation_rule",
     "escalation",
     "strata",
     "statement",
@@ -645,7 +664,7 @@ def _targeted_value(record: Mapping[str, object]) -> dict[str, object]:
 
 def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim:
     contrast = source.contrast
-    quantity = FACTOR_QUANTITY[contrast.factor]
+    quantity = FACTOR_QUANTITY[contrast.factor] if source.quantity is None else source.quantity
     artefact = f"{CONTRAST_KIND}/{short_name(contrast.key)}"
     if source.record is None:
         reason = source.reason
@@ -673,6 +692,9 @@ def _contrast_claim(source: ContrastSource, reasons: Mapping[str, str]) -> Claim
         "disclosure": record.get("disclosure"),
         "contrasts_reported_together": source.family_size,
         "multiplicity": MULTIPLICITY_NOTE.format(m=source.family_size),
+        "p_value_holm": source.adjusted_p_value,
+        "status": record.get("status"),
+        "computational": record.get("computational"),
     }
     if targeted:
         value["sampling"] = "targeted"
@@ -776,14 +798,16 @@ def _change_claim(change: SeverityChange, artefact: str) -> Claim:
     reason = None if status == REPORTED else change.statement
     if status == UNCONVERGED and "converge" not in change.statement:
         status, reason = REPORTED, None
-    return Claim(
-        str(Quantity.CONTRACT_TERM_EFFECT), subject, artefact, status, plain_record(change), reason
-    )
+    value = plain_record(change)
+    value["direction_set"] = TERM_DIRECTION_SET_NOTE
+    return Claim(str(Quantity.CONTRACT_TERM_EFFECT), subject, artefact, status, value, reason)
 
 
 # Study design: what is computed and what is not -----------------------------------------------
 
 
+STANDBY_UNSEARCHED_OPTIMISED: Final = 0.0
+"""Standby limit of the named points at which the rolling-horizon policy is not searched."""
 RESILIENCE_NOT_COMPUTED_REASON: Final = (
     "not computed by design: outside the 22 resilience cells of the study design; "
     "nothing is interpolated or filled"
@@ -791,6 +815,17 @@ RESILIENCE_NOT_COMPUTED_REASON: Final = (
 SEARCH_NOT_COMPUTED_REASON: Final = (
     "not computed by design: the study design does not search this configuration, policy, "
     "ramp length and scope; nothing is interpolated or filled"
+)
+OPTIMISED_STANDBY_NOT_COMPUTED_REASON: Final = (
+    "not computed by design: the study design searches the rolling-horizon policy at the "
+    "named points with the reference standby limit of 5 only, so its named points with "
+    "the standby limit 0 are not searched; nothing is interpolated or filled"
+)
+TERM_DIRECTION_SET_NOTE: Final = (
+    "the searches of the contract-term variants use the direction set of the reference "
+    "configuration's named points (1,024 scrambled Sobol directions plus axes and "
+    "diagonals), so that each variant is searched with the same directions as its "
+    "reference search"
 )
 
 
@@ -848,8 +883,9 @@ def check_design(
 
 def design_claims() -> list[Claim]:
     """Register entries of every subject the study design does not compute: each cell
-    quantity of the 32 resilience cells outside the 22, and every reverse-stress family not
-    searched. Each is marked not computed by design with its reason."""
+    quantity of the 32 resilience cells outside the 22, every reverse-stress family not
+    searched, and the named points with the standby limit 0 of each family searched with
+    the rolling-horizon policy. Each is marked not computed by design with its reason."""
     out: list[Claim] = []
     policies = ",".join(RESILIENCE_POLICIES)
     for cfg, regime, cov in RESILIENCE_GRID:
@@ -873,6 +909,19 @@ def design_claims() -> list[Claim]:
         ]
     for cfg, policy, ramp, scope in SEARCH_FAMILIES:
         if search_family_computed(cfg, policy, ramp, scope):
+            if policy == OPTIMISED_POLICY and scope == "named":
+                out.append(
+                    Claim(
+                        str(Quantity.LEAST_SEVERE_SHOCK),
+                        f"reverse-family|cfg={cfg}|policy={policy}|ramp={ramp}|scope={scope}"
+                        f"|standby={STANDBY_UNSEARCHED_OPTIMISED!r}",
+                        "design/reverse",
+                        NOT_COMPUTED,
+                        None,
+                        OPTIMISED_STANDBY_NOT_COMPUTED_REASON,
+                        by_design=True,
+                    )
+                )
             continue
         out.append(
             Claim(
@@ -1059,9 +1108,41 @@ class ClaimRegister:
             "claims": [plain_record(c) for c in self.claims],
         }
 
+    def part_envelopes(self, run_id: str = "") -> dict[str, Envelope]:
+        """The claims of each declared quantity with a claim as a stored record, named by
+        the quantity."""
+        out: dict[str, Envelope] = {}
+        for quantity in DECLARED_QUANTITIES:
+            claims = [plain_record(c) for c in self.claims if c.quantity == quantity]
+            if claims:
+                payload = {"quantity": str(quantity), "claims": claims}
+                out[str(quantity)] = Envelope(
+                    REGISTER_KIND, REGISTER_SCHEMA_VERSION, run_id, payload
+                )
+        return out
+
     def envelope(self, run_id: str = "") -> Envelope:
-        """The register as a stored record."""
-        return Envelope(REGISTER_KIND, REGISTER_SCHEMA_VERSION, run_id, self.as_record())
+        """The index of the register as a stored record: every declared quantity, the
+        coverage, the reasons of quantities without a claim, and the stored record holding
+        the claims of each quantity with its digest. The claims are stored one record per
+        quantity (``part_envelopes``) so that no published file exceeds the size limit."""
+        parts = [
+            {
+                "quantity": name,
+                "record": f"{REGISTER_KIND}/{name}",
+                "claims": len(_items(part.payload.get("claims"))),
+                "payload_sha256": part.as_record()["payload_sha256"],
+            }
+            for name, part in self.part_envelopes(run_id).items()
+        ]
+        payload = {
+            "quantities": [str(q) for q in DECLARED_QUANTITIES],
+            "coverage": self.coverage(),
+            "reasons": dict(self.reasons),
+            "claims": len(self.claims),
+            "parts": parts,
+        }
+        return Envelope(REGISTER_KIND, REGISTER_SCHEMA_VERSION, run_id, payload)
 
 
 def build_register(
@@ -1247,14 +1328,24 @@ def exposure_claims(record: Mapping[str, object], artefact: str) -> list[RecordC
         pfe = []
         for q in _items(item.get("potential_future_exposure")):
             level = _mapping(q)
-            values = [v for v in _items(level.get("value")) if isinstance(v, int | float)]
+            values = _items(level.get("value"))
+            numbers = [v for v in values if isinstance(v, int | float)]
+            peak = max(numbers) if numbers else None
+            day = values.index(peak) if peak is not None else None
             pfe.append(
                 {
                     "level": level.get("level"),
-                    "peak": max(values) if values else None,
+                    "peak": peak,
+                    "peak_day": day,
+                    "peak_lower": None if day is None else _items(level.get("lower"))[day],
+                    "peak_upper": None if day is None else _items(level.get("upper"))[day],
+                    "coverage": level.get("coverage"),
+                    "precision_target": level.get("precision_target"),
+                    "days": max(len(values) - 1, 0),
                     "days_target_not_met": level.get("days_target_not_met"),
                 }
             )
+        positive = [v for v in _items(item.get("positive_share"))[1:] if isinstance(v, int | float)]
         subject = (
             f"exposure|netting_set={item.get('netting_set')}|measure={item.get('measure')}"
             f"|period={item.get('margin_period')}|move={item.get('move')!r}"
@@ -1265,6 +1356,8 @@ def exposure_claims(record: Mapping[str, object], artefact: str) -> list[RecordC
             "effective_epe": item.get("effective_epe"),
             "peak_expected": max(expected) if expected else None,
             "potential_future_exposure": pfe,
+            "positive_share_minimum": min(positive) if positive else None,
+            "positive_share_maximum": max(positive) if positive else None,
         }
         out.append(RecordClaim(subject, artefact, value))
     return out
@@ -1651,6 +1744,109 @@ def convergence_claims(records: Sequence[ConvergenceRecord], artefact: str) -> l
     ]
 
 
+NO_DEFAULT_CALIBRATION_REASON: Final = (
+    "not applicable to the calibration: the cell models no dealer default, so its paths "
+    "carry no default weights and its quantities do not depend on the intensity calibration"
+)
+ECL_SPREAD_NOTE: Final = (
+    "the value under each calibration set is taken from the stored dependence record "
+    "without any run; that record holds no effective sample size"
+)
+ESS_NOT_STORED: Final = (
+    "not computed: the stored dependence record holds the value under each calibration set "
+    "but no effective sample size, and its quantities are taken from it without any run"
+)
+DEPENDENCE_SPREAD_NOT_STORED: Final = (
+    "not computed: the stored dependence record holds the spread across calibration sets "
+    "only at each agreement's own close-out period with no default-contingent move; the "
+    "other close-out periods and moves would need a new counterparty study run"
+)
+
+
+def _spread_value(spread: Mapping[str, object]) -> dict[str, object]:
+    value = dict(spread)
+    value["effective_sample_sizes"] = None
+    value["effective_sample_size_status"] = ESS_NOT_STORED
+    value["note"] = ECL_SPREAD_NOTE
+    return value
+
+
+def stored_calibration_claims(record: Mapping[str, object], artefact: str) -> list[RecordClaim]:
+    """Calibration-spread entries of the stored dependence record: the expected credit loss
+    of each dealer and basis, and the dependence measure at each agreement's own close-out
+    period with no move, each with its value under every set; one entry per case states
+    that the other close-out periods and moves have no stored spread."""
+    out: list[RecordClaim] = []
+    for book in _items(record.get("books")):
+        book_map = _mapping(book)
+        for law in _items(book_map.get("laws")):
+            law_map = _mapping(law)
+            periods = _mapping(law_map.get("reference_margin_period"))
+            for case in _items(law_map.get("cases")):
+                case_map = _mapping(case)
+                base = (
+                    f"book={book_map.get('book')}|law={law_map.get('law')}"
+                    f"|regime={law_map.get('regime')}|preset={case_map.get('preset')}"
+                    f"|beta={case_map.get('beta')!r}"
+                )
+                for entry in _items(case_map.get("expected_credit_loss")):
+                    item = _mapping(entry)
+                    spread = item.get("calibration_spread")
+                    subject = (
+                        f"calibration_spread|credit_loss|{base}|dealer={item.get('dealer')}"
+                        f"|basis={item.get('basis')}"
+                    )
+                    if isinstance(spread, Mapping):
+                        out.append(RecordClaim(subject, artefact, _spread_value(spread)))
+                    else:
+                        out.append(
+                            RecordClaim(
+                                subject,
+                                artefact,
+                                None,
+                                NOT_COMPUTED,
+                                "not computed: the stored record holds no spread for it",
+                            )
+                        )
+                across = _mapping(case_map.get("dependence_across_calibration_sets"))
+                for dealer, by_basis in across.items():
+                    for basis, spread in _mapping(by_basis).items():
+                        period = periods.get(dealer, MARGIN_PERIOD_DAYS)
+                        value = _spread_value(_mapping(spread))
+                        value.update(margin_period=period, move=0.0)
+                        out.append(
+                            RecordClaim(
+                                f"calibration_spread|dependence|{base}|dealer={dealer}"
+                                f"|basis={basis}|period={period}|move=0.0",
+                                artefact,
+                                value,
+                            )
+                        )
+                out.append(
+                    RecordClaim(
+                        f"calibration_spread|dependence|{base}|other_periods_and_moves",
+                        artefact,
+                        None,
+                        NOT_COMPUTED,
+                        DEPENDENCE_SPREAD_NOT_STORED,
+                    )
+                )
+    return out
+
+
+def default_effect_calibration_claims(
+    contrast: Contrast,
+    spread: Sequence[Mapping[str, object]],
+    artefact: str,
+) -> list[RecordClaim]:
+    """Register entries of the calibration spread of the default-effect quantities of one
+    forced-default contrast, one per quantity."""
+    return [
+        RecordClaim(f"calibration_spread|{contrast.key}|{item.get('quantity')}", artefact, item)
+        for item in spread
+    ]
+
+
 @dataclass(frozen=True, slots=True)
 class CalibrationQuantity:
     """Spread of one headline quantity across the calibration sets.
@@ -1750,17 +1946,19 @@ def calibration_claims(
 ) -> list[RecordClaim]:
     """Register entries of the calibration spread of a headline cell. A cell without dealer
     defaults does not depend on the intensity calibration: each headline quantity is then
-    entered as not computed with that reason."""
+    entered as not applicable with that reason."""
     if cell.default.mode is DefaultMode.NONE or spread is None:
+        none = cell.default.mode is DefaultMode.NONE
         reason = (
-            "the cell models no dealer default, so its paths carry no default weights and "
-            "its headline quantities do not depend on the intensity calibration"
-            if cell.default.mode is DefaultMode.NONE
-            else "no calibration weights stored for the cell"
+            NO_DEFAULT_CALIBRATION_REASON if none else "no calibration weights stored for the cell"
         )
         return [
             RecordClaim(
-                f"calibration_spread|{cell.key}|{name}", artefact, None, NOT_COMPUTED, reason
+                f"calibration_spread|{cell.key}|{name}",
+                artefact,
+                None,
+                NOT_APPLICABLE if none else NOT_COMPUTED,
+                reason,
             )
             for name in (*CELL_HEADLINE_QUANTITIES, PAIRED_HEADLINE_QUANTITY)
         ]
@@ -1768,6 +1966,64 @@ def calibration_claims(
         RecordClaim(f"calibration_spread|{cell.key}|{item.quantity}", artefact, plain_record(item))
         for item in spread
     ]
+
+
+# Exact tests of a family of contrasts --------------------------------------------------------
+
+
+EXACT_MCNEMAR: Final = "exact_mcnemar"
+"""Exact test of a paired difference on every path: the exact McNemar test."""
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyTest:
+    """Exact test of the contractual failure difference of one contrast of a family.
+
+    Attributes:
+        contrast: Contrast key.
+        p_value: Two-sided exact p-value.
+        adjusted: Holm-adjusted p-value across the contrasts of the family tested.
+        test_method: The exact test.
+    """
+
+    contrast: str
+    p_value: float
+    adjusted: float
+    test_method: str
+
+
+def _failure_test(record: Mapping[str, object]) -> tuple[float, str] | None:
+    for item in _items(record.get("binary")):
+        entry = _mapping(item)
+        if entry.get("outcome") != "failure":
+            continue
+        p = entry.get("p_value")
+        if isinstance(p, bool) or not isinstance(p, int | float) or not math.isfinite(p):
+            return None
+        return float(p), str(entry.get("test_method") or EXACT_MCNEMAR)
+    return None
+
+
+def family_tests(sources: Sequence[ContrastSource]) -> tuple[FamilyTest, ...]:
+    """Exact-test p-values of the contractual failure difference of the computed contrasts
+    of one family, each with its Holm-adjusted value across them, in the order given."""
+    found = [
+        (source.contrast.key, *test)
+        for source in sources
+        if source.record is not None and (test := _failure_test(source.record)) is not None
+    ]
+    adjusted = holm_adjusted([p for _, p, _ in found])
+    return tuple(
+        FamilyTest(key, p, a, method) for (key, p, method), a in zip(found, adjusted, strict=True)
+    )
+
+
+def with_family_tests(
+    sources: Sequence[ContrastSource], tests: Sequence[FamilyTest]
+) -> list[ContrastSource]:
+    """The sources with the Holm-adjusted p-value of each tested contrast."""
+    by_key = {t.contrast: t.adjusted for t in tests}
+    return [replace(s, adjusted_p_value=by_key.get(s.contrast.key)) for s in sources]
 
 
 # Group summaries -----------------------------------------------------------------------------
@@ -1778,9 +2034,11 @@ def group_summary(
     cells: Sequence[CellSource],
     contrasts: Sequence[ContrastSource] = (),
     run_id: str = "",
+    tests: Sequence[FamilyTest] = (),
 ) -> Envelope:
-    """Summary of a design group as a stored record: cells by status, searches, contrasts
-    and the multiplicity statement, with the forecast disclosure when the optimised policy
+    """Summary of a design group as a stored record: cells by status, searches, contrasts,
+    the multiplicity statement and the exact tests of the contractual failure difference
+    with their Holm-adjusted values, with the forecast disclosure when the optimised policy
     is among its cells.
 
     Raises:
@@ -1815,6 +2073,12 @@ def group_summary(
         "contrasts": m,
         "contrasts_computed": done,
         "multiplicity": MULTIPLICITY_NOTE.format(m=m) if m > 1 else None,
+        "exact_tests": {
+            "outcome": "failure",
+            "adjustment": "holm",
+            "tested": len(tests),
+            "tests": [plain_record(t) for t in tests],
+        },
         "disclosure": (
             FORECAST_DISCLOSURE
             if any(c.policy == OPTIMISED_POLICY for c in group.cells)
@@ -1877,6 +2141,7 @@ def flat_lattice_counts(
             "points_run": counts[0],
             "points_failing": counts[1],
             "points_failing_numerical": counts[2],
+            "disclosure": FORECAST_DISCLOSURE if policy == OPTIMISED_POLICY else None,
         }
         for (configuration, policy), counts in sorted(table.items())
     ]
@@ -1915,6 +2180,7 @@ def resilience_restatement(
             "standby_limit": c.standby_limit,
             "policy": c.policy,
             "outcome": plain_record(o),
+            "disclosure": FORECAST_DISCLOSURE if c.policy == OPTIMISED_POLICY else None,
         }
         for c, o in flat
         if isinstance(c.funding, FundingRegimeRef)
@@ -1926,6 +2192,7 @@ def resilience_restatement(
         "flat_regime_outcomes": regime_flat,
         "flat_lattice": flat_lattice_counts(flat),
         "source": "event engine, final paths",
+        "disclosure": FORECAST_DISCLOSURE,
     }
 
 
@@ -1937,12 +2204,17 @@ __all__ = [
     "CONTRAST_KIND",
     "CONTRAST_SCHEMA_VERSION",
     "DECLARED_QUANTITIES",
+    "DEPENDENCE_SPREAD_NOT_STORED",
     "ECL_RELATIVE_ERROR_TARGET",
+    "ESS_NOT_STORED",
+    "EXACT_MCNEMAR",
     "FACTOR_QUANTITY",
     "GROUP_SUMMARY_KIND",
     "HEADLINE_QUANTITIES",
     "HEADROOM_QUANTILE",
+    "NOT_APPLICABLE",
     "NOT_COMPUTED",
+    "NO_DEFAULT_CALIBRATION_REASON",
     "PAIRED_HEADLINE_POLICIES",
     "PAIRED_HEADLINE_QUANTITY",
     "REGISTER_KIND",
@@ -1962,6 +2234,7 @@ __all__ = [
     "ContrastSource",
     "ConvergenceItem",
     "ConvergenceRecord",
+    "FamilyTest",
     "HeadlineEstimate",
     "Quantity",
     "RecordClaim",
@@ -1977,9 +2250,11 @@ __all__ = [
     "convergence",
     "convergence_claims",
     "credit_loss_claims",
+    "default_effect_calibration_claims",
     "dependence_claims",
     "design_claims",
     "exposure_claims",
+    "family_tests",
     "flat_lattice_counts",
     "group_summary",
     "headline_estimates",
@@ -1992,4 +2267,6 @@ __all__ = [
     "short_name",
     "sizing_claims",
     "sizing_figure_grid",
+    "stored_calibration_claims",
+    "with_family_tests",
 ]

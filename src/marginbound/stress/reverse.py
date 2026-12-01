@@ -266,6 +266,12 @@ STATEMENTS: Final[dict[Outcome | SearchStatus, str]] = {
     SearchStatus.NOT_COMPUTED: "not computed within the declared budget",
 }
 """Statement of each result."""
+UNCONVERGED_STATEMENT: Final = (
+    "failure found by this search; not converged after five replacements: its final "
+    "verification found a closer failure, so a less severe failure exists near the reported "
+    "one and no least-severe statement is made"
+)
+"""Statement of a failure found whose final verification did not converge."""
 
 
 # Evaluations -------------------------------------------------------------------------------
@@ -1010,6 +1016,8 @@ class ReverseResult:
             return STATEMENTS[SearchStatus.NOT_COMPUTED]
         if self.outcome is Outcome.FLAT_PATH_FAILURE and self.searched:
             return "failure on the flat market path; severity zero"
+        if self.outcome is Outcome.FAILURE_FOUND and not self.converged:
+            return UNCONVERGED_STATEMENT
         return STATEMENTS[self.outcome]
 
     @property
@@ -1996,6 +2004,7 @@ __all__ = [
     "SHORT_END_INCONSISTENCY_PER_UNIT_MOVE",
     "SMALL_SET_SOBOL",
     "STATEMENTS",
+    "UNCONVERGED_STATEMENT",
     "VERIFICATION_FRACTION",
     "VERIFICATION_POINTS",
     "AuditCounts",

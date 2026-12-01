@@ -332,6 +332,41 @@ def test_deterministic_scenario_is_one_path() -> None:
     assert [fault.error for fault in misused.faults] == ["RunnerError"]
 
 
+def test_engine_assigned_status_is_recorded_as_a_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+    from marginbound.simulation.records import ErrorRecord
+    from marginbound.stress import runner as runner_module
+
+    resolver = ReferenceResolver()
+    cell = flat_cell("waterfall", "severe")
+    inputs = resolve_cell(resolver, cell)
+    clean = run_block(inputs, None)
+    assert clean.faults == ()
+    row = unavailable_row(DETERMINISTIC_PATH_ID, PathStatus.COMPUTATIONAL_ERROR)
+    error = ErrorRecord(
+        PathStatus.COMPUTATIONAL_ERROR,
+        "ObligationError",
+        "variation margin is overdue since day 21, step 9",
+        21,
+        None,
+    )
+
+    def engine_status(inputs: object, setup: object) -> tuple[object, ErrorRecord]:
+        return row, error
+
+    monkeypatch.setattr(runner_module, "_run_one", engine_status)
+    result = run_block(inputs, None)
+    assert list(result.rows["status"]) == [STATUS_CODES[PathStatus.COMPUTATIONAL_ERROR]]
+    assert [f.as_record() for f in result.faults] == [
+        {
+            "first_path_id": DETERMINISTIC_PATH_ID,
+            "last_path_id": DETERMINISTIC_PATH_ID,
+            "status": str(PathStatus.COMPUTATIONAL_ERROR),
+            "error": "ObligationError",
+            "message": "variation margin is overdue since day 21, step 9",
+        }
+    ]
+
+
 def test_unavailable_rows_and_statuses_of_errors() -> None:
     from marginbound.simulation.errors import InvalidInputError, OptimiserError
 

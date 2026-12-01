@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -15,6 +16,11 @@ from marginbound.reporting.claims import (
     BY_DESIGN,
     CELL_QUANTITIES,
     DECLARED_QUANTITIES,
+    DEPENDENCE_SPREAD_NOT_STORED,
+    ESS_NOT_STORED,
+    EXACT_MCNEMAR,
+    NO_DEFAULT_CALIBRATION_REASON,
+    NOT_APPLICABLE,
     NOT_COMPUTED,
     RESILIENCE_COMPUTED,
     RESILIENCE_GRID,
@@ -38,8 +44,11 @@ from marginbound.reporting.claims import (
     contrast_sources,
     convergence,
     credit_loss_claims,
+    default_effect_calibration_claims,
     dependence_claims,
     design_claims,
+    exposure_claims,
+    family_tests,
     group_summary,
     headline_estimates,
     items_for,
@@ -50,6 +59,8 @@ from marginbound.reporting.claims import (
     short_name,
     sizing_claims,
     sizing_figure_grid,
+    stored_calibration_claims,
+    with_family_tests,
 )
 from marginbound.reporting.estimate import (
     NOT_VERIFIED,
@@ -206,6 +217,7 @@ def test_register_from_a_store(tmp_path: Path) -> None:
         NOT_VERIFIED: 1,
         NOT_COMPUTED: 1,
         UNCONVERGED: 0,
+        NOT_APPLICABLE: 0,
         BY_DESIGN: 0,
     }
     incidence = next(
@@ -230,6 +242,131 @@ def test_register_from_a_store(tmp_path: Path) -> None:
         "pending": 0,
     }
     assert summary.payload["contrasts"] == 2 and summary.payload["contrasts_computed"] == 1
+    parts = register.part_envelopes("run")
+    assert set(parts) == {c.quantity for c in register.claims}
+    index = cast(dict[str, Any], envelope.payload)
+    assert index["claims"] == len(register.claims)
+    listed = {p["quantity"]: p for p in index["parts"]}
+    rejoined: list[object] = []
+    for name, part in parts.items():
+        stored = cast(dict[str, Any], part.payload)
+        assert part.kind == "claim_register" and stored["quantity"] == name
+        assert listed[name]["claims"] == len(stored["claims"])
+        assert listed[name]["payload_sha256"] == part.as_record()["payload_sha256"]
+        rejoined += stored["claims"]
+    assert len(rejoined) == len(register.claims)
+
+
+def test_family_tests_are_holm_adjusted_and_published() -> None:
+    done, other, third = cell("waterfall"), cell("buffer"), cell("borrowed_buffer")
+    first = Contrast(Factor.POLICY, done, other)
+    second = Contrast(Factor.POLICY, done, third)
+    missing = Contrast(Factor.POLICY, other, third)
+
+    def record(contrast: Contrast, p: float) -> dict[str, object]:
+        return {
+            "key": contrast.key,
+            "binary": [{"outcome": "failure", "p_value": p}, {"outcome": "x", "p_value": 0.0}],
+        }
+
+    sources = [
+        ContrastSource(first, record(first, 0.01), None, 3),
+        ContrastSource(second, record(second, 0.04), None, 3),
+        ContrastSource(missing, None, "budget reached", 3),
+    ]
+    tests = family_tests(sources)
+    assert [(t.contrast, t.p_value, t.test_method) for t in tests] == [
+        (first.key, 0.01, EXACT_MCNEMAR),
+        (second.key, 0.04, EXACT_MCNEMAR),
+    ]
+    assert [t.adjusted for t in tests] == pytest.approx([0.02, 0.04])
+    adjusted = with_family_tests(sources, tests)
+    assert [s.adjusted_p_value for s in adjusted] == pytest.approx([0.02, 0.04, None])
+    group = DesignGroup(
+        "demo", "Demo group", (done, other, third), contrasts=(first, second, missing)
+    )
+    summary = group_summary(group, [], adjusted, tests=tests).payload
+    exact = summary["exact_tests"]
+    assert isinstance(exact, dict) and exact["tested"] == 2 and exact["adjustment"] == "holm"
+    register = build_register(
+        contrasts=[replace(adjusted[0], quantity=Quantity.TAIL_LAW_SENSITIVITY)],
+        reasons=other_reasons(Quantity.TAIL_LAW_SENSITIVITY),
+    )
+    (claim,) = register.claims
+    assert claim.quantity == "tail_law_sensitivity" and claim.value is not None
+    assert claim.value["p_value_holm"] == pytest.approx(0.02)
+
+
+def test_calibration_spread_entries_of_the_stored_record() -> None:
+    record = json.loads(DEPENDENCE.read_text(encoding="utf-8"))
+    claims = stored_calibration_claims(record, "dependence/x")
+    cases = 2 * 2 * 21
+    losses = [c for c in claims if c.subject.startswith("calibration_spread|credit_loss|")]
+    measured = [
+        c
+        for c in claims
+        if c.subject.startswith("calibration_spread|dependence|") and c.status != NOT_COMPUTED
+    ]
+    absent = [c for c in claims if c.status == NOT_COMPUTED]
+    assert len(losses) == cases * 2 * 2
+    assert len(measured) == cases * 3 * 2
+    assert len(absent) == cases and all(c.reason == DEPENDENCE_SPREAD_NOT_STORED for c in absent)
+    first = losses[0].value
+    assert first is not None and first["effective_sample_sizes"] is None
+    assert first["effective_sample_size_status"] == ESS_NOT_STORED
+    values = first["values"]
+    assert isinstance(values, list) and len(values) == 10
+    assert first["production"] == values[0]
+    assert all("|period=10|move=0.0" in c.subject for c in measured)
+
+
+def test_default_effect_calibration_and_exposure_entries() -> None:
+    contrast = Contrast(Factor.POLICY, cell(), cell("buffer"))
+    items = [{"quantity": "failure_difference", "values": [0.0, 0.1]}]
+    claims = default_effect_calibration_claims(contrast, items, "calibration/default_effect")
+    assert claims[0].subject == f"calibration_spread|{contrast.key}|failure_difference"
+    assert claims[0].value == items[0]
+    profile = {
+        "netting_set": "aggregate",
+        "measure": "close_out",
+        "margin_period": 10,
+        "move": 0.0,
+        "n_paths": 4,
+        "expected": [0.0, 1.0, 3.0, 2.0],
+        "epe": 2.0,
+        "effective_epe": 2.5,
+        "positive_share": [0.0, 0.5, 1.0, 0.75],
+        "potential_future_exposure": [
+            {
+                "level": 0.95,
+                "value": [0.0, 2.0, 5.0, 4.0],
+                "lower": [0.0, 1.0, 4.0, 3.0],
+                "upper": [0.0, 3.0, 6.0, 5.0],
+                "coverage": 0.96,
+                "precision_target": 0.1,
+                "days_target_not_met": 3,
+            }
+        ],
+    }
+    (entry,) = exposure_claims({"profiles": [profile]}, "exposure/x")
+    assert entry.subject == "exposure|netting_set=aggregate|measure=close_out|period=10|move=0.0"
+    assert entry.value is not None
+    assert entry.value["peak_expected"] == 3.0
+    assert entry.value["positive_share_minimum"] == 0.5
+    assert entry.value["positive_share_maximum"] == 1.0
+    pfe = entry.value["potential_future_exposure"]
+    assert isinstance(pfe, list)
+    assert pfe[0] == {
+        "level": 0.95,
+        "peak": 5.0,
+        "peak_day": 2,
+        "peak_lower": 4.0,
+        "peak_upper": 6.0,
+        "coverage": 0.96,
+        "precision_target": 0.1,
+        "days": 3,
+        "days_target_not_met": 3,
+    }
 
 
 def test_dependence_and_credit_loss_claims_from_the_stored_record() -> None:
@@ -350,8 +487,12 @@ def test_calibration_spread_by_reweighting() -> None:
     with pytest.raises(ClaimError):
         calibration_reweighting(summary, {1: np.ones(4)})
     claims = calibration_claims(cell(), None, "calibration/x")
-    assert len(claims) == 4 and all(c.status == NOT_COMPUTED for c in claims)
-    assert claims[0].reason is not None and "no dealer default" in claims[0].reason
+    assert len(claims) == 4 and all(c.status == NOT_APPLICABLE for c in claims)
+    assert claims[0].reason == NO_DEFAULT_CALIBRATION_REASON
+    entry = Claim("calibration_spread", "x", "a", NOT_APPLICABLE, None, claims[0].reason)
+    assert entry.value is None
+    with pytest.raises(ClaimError):
+        Claim("calibration_spread", "x", "a", NOT_APPLICABLE, None, None)
 
 
 # Restatement ---------------------------------------------------------------------------------
@@ -409,7 +550,14 @@ def test_design_declares_22_computed_and_32_resilience_cells_not_computed() -> N
     computed = [f for f in SEARCH_FAMILIES if search_family_computed(*f)]
     # lattice-wide: 2; named 5-day: 6 x 4; named 1-day: 2 x 3; rolling horizon: 2
     assert len(computed) == 2 + 24 + 6 + 2
-    assert len(families) == len(SEARCH_FAMILIES) - len(computed) == 120 - 34
+    whole = [c for c in families if "|standby=" not in c.subject]
+    assert len(whole) == len(SEARCH_FAMILIES) - len(computed) == 120 - 34
+    standby = sorted(c.subject for c in families if "|standby=" in c.subject)
+    assert standby == [
+        "reverse-family|cfg=lev14-cash10|policy=rolling_horizon|ramp=5|scope=named|standby=0.0",
+        "reverse-family|cfg=lev64-cash10|policy=rolling_horizon|ramp=5|scope=named|standby=0.0",
+    ]
+    assert all("standby limit 0" in str(c.reason) for c in families if c.subject in standby)
     assert all(c.status == NOT_COMPUTED and c.by_design and c.reason for c in claims)
     assert search_family_computed(REFERENCE_CONFIGURATION, "buffer", 5, "lattice")
     assert not search_family_computed("lev64-cash10", "buffer", 5, "lattice")
@@ -445,7 +593,7 @@ def test_register_with_design_claims_and_refusal_of_an_unexplained_gap() -> None
     register = build_register(by_design=by_design, reasons=reasons)
     coverage = register.coverage()
     assert coverage["failure_incidence"][BY_DESIGN] == 32
-    assert coverage["least_severe_shock"][BY_DESIGN] == 86
+    assert coverage["least_severe_shock"][BY_DESIGN] == 86 + 2
     record = register.as_record()
     assert record["coverage"] == coverage
     # a declared resilience cell with neither a stored result nor a reason is refused
@@ -582,7 +730,9 @@ def test_targeted_contrast_record_in_the_register(tmp_path: Path) -> None:
     assert isinstance(binary, list) and binary[0]["outcome"] == "failure"
     # path 2 changes in the stratum drawn at random, weight 18 / 3: change 6 / 20
     assert binary[0]["change"] == pytest.approx(6 / 20)
-    assert binary[0]["escalation"] is True and binary[0]["remainder_bound"] is None
+    assert binary[0]["escalation"] is False and binary[0]["remainder_bound"] is None
+    assert binary[0]["remainder_changes"] == 1 and binary[0]["escalation_rule"] is False
+    assert binary[0]["test_method"] == "exact_sign_flip_design_weighted"
     wrong = Contrast(Factor.POLICY, base_cell, cell("buffer"))
     with pytest.raises(ClaimError, match="another contrast"):
         build_register(

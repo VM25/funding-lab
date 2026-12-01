@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "stress"))
 
 import hashlib
 import json
+import shutil
 
 import pytest
 from stress_testing import ROOT, lattice
@@ -34,6 +35,14 @@ from marginbound.stress.execution import (
     PLAN_RECORD,
     StudyExecution,
     StudyRunError,
+)
+from marginbound.stress.publish import (
+    INPUT_RECORDS,
+    RECORDS_KIND,
+    compare_trees,
+    json_files,
+    pack_records,
+    restore_records,
 )
 from marginbound.stress.reproduction import (
     SAMPLE_KIND,
@@ -216,7 +225,9 @@ def test_results_register_and_sample_based_verification(
     finished: StudyStore, tmp_path: Path
 ) -> None:
     plan = small_plan()
-    summary = ResultsBuilder(plan, finished, ROOT, resamples=50).build()
+    published = tmp_path / "published"
+    shutil.copytree(ROOT / "data" / "study" / "dependence", published / "dependence")
+    summary = ResultsBuilder(plan, finished, ROOT, resamples=50, published=published).build()
     assert summary.register.is_file() and summary.not_finished == 0
     coverage = summary.coverage
     assert coverage["least_severe_shock"]["reported"] >= 2
@@ -226,17 +237,22 @@ def test_results_register_and_sample_based_verification(
         "NOT VERIFIED": 0,
         "not_computed": 0,
         "unconverged": 0,
+        "not_applicable": 0,
         "not_computed_by_design": 0,
     }
     register = json.loads(summary.register.read_text())["payload"]
     assert "exposure" in register["reasons"]
+    assert (finished.public / "headline" / "headline.json").is_file()
+    assert len(_register_claims(summary.register)) == register["claims"]
+    terms = json.loads((finished.public / "group_summary" / "terms.json").read_text())
+    assert terms["payload"]["exact_tests"]["adjustment"] == "holm"
     first = {p.name: p.read_bytes() for p in (finished.public / "cells").glob("*.json")}
-    ResultsBuilder(plan, finished, ROOT, resamples=50).build()
+    ResultsBuilder(plan, finished, ROOT, resamples=50, published=published).build()
     again = {p.name: p.read_bytes() for p in (finished.public / "cells").glob("*.json")}
     assert first == again and len(first) == len(plan.cells())
 
     def rebuild(twin: StudyStore) -> None:
-        ResultsBuilder(plan, finished, ROOT, out=twin, resamples=50).build()
+        ResultsBuilder(plan, finished, ROOT, out=twin, resamples=50, published=published).build()
 
     verification = verify_reproduction(plan, finished, ROOT, rebuild=rebuild, workers=0)
     assert verification.passed, verification.differences
@@ -254,6 +270,43 @@ def test_incomplete_results_are_refused_or_entered_as_not_computed(tmp_path: Pat
         ResultsBuilder(plan, store, ROOT, resamples=50).build()
     summary = ResultsBuilder(plan, store, ROOT, resamples=50, allow_incomplete=True).build()
     assert summary.not_finished == len(plan.cells()) + len(plan.searches()) + 1
-    register = json.loads(summary.register.read_text())["payload"]
-    reasons = {c["reason"] for c in register["claims"] if c["status"] == "not_computed"}
-    assert any(r and r.startswith("not finished") for r in reasons)
+    claims = _register_claims(summary.register)
+    reasons = {c["reason"] for c in claims if c["status"] == "not_computed"}
+    assert any(isinstance(r, str) and r.startswith("not finished") for r in reasons)
+
+
+def _register_claims(index: Path) -> list[dict[str, object]]:
+    """Every claim of a stored register, from its index and its records by quantity."""
+    payload = json.loads(index.read_text())["payload"]
+    claims: list[dict[str, object]] = []
+    for part in payload["parts"]:
+        stored = json.loads((index.parent / f"{part['quantity']}.json").read_text())["payload"]
+        assert len(stored["claims"]) == part["claims"]
+        claims += stored["claims"]
+    assert len(claims) == payload["claims"]
+    return claims
+
+
+def test_results_rebuilt_from_the_published_records_alone(
+    finished: StudyStore, tmp_path: Path
+) -> None:
+    plan = small_plan()
+    published = tmp_path / "published"
+    shutil.copytree(ROOT / "data" / "study" / "dependence", published / "dependence")
+    ResultsBuilder(plan, finished, ROOT, resamples=50, published=published).build()
+    packed = pack_records(plan, finished)
+    assert packed.cells == len(plan.cells()) and packed.rows > 0
+    for kind in INPUT_RECORDS:
+        source = finished.public / kind
+        if source.is_dir():
+            shutil.copytree(source, published / kind)
+    shutil.copytree(finished.public / RECORDS_KIND, published / RECORDS_KIND)
+    rebuilt = StudyStore(ROOT, study_root=tmp_path / "rebuilt")
+    restore_records(published, rebuilt)
+    inputs = json_files(rebuilt.public)
+    ResultsBuilder(plan, rebuilt, ROOT, resamples=50, published=published).build()
+    written = json_files(rebuilt.public) - inputs
+    assert "claim_register/register.json" in written
+    assert "headline/headline.json" in written
+    same, differing = compare_trees(finished.public, rebuilt.public, written)
+    assert differing == [] and same == len(written)

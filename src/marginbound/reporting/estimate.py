@@ -939,8 +939,13 @@ class HeadroomEstimate:
         n_paths: Financial paths.
         computational: Computational paths, excluded.
         distribution: Distribution over the financial paths.
-        negative: Share of financial paths whose minimum headroom is negative (a failure
-            or an overdue obligation).
+        negative: Share of financial paths whose minimum headroom is below
+            ``-NUMERICAL_UNMET_AMOUNT`` (a failure or an overdue obligation beyond numerical
+            scale).
+        negative_numerical: Share of financial paths whose minimum headroom is negative but
+            not below ``-NUMERICAL_UNMET_AMOUNT``: a zero headroom carrying floating-point
+            rounding, counted separately.
+        threshold: The numerical-scale threshold, USD millions.
         bounds: Quantile bounds for the computational paths.
     """
 
@@ -948,6 +953,8 @@ class HeadroomEstimate:
     computational: int
     distribution: DistributionEstimate | None
     negative: Proportion | None
+    negative_numerical: Proportion | None
+    threshold: float
     bounds: tuple[HeadroomBound, ...]
 
 
@@ -961,7 +968,8 @@ def _augmented_quantile(sorted_values: FloatArray, extra: int, level: float, low
 
 def headroom(summary: SummaryArray, levels: Sequence[float] = HEADROOM_LEVELS) -> HeadroomEstimate:
     """Distribution of the daily minimum headroom across financial paths, with the share
-    negative and quantile bounds for the computational paths.
+    below ``-NUMERICAL_UNMET_AMOUNT``, the share of numerical scale (negative, not below
+    that threshold) counted separately, and quantile bounds for the computational paths.
 
     Raises:
         EstimateError: If a financial path has no headroom.
@@ -990,7 +998,11 @@ def headroom(summary: SummaryArray, levels: Sequence[float] = HEADROOM_LEVELS) -
         n_paths=n,
         computational=c,
         distribution=distribution(values, levels),
-        negative=_proportion_or_none(int(np.count_nonzero(values < 0.0)), n),
+        negative=_proportion_or_none(int(np.count_nonzero(values < -NUMERICAL_UNMET_AMOUNT)), n),
+        negative_numerical=_proportion_or_none(
+            int(np.count_nonzero((values < 0.0) & (values >= -NUMERICAL_UNMET_AMOUNT))), n
+        ),
+        threshold=NUMERICAL_UNMET_AMOUNT,
         bounds=bounds,
     )
 

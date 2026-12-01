@@ -255,6 +255,16 @@ def test_headroom_quantiles_with_computational_bounds() -> None:
     assert bound.as_failures == 1.0 and bound.as_survivors == 3.0
 
 
+def test_negative_headroom_of_numerical_scale_is_counted_separately() -> None:
+    a = build(6)
+    a["min_headroom"][:] = [-2.7e-15, -2.8e-17, -1e-6, -1.0000001e-6, -0.5, 0.0]
+    h = headroom(a, (0.5,))
+    assert h.threshold == 1e-6
+    assert h.negative is not None and h.negative.events == 2
+    assert h.negative_numerical is not None and h.negative_numerical.events == 3
+    assert h.negative.trials == h.negative_numerical.trials == 6
+
+
 # Shortfall, solvency, NAV, terminal liquidity, costs, tail -----------------------------------
 
 

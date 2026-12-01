@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -20,11 +22,15 @@ from marginbound.reporting.estimate import (
 from marginbound.reporting.paired import (
     FORECAST_DISCLOSURE,
     NEWCOMBE,
+    mcnemar_exact,
     paired_binary,
     paired_bootstrap,
 )
 from marginbound.reporting.weighted import (
     DESIGN_AND_SIMULATION,
+    ESCALATION_NOTE,
+    NO_ESCALATION_NOTE,
+    VARIANCE_NOTE,
     Stratum,
     TargetedSample,
     WeightedError,
@@ -40,6 +46,7 @@ from marginbound.reporting.weighted import (
     weighted_mean,
     weighted_paired_bootstrap,
     weighted_quantile,
+    weighted_sign_test,
     weighted_total,
 )
 from marginbound.stress.cells import REFERENCE_CONFIGURATION, Cell, FundingRegimeRef
@@ -270,7 +277,7 @@ def test_remainder_with_no_change_is_bounded() -> None:
     assert found.change == pytest.approx(10 / 8000)
     assert found.design_variance == 0.0
     assert found.remainder_bound == pytest.approx(bound, rel=1e-15)
-    assert not found.escalation and found.random_changes == 0
+    assert not found.escalation and found.remainder_changes == 0
     assert found.reference is not None and found.reference.events == 50
     assert found.other_rate == pytest.approx(60 / 8000)
     assert found.interval_method == DESIGN_AND_SIMULATION
@@ -287,15 +294,80 @@ def test_a_change_in_the_random_stratum_is_estimated_and_flagged() -> None:
     reference = summary(range(8000), failing=range(50))
     changed_path = REMAINDER_SAMPLE[10]
     other = summary(CERTAINTY + REMAINDER_SAMPLE, failing=[*range(50), changed_path])
-    found = targeted_binary(sample, reference, other)
+    found = targeted_binary(sample, reference, other, escalate=True)
     assert found.change == pytest.approx(7.0 / 8000)
-    assert found.escalation and found.random_changes == 1
+    assert found.escalation and found.escalation_rule and found.remainder_changes == 1
+    assert found.subsampled_changes == 0
     assert found.remainder_bound is None and found.target_met_with_remainder is None
     d = np.zeros(1000)
     d[10] = 1.0
     expected = 7000**2 * (1 - 1 / 7) * float(np.var(d, ddof=1)) / 1000 / 8000**2
     assert found.design_variance == pytest.approx(expected)
-    assert "design calls for the changed arm on every path" in found.statement
+    assert ESCALATION_NOTE in found.statement
+    plain = targeted_binary(sample, reference, other)
+    assert not plain.escalation and not plain.escalation_rule and plain.remainder_changes == 1
+    assert NO_ESCALATION_NOTE in plain.statement and ESCALATION_NOTE not in plain.statement
+    assert plain.design_lower is not None and plain.design_upper is not None
+    half = float(stats.norm.ppf(0.975)) * math.sqrt(expected)
+    assert plain.design_lower == pytest.approx(plain.change - half)
+    assert plain.upper - plain.lower > plain.design_upper - plain.design_lower
+    assert plain.variance_note == VARIANCE_NOTE
+
+
+def test_weighted_sign_test_is_exact_on_the_weighted_statistic() -> None:
+    assert weighted_sign_test([]) == 1.0
+    assert weighted_sign_test([(Fraction(1), 0, 0)]) == 1.0
+    assert weighted_sign_test([(Fraction(5, 2), 7, 2), (Fraction(5, 2), 1, 3)]) == mcnemar_exact(
+        8, 5
+    )
+    strata = [(Fraction(1), 3, 8), (Fraction(25, 2), 1, 0)]
+    observed = abs(1 * (3 - 8) + 12.5 * (1 - 0))
+    tail = 0.0
+    for signs in itertools.product((-1, 1), repeat=12):
+        total = sum(signs[:11]) + 12.5 * signs[11]
+        if abs(total) >= observed:
+            tail += 0.5**12
+    assert weighted_sign_test(strata) == pytest.approx(tail, rel=1e-12)
+    assert tail == pytest.approx(1 - (1 + 11 + 55) / 2048)
+    assert mcnemar_exact(4, 8) != pytest.approx(tail)
+    with pytest.raises(WeightedError):
+        weighted_sign_test([(Fraction(0), 1, 0)])
+
+
+def test_changes_in_a_capped_stratum_are_not_counted_as_the_remainder() -> None:
+    ids = list(range(0, 2000, 4)) + list(range(2000, 8000, 10))
+    sample = targeted_sample(
+        ids,
+        ["certainty"] * 500 + ["random"] * 600,
+        [0.25] * 500 + [0.1] * 600,
+        {"certainty": 2000, "random": 6000},
+        remainder="random",
+    )
+    reference = summary(range(8000), failing=range(2000))
+    other = summary(ids, failing=range(0, 2000, 8))
+    found = targeted_binary(sample, reference, other)
+    assert found.subsampled_changes == 250 and found.remainder_changes == 0
+    assert found.change == pytest.approx(-0.125)
+    assert found.remainder_bound == pytest.approx(remainder_bound(8000, 6000, 600))
+    assert not found.escalation
+    assert found.p_value == pytest.approx(2.0 * 0.5**250, rel=1e-9)
+    assert "of a stratum sampled with equal probability" in found.statement
+
+
+def test_a_remainder_bound_above_the_target_is_stated() -> None:
+    sample = targeted_sample(
+        list(range(0, 2000, 10)),
+        ["random"] * 200,
+        [0.1] * 200,
+        {"random": 2000},
+        remainder="random",
+    )
+    reference = summary(range(2000), failing=[])
+    other = summary(range(0, 2000, 10), failing=[])
+    found = targeted_binary(sample, reference, other)
+    assert found.precision.target_met is True
+    assert found.target_met_with_remainder is False
+    assert "target not met once the remainder bound is included" in found.statement
 
 
 def test_targeted_binary_refuses_an_incomplete_reference() -> None:

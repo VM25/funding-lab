@@ -334,6 +334,17 @@ def test_severity_change_statements() -> None:
     assert severity_change(outcome("a", 2.0), outcome("b", 1.5, False)).difference is None
     none = severity_change(outcome("a", None), outcome("b", None))
     assert none.statement.startswith("no failure found")
+    assert none.bound is None and none.direction is None
+    up = severity_change(outcome("a", 6.9053), outcome("b", None))
+    assert up.difference is None and up.direction == "increase"
+    assert up.bound == pytest.approx(8.0 - 6.9053)
+    assert "exceeds +1.0947" in up.statement
+    assert (up.base_severity, up.other_severity) == (6.9053, None)
+    flat = severity_change(outcome("a", None), outcome("b", 0.0))
+    assert flat.direction == "decrease" and flat.bound == pytest.approx(8.0)
+    assert "fails on the flat market path" in flat.statement and "below -8" in flat.statement
+    to_flat = severity_change(outcome("a", 6.9053), outcome("b", 0.0))
+    assert to_flat.difference == pytest.approx(-6.9053) and to_flat.direction is None
 
 
 # Sizing model against the engine -------------------------------------------------------------
