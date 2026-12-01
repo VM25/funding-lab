@@ -40,6 +40,11 @@ FORBIDDEN = re.compile(
     re.IGNORECASE,
 )
 """Words that must not appear in visible text."""
+FAILURE_INCIDENCE = re.compile(
+    r"(?:^|\.)(?:failure|economic_failure|numerical_failure)\.(?:base|other)_rate$"
+    r"|failure_incidence|weighted_incidence|\.value\.(?:contractual|economic)$"
+)
+"""Cited fields of a share of failing trials (not a difference, a p-value or another share)."""
 
 
 def _text(data: object) -> str:
@@ -131,6 +136,23 @@ def test_every_figure_cites_an_existing_record_with_a_declared_unit(
                 numbers.extend(bound if isinstance(bound, list) else [bound])
             for value in numbers:
                 assert value is None or math.isfinite(value), where
+
+
+def test_zero_failure_incidence_reads_no_failure_observed(built: dict[str, Any]) -> None:
+    checked = 0
+    for name, data in built.items():
+        for path, item in _figures(data):
+            if (
+                item["unit"] != "share"
+                or item.get("value") != 0
+                or not FAILURE_INCIDENCE.search(item["source"]["field"])
+            ):
+                continue
+            where = f"{name}{path}"
+            assert item["status"] == "no_failure_observed", where
+            assert item["events"] == 0 and item["trials"] > 0, where
+            checked += 1
+    assert checked > 0
 
 
 def test_every_key_has_a_label(built: dict[str, Any]) -> None:

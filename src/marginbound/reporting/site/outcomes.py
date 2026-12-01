@@ -87,6 +87,7 @@ CREDIT_LOSS: Final = f"{REGISTER}/expected_credit_loss.json"
 EXPOSURE: Final = "data/study/exposure/exposure-eb435292d7e37f7b.json"
 DEPENDENCE: Final = "data/study/dependence/dependence-eef8544a0bf7623f.json"
 DEFAULT_EFFECT: Final = f"{REGISTER}/default_liquidity_effect.json"
+TAIL_LAW: Final = f"{REGISTER}/tail_law_sensitivity.json"
 REFERENCE_CONFIG: Final = "config/reference.json"
 LATTICE: Final = "config/lattice.json"
 PARAMETERS: Final = "data/calibration/parameters.json"
@@ -149,7 +150,7 @@ POLICY_DESCRIPTIONS: Final[Mapping[str, str]] = {
         "cover a projected shortfall."
     ),
     "buffer": (
-        "Acts as Waterfall and also restores free cash to its opening level by selling, "
+        "Acts as Waterfall and also restores free cash to the opening level by selling, "
         "borrowing only what sales cannot cover in time."
     ),
     "borrowed_buffer": (
@@ -292,12 +293,12 @@ OPTIMISING_DISCLOSURE: Final = (
     "inflows; the rule policies' projections do not."
 )
 NUMERICAL_SCALE: Final = (
-    "A numerical-scale failure leaves less than USD 1 unpaid; it is still a contractual "
-    "failure and is counted apart from economically significant failures."
+    "A negligible failure leaves less than USD 1 unpaid; such a failure is still a "
+    "contractual failure and is counted apart from economically significant failures."
 )
 CONDITIONING: Final = (
     "Every figure is modelled for one synthetic fund under stated assumptions and is "
-    "conditional on its fund, funding regime, market regime and policy; funding regimes carry "
+    "conditional on the fund, funding regime, market regime and policy; funding regimes carry "
     "no probability."
 )
 LIQUIDITY_NOT_SOLVENCY: Final = (
@@ -305,7 +306,9 @@ LIQUIDITY_NOT_SOLVENCY: Final = (
     "below zero, recorded separately."
 )
 NONE_OBSERVED: Final = "No failure observed; the upper end is the one-sided 95% bound."
-REPLAYED: Final = "Replayed from the published scenario; the outcome matches it exactly."
+REPLAYED: Final = (
+    "Replayed from the published scenario; the outcome matches the published scenario exactly."
+)
 WEIGHTED: Final = "Weighted to the full combination from a targeted sample of trials."
 WEIGHTED_ARM: Final = (
     "Weighted by the probability of the forced default day; events are failing trials."
@@ -624,7 +627,21 @@ def _cells(context: SiteContext) -> list[_Cell]:
 
 
 def _weighted(file: str, field_path: str, value: Json) -> dict[str, object]:
-    """A design-weighted incidence of a targeted sample."""
+    """A design-weighted incidence of a targeted sample; with no failing trial,
+    ``no_failure_observed`` with the published one-sided bound."""
+    if int(value["events"]) == 0:
+        return figure(
+            0.0,
+            "share",
+            file,
+            field_path,
+            status="no_failure_observed",
+            lower=0.0,
+            upper=_number(value["upper"]),
+            events=0,
+            trials=int(value["included"]),
+            note=WEIGHTED,
+        )
     return figure(
         _number(value["estimate"]),
         "share",
@@ -729,7 +746,10 @@ def _stress_cell(context: SiteContext, cell: _Cell, resilience: Mapping[str, int
         )
     else:
         q05 = _not_computed(
-            HEADROOM, hpath, "usd_m", "The 5% quantile is published for fat-tailed moves only."
+            HEADROOM,
+            hpath,
+            "usd_m",
+            "The 5th percentile level is published for fat-tailed moves only.",
         )
     out["headroom"] = {
         "mean": _mean(HEADROOM, f"{hpath}.mean", h["mean"]),
@@ -1024,16 +1044,57 @@ def _differences(context: SiteContext) -> list[Json]:
     return rows
 
 
+def _law_arm(path: str, failure: Json, arm_path: str, arm: Json, side: str) -> dict[str, object]:
+    """Failure incidence of one side of a comparison of daily-move distributions on the same
+    trials; with no failing trial, ``no_failure_observed`` with the one-sided 95% bound the
+    claim register publishes for that trial count."""
+    events = int(failure[f"{side}_only"]) + int(failure["both"])
+    n = int(failure["n_pairs"])
+    if events == 0:
+        return figure(
+            0.0,
+            "share",
+            TAIL_LAW,
+            f"{arm_path}.{side}_rate",
+            status="no_failure_observed",
+            lower=0.0,
+            upper=_number(arm["resolution_bound"]),
+            events=0,
+            trials=n,
+            note=NONE_OBSERVED,
+        )
+    return figure(
+        _number(failure[f"{side}_rate"]),
+        "share",
+        HEADLINE,
+        f"{path}.failure.{side}_rate",
+        events=events,
+        trials=n,
+    )
+
+
 def _law_sensitivity(context: SiteContext) -> list[Json]:
     """Failure incidence under fat-tailed against normal-distribution moves on the same
     trials, and the waterfall against the buffer under normal-distribution moves."""
     rows: list[Json] = []
+    register = _claims(context, TAIL_LAW)
     for i, entry in enumerate(_headline(context, "tail_law")):
         if entry["status"] != "reported":
             continue
         path = f"payload.tail_law[{i}]"
         failure = entry["failure"]
         n = int(failure["n_pairs"])
+        claim_path, claim = register.find(entry["contrast"])
+        j = next(
+            j for j, item in enumerate(claim["value"]["binary"]) if item["outcome"] == "failure"
+        )
+        arm_path, arm = f"{claim_path}.binary[{j}]", claim["value"]["binary"][j]
+        if (arm["base_rate"], arm["other_rate"], int(arm["n_pairs"])) != (
+            failure["base_rate"],
+            failure["other_rate"],
+            n,
+        ):
+            raise SiteError(f"{entry['contrast']}: the register and the headline differ")
         rows.append(
             {
                 "key": "|".join(
@@ -1060,22 +1121,8 @@ def _law_sensitivity(context: SiteContext) -> list[Json]:
                 "otherLaw": _labelled(LAWS, entry["other_law"]),
                 "basePolicy": _labelled(POLICIES, entry["base_policy"]),
                 "otherPolicy": _labelled(POLICIES, entry["other_policy"]),
-                "base": figure(
-                    _number(failure["base_rate"]),
-                    "share",
-                    HEADLINE,
-                    f"{path}.failure.base_rate",
-                    events=int(failure["base_only"]) + int(failure["both"]),
-                    trials=n,
-                ),
-                "other": figure(
-                    _number(failure["other_rate"]),
-                    "share",
-                    HEADLINE,
-                    f"{path}.failure.other_rate",
-                    events=int(failure["other_only"]) + int(failure["both"]),
-                    trials=n,
-                ),
+                "base": _law_arm(path, failure, arm_path, arm, "base"),
+                "other": _law_arm(path, failure, arm_path, arm, "other"),
                 "failure": _change(HEADLINE, f"{path}.failure", failure, weighted=False),
                 "adjustedP": _adjusted(HEADLINE, f"{path}.p_value_holm", entry["p_value_holm"]),
             }
@@ -1103,7 +1150,10 @@ def build_stress_differences(context: SiteContext) -> Mapping[str, object]:
                 "Each difference is the other policy less the base policy on the same trials; "
                 "intervals are 95% and not jointly valid across the comparisons shown together."
             ),
-            "law": ("Each comparison runs the same trials under both laws of daily market moves."),
+            "law": (
+                "Each comparison uses the same trials with fat-tailed and with "
+                "normal-distribution daily moves."
+            ),
             "optimising": OPTIMISING_DISCLOSURE,
         },
         "differences": _differences(context),
@@ -1442,8 +1492,8 @@ def build_stress_scenarios(context: SiteContext) -> Mapping[str, object]:
                 "Each outcome is exact for the stated scenario; no probability is attached."
             ),
             "severity": (
-                "Severity measures how unusual the total move is against the full-sample "
-                "covariance of daily moves; larger is more extreme."
+                "Severity measures how unusual the total move is against the size and "
+                "co-movement of daily moves over the full sample; larger is more extreme."
             ),
             "optimising": OPTIMISING_DISCLOSURE,
             "headroom": HEADROOM_NOTE,
@@ -1898,6 +1948,7 @@ def _close_out(path: str, value: Json, unit: str) -> dict[str, object]:
         events=int(value["events"]) if unit == "share" else None,
         trials=int(value["n_paths"]),
     )
+    item["trialCount"] = figure(int(value["n_paths"]), "count", HEADLINE, f"{path}.n_paths")
     item["notDefined"] = figure(int(value["not_defined"]), "count", HEADLINE, f"{path}.not_defined")
     item["computational"] = figure(
         int(value["computational"]), "count", HEADLINE, f"{path}.computational"

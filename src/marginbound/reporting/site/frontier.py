@@ -23,6 +23,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import parse_qs, urlsplit
 
 from marginbound.reporting.disclosure import search_unconverged
 from marginbound.reporting.site import Dataset, SiteContext, SiteError, figure
@@ -174,12 +175,12 @@ POLICY_LABELS: Final[dict[str, Label]] = {
     ),
     "buffer": Label(
         "Buffer",
-        "Follows the waterfall and also restores free cash to its opening level by "
+        "Follows the waterfall and also restores free cash to the opening level by "
         "selling, borrowing only what sales cannot cover in time.",
     ),
     "borrowed_buffer": Label(
         "Borrowed buffer",
-        "Restores free cash to its opening level like the buffer policy, but borrows first "
+        "Restores free cash to the opening level like the buffer policy, but borrows first "
         "and sells only what borrowing cannot cover.",
     ),
     "rolling_horizon": Label(
@@ -281,7 +282,7 @@ STATUSES: Final[dict[str, Label]] = {
     ),
     "valid": Label("Every obligation met", "Every payment and delivery met over 30 days"),
     "liquidity_failure": Label(
-        "Liquidity failure", "A contractual payment or delivery missed at its deadline"
+        "Liquidity failure", "A contractual payment or delivery missed at the deadline"
     ),
     "invalid_input": Label("Excluded", "Excluded from results: inputs not usable"),
     "optimiser_error": Label("Excluded", "Excluded from results: plan not completed"),
@@ -290,7 +291,7 @@ STATUSES: Final[dict[str, Label]] = {
 OUTCOMES: Final[dict[str, Label]] = {
     "failure_found": Label(
         "Failure found",
-        "Least severe failing shock found by the search at its resolution",
+        "Least severe failing shock found by the search at the search resolution",
     ),
     "flat_path_failure": Label(
         "Fails with no market shock",
@@ -298,8 +299,8 @@ OUTCOMES: Final[dict[str, Label]] = {
     ),
     "numerical_only": Label(
         "Negligible failure only",
-        "Least severe failure found is below one US dollar; no economically significant "
-        "failure is stated",
+        "Least severe failure found is a negligible failure, below one US dollar; no "
+        "economically significant failure is stated",
     ),
     "unconverged": Label(
         "Search not settled",
@@ -767,7 +768,7 @@ def result_block(
             "severity",
             file,
             "payload.candidate.severity",
-            note="Severity of a failure below one US dollar",
+            note="Severity of a negligible failure, below one US dollar",
         )
     elif key == "flat_path_failure":
         binding = _map(_at(search.payload, "candidate.binding"))
@@ -1014,8 +1015,8 @@ def reverse_dataset(context: SiteContext) -> dict[str, object]:
     return {
         "statements": {
             "wording": (
-                "Each result is the least severe failing shock found by the search at its "
-                "resolution; never a minimum or a guarantee."
+                "Each result is the least severe failing shock found by the search at the "
+                "search resolution; never a minimum or a guarantee."
             ),
             "noFailure": (
                 "No failure found within the searched range never means the fund cannot fail."
@@ -1029,12 +1030,12 @@ def reverse_dataset(context: SiteContext) -> dict[str, object]:
                 "against typical market moves of the same length; larger is more extreme."
             ),
             "funding": (
-                "Funding terms are not part of severity: each funding point has its own "
+                "Funding terms are not part of severity: each funding point has a separate "
                 "least severe failing shock."
             ),
             "negligible": (
-                "A failure below one US dollar is shown as negligible and counted apart, but "
-                "remains a contractual failure."
+                "A failure below one US dollar is shown as a negligible failure and counted "
+                "apart, but remains a contractual failure."
             ),
         },
         "domain": domain_block(context, found),
@@ -1060,13 +1061,24 @@ def domain_block(context: SiteContext, found: Sequence[Search]) -> dict[str, obj
     head = Source(context, HEADLINE)
     lattice = Source(context, LATTICE)
 
-    def directions(search: Search) -> dict[str, object]:
+    def directions(search: Search, part: str = "total") -> dict[str, object]:
         return _fig(
-            _int(_at(search.payload, "directions.total")),
+            _int(_at(search.payload, f"directions.{part}")),
             "count",
             search.file,
-            "payload.directions.total",
+            f"payload.directions.{part}",
         )
+
+    for search in (small, large):
+        parts = [
+            _int(_at(search.payload, f"directions.{k}")) for k in ("sobol", "axes", "diagonals")
+        ]
+        if sum(parts) != _int(_at(search.payload, "directions.total")):
+            raise SiteError(f"{search.file}: the direction counts do not add up to the total")
+    if [_int(_at(small.payload, f"directions.{k}")) for k in ("axes", "diagonals")] != [
+        _int(_at(large.payload, f"directions.{k}")) for k in ("axes", "diagonals")
+    ]:
+        raise SiteError("the two search sets differ in their single-factor and all-factor moves")
 
     def overstatement(search: Search) -> dict[str, object]:
         return _fig(
@@ -1091,11 +1103,20 @@ def domain_block(context: SiteContext, found: Sequence[Search]) -> dict[str, obj
                 ),
             ),
             para(
-                "Most searches try {small} directions of move; the named funding points of "
-                "the reference fund under the three selling policies with five-day phasing "
-                "try {large}.",
+                "Most searches try {small} directions of move: {smallSpread} spread evenly "
+                "over every combination of equity and interest-rate moves, plus {single} "
+                "along a single risk factor, up or down, and {joint} with all four risk "
+                "factors (three for interest rates, one for equities) moving by the same "
+                "standardised size, in every mix of up and down. The named funding points "
+                "of the reference fund under the three selling policies with five-day "
+                "phasing try {large}: {largeSpread} spread evenly plus the same {single} and "
+                "{joint}.",
                 small=directions(small),
                 large=directions(large),
+                smallSpread=directions(small, "sobol"),
+                largeSpread=directions(large, "sobol"),
+                single=directions(small, "axes"),
+                joint=directions(small, "diagonals"),
             ),
             para(
                 "Between tried directions, the least severe shock found can overstate the "
@@ -1128,6 +1149,15 @@ def domain_block(context: SiteContext, found: Sequence[Search]) -> dict[str, obj
             "payload.domain.radius",
         ),
         "searches": head.fig(f"{LSS}.pooled_audit.searches", "count"),
+        "directions": {
+            name: {
+                "total": directions(search),
+                "spread": directions(search, "sobol"),
+                "singleFactor": directions(search, "axes"),
+                "allFactors": directions(search, "diagonals"),
+            }
+            for name, search in (("small", small), ("large", large))
+        },
     }
 
 
@@ -1526,8 +1556,8 @@ def audit_block(context: SiteContext, found: Sequence[Search]) -> dict[str, obje
                 "count",
             ),
             "statement": (
-                "At these waterfall funding points the least severe failure found is "
-                "negligible in size and no economically significant failure is stated. A "
+                "At these waterfall funding points the least severe failure found is a "
+                "negligible failure and no economically significant failure is stated. A "
                 "full scan stops at the first severity at which any direction fails, so no "
                 "economically significant failure further out was searched for. This is a "
                 "limit of these results, not a statement that none exists."
@@ -1636,7 +1666,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
             "paragraphs": [
                 para(
                     "A liquidity failure is a contractual payment or collateral delivery the "
-                    "fund cannot make in full at its deadline from resources already "
+                    "fund cannot make in full at the deadline from resources already "
                     "settled. The shortfall at that moment is the unmet amount."
                 ),
                 para(
@@ -1652,7 +1682,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
                 ),
                 para(
                     "A failure with an unmet amount below {threshold} (about one US dollar) "
-                    "is shown as negligible in size and counted apart. The contractual "
+                    "is shown as a negligible failure and counted apart. The contractual "
                     "definition of failure is unchanged.",
                     threshold=audit.fig("payload.repetition.numerical_unmet_below", "usd_m"),
                 ),
@@ -1727,7 +1757,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
                 para(
                     "Funding stress starts on day {onset} through six terms: overnight "
                     "rollover, repo haircut, uncommitted availability, term renewal, the "
-                    "independent amount multiplier and the standby limit. Their combinations "
+                    "independent amount multiplier and the standby limit. The combinations "
                     "give {points} funding points.",
                     onset=lattice.fig("onset_day", "days"),
                     points=head.fig(f"{LSS}.frontiers.waterfall.points", "count"),
@@ -1812,7 +1842,8 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
                 ),
                 para(
                     "The reverse stress view shows the least severe failing shock found by "
-                    "the search at its resolution, never a minimum or a guarantee. No failure "
+                    "the search at the search resolution, never a minimum or a guarantee. No "
+                    "failure "
                     "found within the searched range never means the fund cannot fail."
                 ),
             ],
@@ -1827,7 +1858,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
             "heading": "Limitations",
             "paragraphs": [
                 para(
-                    "The fund, its contracts, funding terms, liquidation costs, swap spread "
+                    "The fund, the contracts, funding terms, liquidation costs, swap spread "
                     "and credit terms are synthetic, and funding regimes carry no "
                     "likelihood. Only conditional failure rates for this fund are stated."
                 ),
@@ -1839,7 +1870,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
                 para(
                     "Leverage and cash effects are measured only under tightened and severe "
                     "funding in the rate-stressed market. Cases without failure cannot be "
-                    "ranked below their upper bound."
+                    "ranked below the upper bound."
                 ),
                 para(
                     "Contract-term effects are measured for two policies under two funding "
@@ -1880,7 +1911,8 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
             "paragraphs": [
                 para(
                     "Rebuild from the published records: every published result is rebuilt "
-                    "from the stored per-trial records alone and compared byte for byte. "
+                    "from the stored per-trial records alone and compared exactly, figure for "
+                    "figure. "
                     "Nothing is simulated again; this checks how each figure is derived."
                 ),
                 para(
@@ -1893,7 +1925,7 @@ def methodology_dataset(context: SiteContext) -> dict[str, object]:
                 ),
                 para(
                     "Agreement is exact on the type of computer that produced the records and "
-                    "within a stated numerical tolerance on others."
+                    "within a stated rounding margin on others."
                 ),
                 para(
                     "A complete recomputation of every trial and search was not performed. "
@@ -2023,7 +2055,8 @@ def not_computed_paragraphs(context: SiteContext) -> list[dict[str, object]]:
         ),
         "the arm runs on a paired sample": (
             "{n} figures of the optimising policy for a whole case, because that policy ran "
-            "on a weighted sample; changes are reported in its comparisons instead."
+            "on a weighted sample; changes are reported in the comparisons with that policy "
+            "instead."
         ),
         "the close-out period changes only": (
             "{n} figures of close-out period sensitivity in a case with no dealer default."
@@ -2033,12 +2066,12 @@ def not_computed_paragraphs(context: SiteContext) -> list[dict[str, object]]:
         ),
         "withdrawn": (
             "{n} figures of the first-order sizing estimate, withdrawn because no full "
-            "computation of their case was made."
+            "computation of the case was made."
         ),
     }
     out = [
         para(
-            "Every entry that was not computed is listed with its reason. These "
+            "Every entry that was not computed is listed with the reason. These "
             "combinations are shown as not computed and are not selectable as results."
         )
     ]
@@ -2075,7 +2108,7 @@ def corrections(context: SiteContext) -> list[dict[str, object]]:
             n=audit.fig("payload.repetition.searches_repeated", "count"),
         ),
         para(
-            "The optimising policy stayed on its declared weighted sample; extending a "
+            "The optimising policy stayed on the declared weighted sample; extending a "
             "comparison to every trial applies to contract terms only."
         ),
         para(
@@ -2092,6 +2125,28 @@ def corrections(context: SiteContext) -> list[dict[str, object]]:
             unconverged=head.fig(f"{LSS}.unconverged", "count"),
         ),
     ]
+
+
+def _file_format(url: str) -> str:
+    """Format of the data file a source address opens, from the file extension or the
+    ``filetype`` query; empty when neither names one."""
+    parts = urlsplit(url)
+    kinds = parse_qs(parts.query).get("filetype", [])
+    suffix = parts.path.rsplit("/", 1)[-1].rpartition(".")[2] if "." in parts.path else ""
+    return (kinds[0] if kinds else suffix).upper()
+
+
+def _link(source: Mapping[str, object]) -> dict[str, object]:
+    """The provider's page address where the data manifest holds one, and a plain label of
+    what the data address opens: a data file to download, never a page."""
+    page = source.get("page_url")
+    kind = _file_format(_str(source.get("url")))
+    return {
+        "pageUrl": _str(page) if page else None,
+        "pageLabel": "Provider page" if page else None,
+        "urlKind": "data_file",
+        "urlLabel": f"Source data file ({kind})" if kind else "Source data file",
+    }
 
 
 def data_sources(context: SiteContext) -> list[dict[str, object]]:
@@ -2121,6 +2176,7 @@ def data_sources(context: SiteContext) -> list[dict[str, object]]:
                 "provider": _str(source.get("provider")),
                 "use": uses[key],
                 "url": _str(source.get("url")),
+                **_link(source),
                 "citation": _str(source.get("citation")),
                 "notice": _str(source.get("notice")),
                 "source": {"file": MANIFEST, "field": f"sources.{key}"},
@@ -2190,7 +2246,7 @@ def meta_dataset(context: SiteContext) -> dict[str, object]:
             "count": "Counts shown as 23 of 8,000.",
             "amount": "USD millions with the unit stated, such as USD 4.53m.",
             "interval": "Intervals in square brackets after the estimate.",
-            "noFailure": "Zero events shown as no failure observed with its one-sided bound.",
+            "noFailure": "Zero events shown as no failure observed with the one-sided bound.",
         },
         "statements": {
             "synthetic": (
@@ -2201,7 +2257,7 @@ def meta_dataset(context: SiteContext) -> dict[str, object]:
             "horizon": "Horizon: 30 business days from 2 January 2026.",
             "currency": "Amounts in USD millions unless stated.",
             "conditioning": (
-                "Every figure depends on the fund, its funding regime, market regime and "
+                "Every figure depends on the fund, funding regime, market regime and "
                 "policy; no unconditional likelihood of failure is stated."
             ),
             "failure": (

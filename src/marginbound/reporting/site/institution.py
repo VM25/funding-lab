@@ -113,7 +113,7 @@ POLICY_TEXT: Final[Mapping[str, tuple[str, str]]] = {
         "the lender is due, then sells equities within the daily limit.",
     ),
     "buffer": (
-        "Acts as Waterfall and also restores free cash to its opening level by selling, "
+        "Acts as Waterfall and also restores free cash to the opening level by selling, "
         "borrowing only what sales cannot cover in time.",
         "Sells in the Waterfall order to rebuild the cash buffer and borrows only what sales "
         "cannot cover in time.",
@@ -221,7 +221,7 @@ TRADES: Final[Mapping[tuple[str, str], str]] = {
 }
 
 NOT_RUN: Final = (
-    "Not computed: this combination of fund, funding and market conditions was not run. "
+    "Not computed: this combination of fund, funding and market conditions was not modelled. "
     "Nothing is estimated or filled in."
 )
 NOT_RUN_OPTIMISING: Final = (
@@ -235,6 +235,22 @@ WEIGHTED: Final = (
     "sample."
 )
 SAMPLED_PAIRS: Final = "Estimated on a targeted sample of paired trials with sampling weights."
+NONE_EVERY_PUBLISHED: Final = (
+    "No failure observed on any trial of this case; the upper end is the one-sided 95% bound "
+    "for zero failures published in the record of the case."
+)
+NONE_EVERY_COUNTED: Final = (
+    "No failure observed on any trial of this case; the upper end is the one-sided 95% bound "
+    "that follows from the published count of trials."
+)
+NONE_SAMPLED_PUBLISHED: Final = (
+    "Observed on a sample of the trials of this case; the upper end is the one-sided 95% "
+    "bound published in the record of the case for the weighted sample."
+)
+NONE_SAMPLED: Final = (
+    "Observed on a sample of the trials of this case; no bound is published for a sample of "
+    "this kind."
+)
 UNDERFLOW: Final = "Below the smallest value reported: effectively zero."
 REPLAYED: Final = (
     "Day-by-day ledger recomputed from the published flat-market case; the outcome matches "
@@ -250,13 +266,14 @@ CONDITIONING: Final = (
     "stated."
 )
 FAILURE_DEFINITION: Final = (
-    "A liquidity failure is the first contractual payment or delivery not met in full at its "
+    "A liquidity failure is the first contractual payment or delivery not met in full at the "
     "deadline. Insolvency, a NAV at or below zero, is recorded separately and is not a "
     "liquidity failure."
 )
 NUMERICAL_DEFINITION: Final = (
-    "A failure with an unmet amount below about one US dollar is counted apart from "
-    "economically significant failures; both are failures under the contract."
+    "A failure with an unmet amount below about one US dollar is a negligible failure and is "
+    "counted apart from economically significant failures; both are failures under the "
+    "contract."
 )
 
 Json = object
@@ -364,6 +381,11 @@ def _estimate(
     status = "computed"
     if count == 0 and item.get("one_sided") is True:
         status = "no_failure_observed"
+        if total is None and item.get("included") is not None:
+            # A weighted estimate publishes the trials it is taken over as ``included``.
+            total = _int(item["included"])
+            counted = "The trial count is the published field included beside the estimate."
+            note = counted if note is None else f"{note} {counted}"
     return figure(
         value,
         unit,
@@ -1008,7 +1030,7 @@ def _standby_terms(context: SiteContext) -> dict[str, object]:
         "settlement_time": _clock(context, file, "standby.settlement_time"),
         "ends_when": (
             "The commitment ends permanently if NAV falls below the floor, a liquidity failure "
-            "occurs, anything is overdue to the lender or any obligation is past its deadline."
+            "occurs, anything is overdue to the lender or any obligation is past the deadline."
         ),
     }
 
@@ -1441,6 +1463,99 @@ def _variant_key(entry: Mapping[str, Json]) -> str:
     return variant
 
 
+def _case_record(context: SiteContext, contrast: str, side: str) -> Mapping[str, Json] | None:
+    """Published failure-incidence entry of the case of one arm of a paired contrast, found
+    in the claim register by the first sixteen digits of that arm's hash in the contrast
+    key; None when the register holds no reported entry for it. The entry of a case run on
+    every trial is returned under ``failure_incidence`` and that of a sampled case under
+    ``weighted_incidence``."""
+    hashes = dict(part.split("=", 1) for part in contrast.split("|")[1:] if "=" in part)
+    digest = hashes.get(side)
+    if digest is None:
+        return None
+    wanted = f"cells/{digest[:16]}#failure_incidence"
+    for item in _sequence(_at(context.load(FAILURE_RECORD), "payload.claims")):
+        claim = _mapping(item)
+        if claim.get("artefact") != wanted or claim.get("status") != "reported":
+            continue
+        value = _mapping(claim["value"])
+        if "weighted_incidence" in value:
+            return {"weighted_incidence": value["weighted_incidence"]}
+        return {"failure_incidence": value}
+    return None
+
+
+def _arm_incidence(
+    context: SiteContext,
+    entry: Mapping[str, Json],
+    path: str,
+    side: str,
+    *,
+    every: bool,
+) -> dict[str, object]:
+    """Failure incidence of one arm of a paired contrast (``side`` is ``base`` or ``other``)
+    as a share of the pairs. With no failing pair, ``no_failure_observed`` with zero events
+    and the pairs as trials: on every trial of the case, the one-sided 95% bound the case
+    record publishes for zero events (or, with no such record, the exact bound from the
+    count); on a sample, the bound the case record publishes for its weighted incidence, or
+    none."""
+    group, kind = path.rsplit(".", 1)[-1], "contractual"
+    if group == "economic_failure":
+        kind = "economic"
+    record = _mapping(entry[group])
+    pairs = _int(record["n_pairs" if every else "sampled_pairs"])
+    field = f"{path}.{side}_rate"
+    rate = _number(record[f"{side}_rate"])
+    if rate != 0.0:
+        return _read(context, HEADLINE, field, "share", trials=pairs)
+    events = _int(record[f"{side}_only"]) + _int(record["both"])
+    if events != 0:
+        raise SiteError(f"{HEADLINE}: {field} is zero with {events} failing pairs")
+    aggregate = _case_record(context, _text(entry["contrast"]), side)
+    upper: float | None = None
+    if every:
+        incidence = None if aggregate is None else aggregate.get("failure_incidence")
+        published = _mapping(incidence) if isinstance(incidence, Mapping) else None
+        if (
+            published is not None
+            and _number(published.get("resolution_bound")) is not None
+            and _mapping(published[kind]).get("events") == 0
+            and _mapping(published[kind]).get("trials") == pairs
+        ):
+            upper, note = _number(published["resolution_bound"]), NONE_EVERY_PUBLISHED
+        else:
+            upper, note = 1.0 - 0.05 ** (1.0 / pairs), NONE_EVERY_COUNTED
+    else:
+        weighted = None if aggregate is None else aggregate.get("weighted_incidence")
+        sample = (
+            _mapping(_mapping(weighted)[kind])
+            if isinstance(weighted, Mapping) and kind in weighted
+            else None
+        )
+        if (
+            sample is not None
+            and sample.get("events") == 0
+            and sample.get("one_sided") is True
+            and sample.get("included") == pairs
+            and _number(sample.get("upper")) is not None
+        ):
+            upper, note = _number(sample["upper"]), NONE_SAMPLED_PUBLISHED
+        else:
+            note = NONE_SAMPLED
+    return figure(
+        0.0,
+        "share",
+        HEADLINE,
+        field,
+        status="no_failure_observed",
+        lower=None if upper is None else 0.0,
+        upper=upper,
+        events=0,
+        trials=pairs,
+        note=note,
+    )
+
+
 def _contract_terms(context: SiteContext) -> list[dict[str, object]]:
     """Every published contract-term contrast: the failure incidence of the reference terms
     and of the variant on the same trials, and the change with its interval."""
@@ -1461,7 +1576,7 @@ def _contract_terms(context: SiteContext) -> list[dict[str, object]]:
         every = "difference" in failure
         if every:
             pairs = _int(failure["n_pairs"])
-            reference = _read(context, HEADLINE, f"{base}.failure.base_rate", "share", trials=pairs)
+            reference = _arm_incidence(context, entry, f"{base}.failure", "base", every=True)
             change_field = "difference"
         else:
             pairs = _int(failure["sampled_pairs"])
@@ -1486,21 +1601,23 @@ def _contract_terms(context: SiteContext) -> list[dict[str, object]]:
                 "policy": _labelled(policy, POLICIES),
                 "every_trial": every,
                 "reference_incidence": reference,
-                "variant_incidence": _read(
-                    context, HEADLINE, f"{base}.failure.other_rate", "share", trials=pairs
+                "variant_incidence": _arm_incidence(
+                    context, entry, f"{base}.failure", "other", every=every
                 ),
                 "variant_economic_incidence": None
                 if _number(_mapping(entry["economic_failure"])["other_rate"])
                 == _number(failure["other_rate"])
-                else _read(
-                    context,
-                    HEADLINE,
-                    f"{base}.economic_failure.other_rate",
-                    "share",
-                    trials=pairs,
+                else _arm_incidence(
+                    context, entry, f"{base}.economic_failure", "other", every=every
                 ),
                 "change": change,
                 "p_value_adjusted": _p_value(context, HEADLINE, f"{base}.p_value_holm"),
+                "pairs": _read(
+                    context,
+                    HEADLINE,
+                    f"{base}.failure.{'n_pairs' if every else 'sampled_pairs'}",
+                    "count",
+                ),
             }
         )
     return rows
@@ -1750,9 +1867,22 @@ def _terminal_rows(context: SiteContext) -> list[dict[str, object]]:
                         context, HEADLINE, f"{base}.net_of_last_day_financing"
                     ),
                     "total_cost": costs[(*key, policy)],
+                    "terminal_free_cash_trials": _trials(context, HEADLINE, f"{base}.gross"),
+                    "terminal_free_cash_net_trials": _trials(
+                        context, HEADLINE, f"{base}.net_of_last_day_financing"
+                    ),
                 }
             )
     return rows
+
+
+def _trials(context: SiteContext, file: str, path: str) -> dict[str, object]:
+    """The number of trials a published mean is taken over, as a figure of its own; not
+    applicable when the record publishes no mean there."""
+    found = _at(context.load(file), path)
+    if found is None or _mapping(found).get("n_paths") is None:
+        return figure(None, "count", file, path, status="not_applicable", note=NO_SURVIVOR)
+    return _read(context, file, f"{path}.n_paths", "count")
 
 
 def _difference(file: str, base: str, entry: Mapping[str, Json], unit: str) -> dict[str, object]:
@@ -1781,13 +1911,15 @@ def _arms(
     unit: str,
 ) -> dict[str, object]:
     value = _number(entry["base_value"])
+    trials = _read(context, file, f"{base}.n_pairs", "count")
     if value is None:
         status = figure(None, unit, file, f"{base}.base_value", status="not_applicable")
-        return {"base": status, "other": status, "difference": status}
+        return {"base": status, "other": status, "difference": status, "trials": trials}
     return {
         "base": _read(context, file, f"{base}.base_value", unit, trials=pairs),
         "other": _read(context, file, f"{base}.other_value", unit, trials=pairs),
         "difference": _difference(file, base, entry, unit),
+        "trials": trials,
     }
 
 
@@ -1874,8 +2006,8 @@ def _optimising_differences(context: SiteContext) -> list[dict[str, object]]:
                         HEADLINE,
                         f"{cells[(*key, _text(entry['base_policy']))].path}.failure_incidence",
                     ),
-                    "other": _read(
-                        context, HEADLINE, f"{base}.failure.other_rate", "share", trials=pairs
+                    "other": _arm_incidence(
+                        context, entry, f"{base}.failure", "other", every=False
                     ),
                     "difference": figure(
                         _number(failure["change"]),

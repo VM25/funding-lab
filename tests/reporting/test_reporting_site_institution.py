@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,11 @@ pytestmark = [
 ]
 
 DASHES = ("\u2013", "\u2014")
+FAILURE_INCIDENCE = re.compile(
+    r"(?:^|\.)(?:failure|economic_failure|numerical_failure)\.(?:base|other)_rate$"
+    r"|failure_incidence|weighted_incidence|\.value\.(?:contractual|economic)$"
+)
+"""Cited fields of a share of failing trials (not a difference, a p-value or another share)."""
 
 
 @pytest.fixture(scope="module")
@@ -141,6 +147,22 @@ def test_resilience_matches_the_published_counts(built: dict[str, Any]) -> None:
         for item in normal["policies"]
         if item["policy"]["key"] != "rolling_horizon"
     )
+    unstressed = next(
+        item
+        for item in reference["resilience"]
+        if item["funding"]["key"] == "normal" and item["market"]["key"] == "full"
+    )
+    optimising = next(
+        item["incidence"]
+        for item in unstressed["policies"]
+        if item["policy"]["key"] == "rolling_horizon"
+    )
+    assert optimising["status"] == "no_failure_observed"
+    assert (optimising["events"], optimising["trials"]) == (0, 300)
+    assert optimising["upper"] == pytest.approx(1 - 0.05 ** (1 / 300))
+    for item in _figures(built):
+        if item["status"] == "no_failure_observed":
+            assert item.get("events") == 0 and item.get("trials"), item["source"]
     computed = sum(
         row["computed"]
         for configuration in built["institution"]["configurations"]
@@ -199,10 +221,47 @@ def test_drivers_and_policy_comparison(built: dict[str, Any]) -> None:
     assert len(built["collateral"]["optimising"]) == 12
 
 
+def test_zero_failure_incidence_reads_no_failure_observed(built: dict[str, Any]) -> None:
+    zero = [
+        item
+        for item in _figures(built)
+        if item["unit"] == "share"
+        and item["value"] == 0
+        and FAILURE_INCIDENCE.search(item["source"]["field"])
+    ]
+    assert len(zero) >= 36
+    for item in zero:
+        assert item["status"] == "no_failure_observed", item["source"]
+        assert item["events"] == 0 and item["trials"] > 0, item["source"]
+    terms = built["funding"]["contract_terms"]
+    for index, field, trials, upper in (
+        (11, "variant_incidence", 1500, 0.002652846942858611),
+        (17, "variant_incidence", 1500, 0.002652846942858611),
+        (23, "variant_incidence", 1500, 0.002652846942858611),
+        (35, "variant_incidence", 8000, 0.00037439643035241943),
+        (41, "variant_incidence", 8000, 0.00037439643035241943),
+        (47, "variant_incidence", 8000, 0.00037439643035241943),
+        (51, "reference_incidence", 8000, 0.00037439643035241943),
+    ):
+        item = terms[index][field]
+        assert item["source"]["field"].startswith(f"payload.contract_terms.contrasts[{index}]")
+        assert item["status"] == "no_failure_observed"
+        assert (item["value"], item["events"], item["trials"]) == (0.0, 0, trials)
+        assert item["upper"] == pytest.approx(upper)
+        assert terms[index]["every_trial"] is (trials == 8000)
+    for index in (9, 10, 11):
+        other = built["collateral"]["optimising"][index]["failure"]["other"]
+        assert other["source"]["field"] == f"payload.optimised_policy[{index}].failure.other_rate"
+        assert other["status"] == "no_failure_observed"
+        assert (other["value"], other["events"], other["trials"]) == (0.0, 0, 300)
+        assert other["upper"] == pytest.approx(1 - 0.05 ** (1 / 300))
+        assert other["note"].startswith("Observed on a sample of the trials of this case")
+
+
 def test_build_is_deterministic(built: dict[str, Any]) -> None:
     context = SiteContext(ROOT)
     again = {name: build(context) for name, build in DATASETS.items()}
     for name, value in built.items():
         first = json.dumps(value, sort_keys=True, separators=(",", ":"))
         assert first == json.dumps(again[name], sort_keys=True, separators=(",", ":"))
-        assert len(first) < 410_000, name
+        assert len(first) < 440_000, name
