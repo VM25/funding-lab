@@ -1,0 +1,1 @@
+{"envelope":1,"kind":"catalogue_replicate","payload":{"cells":10080,"differing":[],"identical":10080,"statement":"every catalogue scenario computed twice gave byte-identical results"},"payload_sha256":"e9de61c4b34dc4834a747f361203dae6322a7686a4eb90dd5f9c963703676719","run_id":"a1bae5d161c99ec686822fd3cfda874e5961654dc37f48e95f557d581d66229e","schema_version":1}
