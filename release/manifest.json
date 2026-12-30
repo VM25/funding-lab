@@ -6041,9 +6041,9 @@
       "sha256": "928450dcfbdcea5babc3bc9d5e30dc5d2a810055f8ce5c8c0d3d154cc91d1ac1"
     },
     {
-      "bytes": 9483,
+      "bytes": 9677,
       "path": "frontend/tests/presentation/standing.spec.ts",
-      "sha256": "3784a4f2dded33bc4803d2926c5b458d50781e820981f38ca48cb4b84d98e804"
+      "sha256": "131c675a831b98491928e85740c0485146725a0736c202b6d958993ecee60866"
     },
     {
       "bytes": 564,
@@ -7858,6 +7858,6 @@
   },
   "requires_python": ">=3.12",
   "schema_version": 1,
-  "total_bytes": 124680461,
-  "tree_sha256": "6d5e6e23127592b3705eea29533b45929cae03546d10fe75e0847b6bbaeb2fc2"
+  "total_bytes": 124680655,
+  "tree_sha256": "dd897fac9bc144ba49292749e1024a5881acf4ad14cffdbff827ee0138f8631d"
 }

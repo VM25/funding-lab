@@ -58,7 +58,9 @@ for (const route of ROUTES) {
     });
     page.on("request", (r) => {
       const u = new URL(r.url());
-      if (u.hostname !== "localhost" && u.hostname !== "127.0.0.1") external.push(r.url());
+      // Requests to the site's own host (local or deployed) are not outside requests.
+      const own = new URL(process.env.SITE_URL ?? "http://localhost:5173").hostname;
+      if (u.hostname !== own && u.hostname !== "localhost" && u.hostname !== "127.0.0.1") external.push(r.url());
     });
 
     await page.goto(route);
