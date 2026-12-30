@@ -1,5 +1,6 @@
 /*
-  Swatch: a small state key placed before a direct label, never on its own.
+  Swatch: a small state key placed directly before a label in running text or a table, never on
+  its own and never as a row of coloured dots. Pledged is hatched; not computed is outlined.
   <Swatch state="pledged" /> Pledged collateral
   States: "free" | "pledged" | "owed" | "fail" | "none"
 */

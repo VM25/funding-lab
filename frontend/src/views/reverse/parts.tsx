@@ -1,111 +1,84 @@
 /*
-  Small parts shared inside the reverse stress view:
-    severityColour   the shared heat-grid ramp (darker vermilion = a smaller failing shock)
-    Mark             one result drawn as a square, with a distinct treatment per outcome
-    MarkKeys         the key naming every treatment in words
-    OutOf            "23 of 192" for a count figure, carrying its source attributes
-    Para             a dataset sentence with its {name} figures rendered through Num
+  Small parts shared inside the reverse stress view.
+    OutcomeSwatch  one search result as a small square, drawn exactly as the map draws it
+    OutOf          "53 of 192" for a count figure, carrying its source attributes
+    Para           a dataset sentence with its {name} figures rendered through Num
+    SeverityStrip  where one severity sits on the searched range, beside the policy median
 */
-import type { CSSProperties, ReactNode } from "react";
+import { useId } from "react";
 import type { Figure } from "../../data/core";
 import type { Paragraph } from "../../data/reverse";
 import { Num, formatOutOf, formatSeverity, sourceAttrs } from "../../ui";
-import type { CellKind } from "./model";
+import { stepOf, type Kind } from "./model";
 
-/* Same ramp as the shared heat grid (tokens --severity-dark to --severity-light), so severity
-   reads the same across views. A colour-mix fill, since tokens cannot enter a d3 colour scale. */
-function severityFill(t: number): string {
-  const p = Math.round(Math.min(1, Math.max(0, t)) * 1000) / 10;
-  return `color-mix(in srgb, var(--severity-dark), var(--severity-light) ${p}%)`;
-}
-
-export type Ramp = { colour: (v: number) => string; light: (v: number) => boolean; lo: number; hi: number };
-
-export function makeRamp(lo: number, hi: number): Ramp {
-  const t = (v: number) => (hi > lo ? (v - lo) / (hi - lo) : 0);
-  return { colour: (v) => severityFill(t(v)), light: (v) => t(v) < 0.55, lo, hi };
-}
-
-export const KIND_LABEL: Record<CellKind, string> = {
-  severity: "Least severe failing shock found",
-  flat: "Fails with no market shock",
-  negligible: "Negligible failure only, below one US dollar",
-  unconverged: "Search did not settle",
-  "none-found": "No failure found within the searched range",
-  "not-computed": "Not computed",
-};
-
-type MarkProps = {
-  kind: CellKind;
-  ramp?: Ramp;
-  figure?: Figure;
-  size?: number;
-  /** Fill the parent instead of a fixed size. */
-  fill?: boolean;
-  className?: string;
-};
-
-/** A result as a square. Severity carries a ramp colour; every other outcome has its own pattern. */
-export function Mark({ kind, ramp, figure, size = 14, fill = false, className }: MarkProps) {
-  const v = figure?.value ?? null;
-  const style: CSSProperties = fill ? {} : { width: size, height: size };
-  if (kind === "severity" && ramp && v !== null) style.background = ramp.colour(v);
+/** A result square in the map's own treatment: ramp step, flat bar, ring and point, hatch or dashed outline. */
+export function OutcomeSwatch({ kind, severity, size = 14 }: { kind: Kind; severity?: Figure; size?: number }) {
+  const id = useId().replace(/[^a-zA-Z0-9]/g, "");
+  const s = size;
+  const step = kind === "failure_found" && severity?.value != null ? stepOf(severity.value) : 4;
+  let mark;
+  switch (kind) {
+    case "failure_found":
+      mark = <rect className={`mbc-bm-fill is-step-${step}`} width={s} height={s} rx={2} />;
+      break;
+    case "flat_path_failure":
+      mark = (
+        <>
+          <rect className="mbc-bm-fill is-flat" width={s} height={s} rx={2} />
+          <line className="mbc-bm-flatbar" x1={s * 0.26} x2={s * 0.74} y1={s / 2} y2={s / 2} />
+        </>
+      );
+      break;
+    case "numerical_only":
+      mark = (
+        <>
+          <rect className="mbc-bm-neg" x={1} y={1} width={s - 2} height={s - 2} rx={2} />
+          <circle className="mbc-bm-negdot" cx={s / 2} cy={s / 2} r={Math.max(1.6, s * 0.12)} />
+        </>
+      );
+      break;
+    case "unconverged":
+      mark = (
+        <>
+          <defs>
+            <pattern id={`h${id}`} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" x2="0" y1="0" y2="4" className="reverse-hatch" />
+            </pattern>
+          </defs>
+          <rect className="mbc-bm-unsettled" width={s} height={s} rx={2} />
+          <rect width={s} height={s} rx={2} fill={`url(#h${id})`} />
+        </>
+      );
+      break;
+    case "no_failure_found":
+      mark = <rect className="mbc-bm-fill is-step-5" width={s} height={s} rx={2} />;
+      break;
+    default:
+      mark = <rect className="mbc-bm-none" x={0.75} y={0.75} width={s - 1.5} height={s - 1.5} rx={2} />;
+  }
   return (
-    <span className={`reverse-mark reverse-mark--${kind}${className ? ` ${className}` : ""}`} style={style} aria-hidden="true">
-      {kind === "flat" && (
-        <svg width="100%" height="100%" focusable="false">
-          <rect width="100%" height="100%" fill="url(#mb-fail-flat)" />
-        </svg>
-      )}
-      {kind === "unconverged" && (
-        <svg width="100%" height="100%" focusable="false">
-          <rect width="100%" height="100%" fill="url(#mb-hatch-none)" />
-        </svg>
-      )}
-    </span>
-  );
-}
-
-export function MarkKeys({ ramp, lo, hi, kinds, extra }: { ramp?: Ramp; lo?: Figure; hi?: Figure; kinds: CellKind[]; extra?: ReactNode }) {
-  return (
-    <ul className="reverse-keys">
-      {kinds.map((k) =>
-        k === "severity" && ramp && lo && hi ? (
-          <li key={k} className="reverse-keys__item">
-            <span className="reverse-keys__ramp" aria-hidden="true">
-              {[0, 1, 2, 3].map((i) => (
-                <span key={i} style={{ background: ramp.colour(ramp.lo + ((ramp.hi - ramp.lo) * i) / 3) }} />
-              ))}
-            </span>
-            <span>
-              {KIND_LABEL.severity}, severity <Num figure={lo} /> to <Num figure={hi} />; darker is a smaller shock
-            </span>
-          </li>
-        ) : k === "severity" ? null : (
-          <li key={k} className="reverse-keys__item">
-            <Mark kind={k} />
-            <span>{KIND_LABEL[k]}</span>
-          </li>
-        ),
-      )}
-      {extra}
-    </ul>
+    <svg className="reverse-swatch" width={s} height={s} viewBox={`0 0 ${s} ${s}`} aria-hidden="true" focusable="false">
+      {mark}
+    </svg>
   );
 }
 
 /** A count figure shown as "events of trials", for example "53 of 192". */
-export function OutOf({ figure }: { figure: Figure }) {
-  if (figure.events === undefined || figure.trials === undefined || figure.status !== "computed") return <Num figure={figure} />;
+export function OutOf({ figure, noun }: { figure: Figure; noun?: string }) {
+  if (figure.events === undefined || figure.trials === undefined || figure.status !== "computed") {
+    return (
+      <>
+        <Num figure={figure} />
+        {noun ? ` ${noun}` : ""}
+      </>
+    );
+  }
   return (
-    <span className="mb-n mb-n--body" {...sourceAttrs(figure)}>
+    <span className="mb-n mb-n--body" {...sourceAttrs(figure, "count")}>
       <span className="mb-n__value">{formatOutOf(figure.events, figure.trials)}</span>
+      {noun ? ` ${noun}` : ""}
     </span>
   );
-}
-
-/** Severity with one decimal, for the cells of the map. */
-export function shortSeverity(figure: Figure | undefined): string {
-  return figure?.value != null ? formatSeverity(figure.value, 1) : "";
 }
 
 /** A dataset sentence; each {name} is replaced by its figure through Num. */
@@ -121,5 +94,34 @@ export function Para({ paragraph, className, inline = false }: { paragraph: Para
         return <Num key={i} figure={figure} bare={figure.unit === "days"} digits={figure.unit === "share" ? 1 : undefined} />;
       })}
     </Tag>
+  );
+}
+
+/**
+  The searched range as a short rule from zero to its edge, with this point's severity marked in
+  ember and the policy median as a bone tick. Gives one severity figure its context.
+*/
+export function SeverityStrip({ value, median, radius, label }: { value: Figure; median?: Figure; radius: Figure; label: string }) {
+  const max = radius.value ?? 8;
+  const at = (v: number) => `${Math.max(0, Math.min(1, v / max)) * 100}%`;
+  const v = value.value;
+  const m = median?.status === "computed" ? median.value : null;
+  return (
+    <div className="reverse-strip" role="img" aria-label={label}>
+      <div className="reverse-strip__rail">
+        {m !== null && median && (
+          <span className="reverse-strip__median" style={{ left: at(m) }} {...sourceAttrs(median)}>
+            <span className="reverse-strip__mlabel">median</span>
+          </span>
+        )}
+        {v !== null && <span className={`reverse-strip__point${value.status === "unconverged" ? " is-unsettled" : ""}`} style={{ left: at(v) }} {...sourceAttrs(value)} />}
+      </div>
+      <div className="reverse-strip__ends" aria-hidden="true">
+        <span className="mb-figure">0</span>
+        <span>
+          searched up to <span className="mb-figure" {...sourceAttrs(radius)}>{formatSeverity(max, 0)}</span>
+        </span>
+      </div>
+    </div>
   );
 }

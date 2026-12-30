@@ -1,168 +1,211 @@
-# Shared parts: usage notes for view builders
+# Component kit: usage for view builders
 
-Open `/_system` in the dev server to see every part below with sample values. That page is
-not linked from navigation and carries `noindex`.
-
-Each view lives in `src/views/<name>/index.tsx` and default-exports one component. Change only
-your own folder. Add view-local styles as `src/views/<name>/<name>.css` imported by the view,
-prefixed with the view name (`.funding__...`). Do not edit `src/ui`, `src/charts`, `src/app`
-or `src/styles`; ask for a change instead.
-
-## Page pattern
+Every component is exported from `src/ui/index.ts`. In a view folder:
 
 ```tsx
-import { SelectionBar, useSelection, type Availability } from "../../app/selection";
-import { useDataset } from "../../data/core";
-import { DatasetGate, Num, Statement, Band, Notice } from "../../ui";
-import { IntervalDotPlot } from "../../charts";
-
-export default function FundingView() {
-  const state = useDataset<FundingData>("funding");
-  const { selection } = useSelection();
-  return (
-    <div className="mb-page">
-      <DatasetGate state={state} shape="statement">
-        {(data) => (
-          <>
-            <Statement
-              question="Which funding terms cause a missed payment?"
-              controls={<SelectionBar availability={(s) => hasResult(data, s)} dims={["fund", "funding", "policy"]} />}
-              answer={<Num figure={pick(data, selection)} size="poster" count />}
-              caption="of trials end in a missed payment within the horizon"
-            />
-            <section className="mb-section">...</section>
-            <Band tone="field" label="Obligations">...</Band>
-          </>
-        )}
-      </DatasetGate>
-    </div>
-  );
-}
+import { Opening, Section, Metric, Comparison, Tally, Switch, Pick, Button, LinkButton, Scrubber,
+  DataTable, Disclosure, Note, Loading, Unavailable, Empty, LoadError, DatasetGate, Reveal,
+  Num, sourceAttrs, figureText, glossShare, formatUsdM, policyStroke, markerPath, POLICY_MARKER,
+  type Column } from "../../ui";
+import { useSelection, SelectionBar, conditionsText, nearestAvailable, type Selection } from "../../app/selection";
 ```
 
-Order on every view: the question as the heading, the selection bar, the answer as the largest
-thing on the page, then supporting breakdowns. Left aligned. Group with space, `Band` and the
-headroom line, never with boxes.
+The live gallery of every component with real figures is at `/_system` (source: `src/views/system/index.tsx`).
+Copy usage from there.
 
-Layout classes (base.css): `.mb-page` (view padding; bands inside break out to full bleed),
-`.mb-section`, `.mb-h2`, `.mb-h3`, `.mb-lede`, `.mb-small`, `.mb-stack` (vertical gap, set
-`--stack-gap`), `.mb-split` (7:4 asymmetric two columns from 900px, one column below),
-`.mb-visually-hidden`, `.mb-button` plus `.mb-press` (press feedback).
+## Rules in brief
 
-## Figures: never type a number
+- One theme. Colour only from `src/styles/tokens.css`. Ember (`--ember`) means stress, shortfall, a missed
+  payment; also the single primary action and the current-view marker. Liquid (`--liquid`) means cash and
+  securities free to use. Everything else is a tint of bone: `--chart-ink-1` to `--chart-ink-4`.
+  Pledged collateral is hatched (`--hatch`, `.mb-hatch`, or an SVG pattern from `--hatch-*`).
+  Policies differ by dash and marker (`policyStroke`, `markerPath`, `POLICY_MARKER`), never by hue.
+  Reverse-stress severity: `--sev-1` (most fragile) to `--sev-5` (most resilient); text inside a cell
+  uses `--sev-N-text` on steps 1 to 3 only.
+- Type: Host Grotesk for all words. Martian Mono condensed (`.mb-figure`) only for numbers.
+- Never box content: no cards, panels, tiles or bordered containers. Group by space and alignment; a 1px
+  `--line` rule sparingly (`<Section rule>`). Controls share `--radius` (8px).
+- Every view opens with `<Opening>`: a question as h1 (two lines at most at desktop, at most 8 words),
+  at most 20 words of supporting text, and the answer as a real interactive visual in the first viewport.
+- Below: `<Section>`s, each doing one job, in different layout families (`aside`, `wide`, `stack`,
+  `split`). Do not repeat a family down a page. Section spacing is built in (`--section-gap`).
+- No eyebrows above headings, no section numbers, no decorative dots, no legend strips of coloured dots
+  (label charts directly), no scroll cues, no step labels.
+- Copy: no pronouns (we, our, you, it, its, they, their...), no software or research words (dataset,
+  simulation run, parameter, test, code...), no internal identifiers, no em or en dash characters,
+  headings at most 8 words, paragraphs at most about 30 words. Every result is modelled for a synthetic
+  institution. A liquidity failure is never insolvency. Reverse-stress results are the least severe failing
+  shock found by the search.
+- Traceability: every number is a dataset Figure rendered through `Num`, `Metric`, `Comparison`,
+  `DataTable` or an element carrying `{...sourceAttrs(figure)}`. Parts of a figure pass a part:
+  `sourceAttrs(fig, "count" | "interval" | "bound" | "gloss")`. Never type a result. Format only with
+  `format.ts`. Not computed reads "Not computed"; zero failures read "No failure observed" with the trial
+  count and upper bound; an unmet amount under USD 1 reads "Negligible failure" (`isNegligibleUnmet`,
+  `NEGLIGIBLE_TEXT`).
+- Motion: entrances are built into `Opening` and `Section` (via `Reveal`). State changes 200ms on
+  `--ease-out`. Buttons press to scale(0.97). Nothing loops. Under reduced motion only opacity changes.
+  Hover effects only inside `@media (hover: hover) and (pointer: fine)`.
 
-Every number comes from a dataset `Figure` and is rendered through `Num` (HTML) or, inside SVG,
-formatted with `formatValue` and tagged with `sourceAttrs(figure)`. `Num` writes
-`data-source-file`, `data-source-field`, `data-value` (unrounded) and `data-status`. A number
-that is not in a dataset is not shown, including in headings, readings and captions: build
-such sentences from figures with the formatters.
+## Opening
 
-`import { Num } from "../../ui"`
+```tsx
+<Opening
+  title="When does the fund miss a payment?"
+  lede="Failure incidence over 30 business days, by lender behaviour and policy."
+  conditions={<SelectionBar availability={available} />}
+  answer={<YourAnswerChart />}
+  actions={<LinkButton to="/reverse-stress">Reverse stress</LinkButton>}
+  aside={<Metric label="..." figure={fig} />}
+  layout="split"            // "split" (copy left 5/12, answer right 7/12) | "stack"
+/>
+```
+Classes: `.mb-opening`, `--split`, `--stack`, `__copy`, `__title`, `__lede`, `__actions`, `__aside`,
+`__answer`, `__conditions`.
 
-| Prop | Type | Default | Notes |
-|---|---|---|---|
-| figure | `Figure` | required | from `src/data/core.ts` |
-| size | `"body" \| "large" \| "poster"` | `"body"` | poster is the answer figure |
-| interval | boolean | false | adds "95% interval a to b" when lower and upper exist |
-| intervalLabel | string | "95% interval" | |
-| count | boolean | false | adds "23 of 8,000" when events and trials exist |
-| digits, suffix, signed, bare | | | passed to `formatValue` |
+## Section
 
-Status rendering: `computed` value; `no_failure_observed` "No failure observed" with "0 of N" and
-"upper bound x%"; `not_computed` outlined "Not computed"; `not_applicable` "Not applicable";
-`unconverged` "No settled result". `figureText(figure, opts)` gives the same as plain text for
-aria labels and SVG.
+```tsx
+<Section title="Who pays when a dealer defaults" reading="One sentence on what the content shows."
+  layout="aside" side={<Switch ... />} id="default-loss">
+  <YourChart />
+</Section>
+```
+Props: `title`, `reading?`, `layout?: "stack" | "aside" | "wide" | "split"`, `side?` (aside only),
+`rule?`, `reveal?` (default true), `id?`. `split` expects two children. Under 1024px `aside` stacks;
+under 768px `split` stacks. Classes: `.mb-section`, `--stack|--aside|--wide|--split|--rule`, `__grid`,
+`__head`, `__title`, `__reading`, `__side`, `__body`.
 
-Formatters (`src/ui/format.ts`, all exported from `../../ui`): `formatUsdM` ("USD 4.53m"),
-`formatShare` (fraction to "0.2875%", precision follows the source, capped by size),
-`formatPp` ("+0.80 pp", value already in points), `formatCount` ("8,000"), `formatOutOf`
-("23 of 8,000"), `formatDays` ("12 days"), `formatDay` ("Day 12"), `formatRatio`
-(`formatRatio(1.4, 1, "x")` "1.4x"), `formatSeverity` ("5.83"), `formatValue(value, unit, opts)`,
-`formatRange(lower, upper, unit, opts)` ("0.62 to 1.02 pp"), `UNIT_LABEL[unit]` for axis titles.
-Negative values use a typographic minus.
+## Metric, Comparison, Tally
 
-## Selection and availability
+```tsx
+<Metric label="Payment missed within 30 business days" figure={cell.failure.contractual} tally />
+<Metric size="lead" label="..." figure={fig} tally compare={<Comparison title="Other policies" items={items} />} />
+<Metric label="Lowest headroom, 1 trial in 20 ends lower" figure={cell.headroom.q05}
+  gloss="Lowest point of free cash less overdue payments" />
+<Metric label="Free cash at the close of day 5" figure={day.free_cash} tone="liquid" />
+```
+Props: `label`, `figure`, `gloss?: string | false` (auto for shares via `glossShare`), `detail?` (count
+and interval, default true), `tone?: "auto" | "stress" | "liquid" | "plain"`, `size?: "standard" |
+"lead"`, `tally?: boolean | 100 | 1000`, `visual?` (replaces the tally, e.g. a chart-kit TrialField),
+`compare?`, `note?`, `noneText?` (words when no event was observed, for a measure whose event is
+not a failure: `noneText="No insolvency observed"`), `digits`, `suffix`, `signed`.
+Statuses: computed (mono figure), "No failure observed" (words, with count and upper bound),
+"Not computed" (outlined, with `figure.note`), "Not applicable", "No settled result".
+Classes: `.mb-metric`, `--standard|--lead`, `--stress|--liquid|--plain`, `__label`, `__head`,
+`__figure`, `__words`, `__none`, `__gloss` (data-part gloss), `__detail` (data-part count, interval,
+bound), `__compare`, `__note`.
 
-`import { SelectionBar, useSelection, isAvailable, firstAvailable, DEFAULT_SELECTION, type Selection, type Availability } from "../../app/selection"`
+`<Comparison items={[{ label, figure, current?, id? }]} title? />` a quiet list, current item in full
+ink. Classes `.mb-compare`, `li.is-current`.
 
-- `useSelection()` returns `{ selection, setSelection(patch), search }`. The selection lives in
-  the query string (`?fund=&funding=&market=&policy=`) and is carried by the navigation links,
-  so it stays the same across views.
-- Slugs and labels are in `src/ui/labels.ts`: `FUNDS`, `FUNDING`, `MARKETS`, `POLICIES`, with
-  `fundLabel`, `fundingLabel`, `marketLabel`, `policyLabel`. Map dataset keys to these slugs in
-  the data module; never show a dataset key.
-- Default selection: reference fund, tightened funding, rate-stressed market, waterfall.
-- `<SelectionBar availability={fn} dims={[...]} label="..." />`. `availability(candidate)`
-  is called once per option with that option swapped into the current selection; return
-  false when the dataset has no result for it. Such options show "Not computed" and cannot be
-  chosen. Show only the dimensions the view varies (`dims`).
-- If the current selection itself has no result (arrived by a shared link), the bar says so;
-  the view shows `<Unavailable />` in place of the answer, or uses
-  `firstAvailable(selection, availability, dims)` to choose what to display. Never show a
-  substitute result as if it were the selected one.
+`<Tally figure={fig} per={1000 | 100} caption? />` one mark per 1,000 (or 100) outcomes: filled ember
+at the estimate, outlined ember up to the 95% upper end, quiet bone otherwise. `tallyCounts(fig, per)`
+gives the counts. Classes `.mb-tally`, `.mb-tally__m--fail|--partial|--bound|--bound-partial|--rest`.
 
-## Components (`import { ... } from "../../ui"`)
+`glossShare(fig, { noun })`: "about 1 in 5 trials", "fewer than 1 in 1,000 trials",
+"none in 8,000 trials; at most about 1 in 2,700", "every trial". Show with `sourceAttrs(fig, "gloss")`.
 
-- `Statement` `{ question, level?: 1|2, answer?, caption?, controls?, children?, id? }`. Question at most 8 words.
-- `Band` `{ tone?: "field"|"deep"|"ground"|"ink", as?, label?, labelledBy?, flush?, children }`. On `field` and `ink`, text, rules and keys switch to light values automatically.
-- `HeadroomLine` `{ above, below, label?, crossed?, aboveLabel?, belowLabel? }`. Resources above, obligations below; `crossed` turns the lower region to shortfall.
-- `Segmented` `{ legend, hideLegend?, name, value, options: {value,label,disabled?,note?}[], onChange }` (native radios).
-- `Select` `{ label, hideLabel?, value, options, onChange }` (native select; disabled options read "(Not computed)").
-- `DataTable` `{ caption, hideCaption?, columns: {key, header, align?, render?, num?}[], rows, rowKey, note? }`. First column is the row header; Figure cells render through `Num`; scrolls in its own focusable region; first column sticky under 768px.
-- `Disclosure` `{ summary, open?, children }`.
-- `Notice` `{ title?, tone?: "limit"|"fail"|"field", children }`. For limits and caveats beside the result.
-- `Placeholder` `{ shape?: "statement"|"chart"|"table"|"lines" }`, `Unavailable` `{ children? }`, `Empty` `{ children }`, `LoadError` `{ children? }`, `DatasetGate` `{ state, shape?, children: (data) => ReactNode }`.
-- `Swatch` `{ state: "free"|"pledged"|"owed"|"fail"|"none" }`, always followed by words.
-- Labels: `STATE_LABEL`, `FUNDS`, `FUNDING`, `MARKETS`, `POLICIES` and the label functions.
+## Conditions (shared selection)
 
-## Charts (`import { ... } from "../../charts"`)
+```tsx
+const { selection, setSelection, search } = useSelection();
+<SelectionBar availability={(s) => index.has(key(s))} dims={["funding", "market", "policy"]} />
+conditionsText(selection, dims)   // "Reference fund (...), tightened lending, rate-stressed market, waterfall policy"
+```
+Unchanged: URL query (`?fund=&funding=&market=&policy=`), `isAvailable`, `firstAvailable`,
+`nearestAvailable`. Options without results read "(Not computed)" and are disabled. A deep link to an
+uncomputed combination shows "Not computed for these conditions." and a button to the nearest computed
+conditions. Under 768px the bar folds to one plain-words line with a "Change" button.
+Classes: `.mb-conditions`, `__summary`, `__reading`, `__terms`, `__status`, `__way`, `.mb-term`.
 
-Every chart takes `title` and `reading` (one sentence saying what it shows), draws axes with
-units, labels series directly and offers a data table. Domains (horizon, maxima) come from data.
+## Switch and Pick
 
-- `ChartFrame` `{ title, reading, height?, margin?, minWidth?, table?, keys?, level?, children: (dims) => svg }` for anything custom. Below `minWidth` the chart scrolls inside a focusable region.
-- `IntervalDotPlot` `{ title, reading, rows: {key,label,policy?,figure}[], xLabel?, xMax?, scale?: "linear"|"sqrt", count?, digits?, table? }`. Incidence with intervals across policies; "No failure observed" draws a dashed line to the bound; "Not computed" an outlined empty row.
-- `ResourceBars` `{ title, reading, bars: {key,label,above: Segment[], below: Segment[]}[], yLabel?, lineLabel?, segmentLabels? }`, `Segment = {key,label,state,figure}`. Free solid, pledged hatched, obligations graphite, shortfall vermilion, all on the headroom line.
-- `DayTimeline` `{ title, reading, horizon, headroom: {day,figure}[], flows?: {day,inflow?,outflow?}[], deadlines?: {day,label}[], failureDay?, yLabel?, lineLabel? }`.
-- `SurvivalCurve` `{ title, reading, series: {policy,label?,points:{day,figure}[]}[], horizon, measure?: "surviving"|"failed", yDomain?, yLabel? }`.
-- `Distribution` `{ title, reading, bins: {x0,x1,figure}[], xUnit, xLabel?, yLabel?, threshold?, markers?: {label,figure}[] }`.
-- `HeatGrid` `{ title, reading, rows, cols, cells: {row,col,kind,figure?}[], rowTitle, colTitle, domain?, showValues? }`; kinds `"severity" | "flat" | "none-found" | "not-computed" | "unconverged"`. Keep column labels short.
-- `SmallMultiples` `{ items: {key,title?,content}[], label, minWidth? }`. Pass the same domain (for example `xMax`) to every panel.
-- Helpers: `AxisBottom`, `AxisLeft`, `HeadroomRule`, `PolicyMarker`, `MarkerPath`, `PolicyKey`, `StateKeys`, `POLICY_STYLE`, `STATE_FILL`. SVG patterns `url(#mb-hatch-pledged)`, `url(#mb-fail-flat)`, `url(#mb-hatch-none)` are defined once by the shell.
+```tsx
+<Switch legend="Lender behaviour" value={v} onChange={setV}
+  options={[{ value: "normal", label: "Normal" }, { value: "severe", label: "Severe", disabled: true }]} />
+<Pick label="Asset" value={v} onChange={setV} options={options} width="full" />
+```
+Switch: native radios; `hideLegend`, `name`, `stack?: "auto" | "always" | "never"`. Disabled options
+stay visible with "Not computed" (or `note`). Classes `.mb-seg`, `__track`, `__item`, `__label`,
+`__mark`, `__note`. Pick: native select; classes `.mb-select`, `--full`, `__box`, `__caret`.
+`ChoiceOption = { value, label, short?, disabled?, note? }`. Shared label class `.mb-control-label`.
 
-Policy series (hue, dash, marker): Never sells indigo solid circle; Waterfall plum long dash
-square; Buffer olive short dash diamond; Borrowed buffer blue dash-dot triangle; Optimising
-brown long-gap dash hollow ring. Use `POLICY_STYLE[policy]`, never new colours.
+## Button and LinkButton
 
-## Tokens (`src/styles/tokens.css`)
+```tsx
+<Button onClick={...}>Show all policies</Button>                 // variant "quiet" (default)
+<Button variant="primary">...</Button>                           // one per view at most
+<Button variant="plain">...</Button>
+<Button icon aria-label="Next day"><CaretRightIcon /></Button>
+<LinkButton to="/stress" variant="primary">Stress results</LinkButton>   // keeps ?selection
+<LinkButton href="https://github.com/VM25/funding-lab">Repository</LinkButton>
+```
+Classes `.mb-button`, `--primary|--quiet|--plain|--icon`.
 
-Colour: `--ground --ground-deep --ground-lift --ink --ink-soft --ink-muted --field --on-field
---on-field-soft --on-field-fail --state-free --state-free-text --state-pledged --state-owed
---state-fail --state-fail-text --state-fail-deep --state-none --headroom --rule --rule-soft
---focus --policy-never --policy-waterfall --policy-buffer --policy-borrowed --policy-optimising`.
-Use `--state-fail` only for shortfall, failure and the headroom line; use `--state-fail-text`
-for failure words on the ground. Type: `--font --width-expanded --width-wide --width-normal
---width-condensed --width-compressed --text-xs ... --text-2xl --text-poster --text-figure`.
-Space: `--space-1` to `--space-9`, `--gutter`, `--measure`, `--page-max`. Motion: `--ease-out
---dur-press --dur-state --dur-reveal`. Radius is 0 everywhere; no shadows, gradients or glows.
+## Scrubber
 
-Motion only to explain a change of selection or state: 150 to 250ms, transform and opacity,
-`var(--ease-out)`; hover styles inside `@media (hover: hover) and (pointer: fine)`; add
-`data-motion="move"` to anything that moves so reduced motion keeps only opacity.
+```tsx
+<Scrubber value={day} min={0} max={30} onChange={setDay}
+  markers={[{ day: 10, label: "Payment missed", tone: "stress" }]} />
+```
+Props: `value`, `onChange`, `min?`, `max?`, `label?` ("Business day"), `interval?` (ms per day, 450),
+`markers?`, `ticks?`. Arrow keys, Page Up/Down, Home, End; previous, play/pause, next. Play stops at the
+last day. Classes `.mb-scrubber`, `__controls`, `__readout`, `__rail`, `__thumb`, `__marker--stress`,
+`__ticks`.
 
-## Copy rules in brief
+## DataTable and Disclosure
 
-1. No pronouns: "The fund posts margin", "Select a policy".
-2. No engineering, software or research words: not "simulation run", "dataset", "parameter",
-   "algorithm", "validation", "test", "code", "JSON", "pipeline", "experiment". Say "trials" or
-   "simulated 30-day outcomes" (with the horizon from data). No equations or symbols.
-3. No internal identifiers: use the labels in `labels.ts` only.
-4. No mention of how the site or its figures were produced, of process, approvals or authorship; no marketing words or superlatives.
-5. Results are modelled, for a synthetic fund under stated assumptions. Zero failures is
-   "No failure observed" with its bound. A missed payment (liquidity failure) is never called
-   insolvency. Reverse stress gives "the least severe failing shock found by the search";
-   "No failure found within the searched range" is never "cannot fail". Not computed stays
-   "Not computed". Reproduction checks are sample-based.
-6. No em or en dashes. Real quotation marks. Units and horizon stated. Counts as "23 of 8,000".
-7. Headings at most 8 words, paragraphs about 40 words at most. No section numbers,
-   eyebrows, scroll cues, version labels or decorative dots.
+```tsx
+<Disclosure>                                    {/* summary defaults to "Exact figures" */}
+  <DataTable caption="Failure incidence by policy" hideCaption columns={cols} rows={rows} rowKey="key"
+    current={selection.policy} note="Shares of 8,000 trials." />
+</Disclosure>
+```
+`Column<Row> = { key, header, align?, render?, num? }`; Figure cells render through Num; columns of
+Figures right-align in mono. One rule under the header and one under the last row. First column sticky
+under 768px. The caption is a paragraph above the scroll region (it wraps within the visible width) and
+names the table and the region through `aria-labelledby`. Classes `.mb-table`, `__scroll`, `__caption`, `__note`, `tr.is-current`, `.is-num`;
+`.mb-disclosure`, `__summary`, `__caret`, `__body`.
+
+## Note
+
+```tsx
+<Note lead="Liquidity, not solvency">A payment can be missed while net asset value is positive.</Note>
+<Note tone="stress" lead="Every trial fails">...</Note>
+```
+Classes `.mb-note`, `--plain|--stress`, `__lead`.
+
+## States
+
+```tsx
+<DatasetGate state={useDataset<StressData>("stress")} shape="opening">{(data) => <View data={data} />}</DatasetGate>
+<Loading shape="opening" | "chart" | "metric" | "table" | "lines" />
+<Unavailable height={280}>No published result for these conditions.</Unavailable>
+<Empty>No failure to show for these conditions.</Empty>
+<LoadError />
+```
+`Placeholder` is another name for `Loading`. Classes `.mb-loading--*`, `.mb-unavailable`, `.mb-empty`,
+`.mb-loaderror`.
+
+## Reveal
+
+```tsx
+<Reveal>...</Reveal>                 // fades in once on entering the viewport
+<Reveal as="li" delay={0.05}>...</Reveal>
+```
+`enterProps(reduce, step)` gives the staggered entrance used by Opening, for a custom opening.
+
+## Charts: series and states
+
+```tsx
+<path d={d} fill="none" style={policyStroke(policy, policy === selection.policy)} />
+<path d={markerPath(POLICY_MARKER[policy], x, y)} fill="var(--series-on)" />
+```
+Tokens: `--series-on`, `--series-off`, `--series-width`, `--series-width-on`, `--dash-<policy>`,
+`--state-free|pledged|owed|fail`, `--chart-ink-1..4`, `--chart-grid`, `--chart-axis`, `--none-line`,
+`--none-dash`, `--hatch*`, `--sev-1..5`, `--sev-N-text`. `<Swatch state="pledged" />` is a key placed
+directly before a label in text or a table, never a legend strip.
+
+## Page container
+
+`.mb-page` gives the 82rem column with gutters, for content outside `Opening` and `Section`.

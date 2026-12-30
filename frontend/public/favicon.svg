@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges">
-  <!-- MarginBound mark: ground above the headroom line, the field below. Colours from tokens.css:
-       --ground #c7d9dc, --headroom #d8402a, --field #0f4a4f, --ink #0d2630. Square corners. -->
-  <rect width="32" height="32" fill="#0d2630"/>
-  <rect x="2" y="2" width="28" height="13" fill="#c7d9dc"/>
-  <rect x="2" y="15" width="28" height="4" fill="#d8402a"/>
-  <rect x="2" y="19" width="28" height="11" fill="#0f4a4f"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- MarginBound mark. Colours from tokens.css: --bg #1b1720, --ink #ede7de, --ember #e8895a. -->
+  <rect width="32" height="32" rx="7" fill="#1b1720"/>
+  <rect x="4" y="7" width="15" height="4" rx="1" fill="#ede7de"/>
+  <rect x="4" y="14" width="11" height="4" rx="1" fill="#ede7de" fill-opacity="0.62"/>
+  <rect x="4" y="21" width="24" height="4" rx="1" fill="#e8895a"/>
+  <rect x="21.5" y="4" width="1.75" height="24" fill="#ede7de" fill-opacity="0.62"/>
 </svg>

@@ -51,6 +51,28 @@ export async function open(page: Page, path: string) {
   await settle(page);
 }
 
+/**
+ * Scrolls the page through once, top to bottom, so every section and chart that reveals on
+ * scroll has revealed, waits for the entrances to finish, then returns to the top.
+ */
+export async function revealAll(page: Page) {
+  await page.evaluate(async () => {
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const step = Math.max(200, Math.floor(window.innerHeight * 0.6));
+    // The page may grow while it scrolls, so the bottom is read again on every step.
+    for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+      window.scrollTo({ top: y, behavior: "instant" });
+      await pause(60);
+    }
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+    await pause(60);
+  });
+  // Section entrances last 0.45s (plus up to 0.2s delay) and chart reveals 0.75s.
+  await page.waitForTimeout(1000);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.waitForTimeout(100);
+}
+
 export function slug(path: string) {
   return path === "/" ? "overview" : path.slice(1);
 }

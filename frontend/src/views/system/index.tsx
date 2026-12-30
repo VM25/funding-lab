@@ -1,434 +1,359 @@
 /*
-  Hidden reference page at /_system: every token, control, state and chart primitive with
-  sample values. Not linked from navigation; marked noindex. See src/ui/USAGE.md.
+  Hidden reference page at /_system (not in navigation, noindex). Every kit component with real
+  published figures, so each view can copy the usage. Nothing here is typed in: figures come from
+  the stress and funding datasets.
 */
-import { useState } from "react";
-import "./system.css";
-import { SelectionBar, useSelection } from "../../app/selection";
+import { ArrowRightIcon } from "@phosphor-icons/react";
+import { useEffect, useMemo, useState } from "react";
+import { useSelection, type Selection, SelectionBar } from "../../app/selection";
+import { useDataset } from "../../data/core";
+import type { FundingData } from "../../data/funding";
+import type { StressCell, StressData } from "../../data/stress";
 import {
-  DayTimeline,
-  Distribution,
-  HeatGrid,
-  IntervalDotPlot,
-  PolicyKey,
-  ResourceBars,
-  SmallMultiples,
-  StateKeys,
-  SurvivalCurve,
-} from "../../charts";
-import {
-  Band,
+  Button,
+  Comparison,
   DataTable,
+  DatasetGate,
   Disclosure,
   Empty,
-  HeadroomLine,
+  LinkButton,
+  Loading,
   LoadError,
-  Notice,
-  Num,
-  Placeholder,
+  Metric,
+  Note,
+  Opening,
+  Pick,
   POLICIES,
-  Segmented,
-  Select,
-  Statement,
+  POLICY_MARKER,
+  Scrubber,
+  Section,
+  Switch,
   Swatch,
+  Tally,
   Unavailable,
-  fundLabel,
-  fundingLabel,
-  marketLabel,
-  policyLabel,
+  formatUsdM,
+  markerPath,
+  policyStroke,
+  sourceAttrs,
+  type Column,
+  type PolicyKey,
 } from "../../ui";
-import * as F from "./fixtures";
+import "./system.css";
 
-const COLOURS = [
-  ["--ground", "Ground"],
-  ["--ground-deep", "Ground, deep band"],
-  ["--ink", "Ink"],
-  ["--ink-soft", "Ink, secondary text"],
-  ["--field", "Field band"],
-  ["--state-free", "Free resources"],
-  ["--state-owed", "Obligations"],
-  ["--state-fail", "Shortfall, failure, headroom line"],
-  ["--state-fail-text", "Failure text"],
-  ["--policy-never", "Never sells"],
-  ["--policy-waterfall", "Waterfall"],
-  ["--policy-buffer", "Buffer"],
-  ["--policy-borrowed", "Borrowed buffer"],
-  ["--policy-optimising", "Optimising"],
-] as const;
+/* Selection slugs to stress dataset keys (keys never reach the page). */
+const FUND_KEY: Record<Selection["fund"], string> = {
+  reference: "lev14-cash10",
+  "leverage-2.4": "lev24-cash10",
+  "leverage-4.4": "lev44-cash10",
+  "leverage-6.4": "lev64-cash10",
+  "cash-5": "lev14-cash5",
+  "cash-20": "lev14-cash20",
+};
+const MARKET_KEY: Record<Selection["market"], string> = {
+  "full-sample": "full",
+  "rate-stressed": "rate_stressed",
+  "equity-stressed": "equity_stressed",
+};
+const POLICY_KEY: Record<PolicyKey, string> = {
+  "never-sells": "no_sales",
+  waterfall: "waterfall",
+  buffer: "buffer",
+  "borrowed-buffer": "borrowed_buffer",
+  optimising: "rolling_horizon",
+};
+const cellKey = (s: Selection) => `${FUND_KEY[s.fund]}|${s.funding}|${MARKET_KEY[s.market]}|student_t|${POLICY_KEY[s.policy]}`;
 
-const TYPE = [
-  ["Poster figure", "mb-figure-type", "var(--text-figure)"],
-  ["Statement", "mb-statement-type", "var(--text-2xl)"],
-  ["Section heading", "mb-statement-type", "var(--text-xl)"],
-  ["Wordmark", "mb-wordmark-type", "var(--text-lg)"],
-  ["Dense label", "mb-label-type", "var(--text-sm)"],
-] as const;
-
-function SectionTitle({ children }: { children: string }) {
-  return <h2 className="mb-h2">{children}</h2>;
+function useNoIndex() {
+  useEffect(() => {
+    const meta = document.createElement("meta");
+    meta.name = "robots";
+    meta.content = "noindex, nofollow";
+    document.head.appendChild(meta);
+    return () => meta.remove();
+  }, []);
 }
 
-export default function SystemView() {
+function Gallery({ stress, funding }: { stress: StressData; funding: FundingData }) {
   const { selection } = useSelection();
-  const [seg, setSeg] = useState("waterfall");
-  const [sel, setSel] = useState("reference");
+  const cells = useMemo(() => new Map(stress.cells.map((c) => [c.key, c])), [stress]);
+  const available = (s: Selection) => cells.has(cellKey(s));
+  const cell = cells.get(cellKey(selection));
+  const at = (s: Partial<Selection>) => cells.get(cellKey({ ...selection, ...s }));
+
+  // Fixed reference cases for the gallery: severe lending, rate-stressed market, reference fund.
+  const ref = (policy: PolicyKey, funding: Selection["funding"] = "severe") =>
+    cells.get(cellKey({ fund: "reference", funding, market: "rate-stressed", policy })) as StressCell;
+  const severeWaterfall = ref("waterfall");
+  const tightBuffer = ref("buffer", "tightened");
+  const noFailure = cells.get(cellKey({ fund: "reference", funding: "tightened", market: "full-sample", policy: "buffer" })) as StressCell;
+
+  const [policy, setPolicy] = useState<PolicyKey>("waterfall");
+  const [regime, setRegime] = useState("severe");
+  const [day, setDay] = useState(0);
+
+  const timeline = funding.timelines.find((t) => t.funding.key === "severe" && t.policy.key === "no_sales");
+  const days = timeline?.ledger?.days ?? [];
+  const lastDay = days.length ? days[days.length - 1].day : 30;
+  const firstDay = days[0]?.day ?? 0;
+  const shownDay = Math.min(lastDay, Math.max(firstDay, day));
+  const today = days.find((d) => d.day === shownDay) ?? days[0];
+  const failureDay = timeline?.outcome.failure_day?.value ?? null;
+
+  const lendingItems = (["normal", "tightened", "severe"] as const).flatMap((f) => {
+    const c = at({ funding: f });
+    return c ? [{ label: `${f.charAt(0).toUpperCase()}${f.slice(1)} lending`, figure: c.failure.contractual, current: f === selection.funding, id: f }] : [];
+  });
+
+  const policyItems = POLICIES.map((p) => {
+    const c = ref(p.value);
+    return c ? { label: p.label, figure: c.failure.contractual, current: p.value === policy, id: p.value } : null;
+  }).filter((x): x is NonNullable<typeof x> => x !== null);
+
+  type Row = { policy: string; key: string } & Record<string, unknown>;
+  const rows: Row[] = POLICIES.map((p) => {
+    const c = ref(p.value);
+    return {
+      key: p.value,
+      policy: p.label,
+      incidence: c?.failure.contractual,
+      survival: c?.survival.atHorizon,
+      q05: c?.headroom.q05,
+    };
+  }).filter((r) => r.incidence) as Row[];
+  const columns: Column<Row>[] = [
+    { key: "policy", header: "Policy" },
+    { key: "incidence", header: "Payment missed, share of trials" },
+    { key: "survival", header: "No failure through day 30" },
+    { key: "q05", header: "Lowest headroom, 1 trial in 20 (USD m)", num: { bare: true } },
+  ];
 
   return (
-    <div className="mb-page sys">
-      <meta name="robots" content="noindex, nofollow" />
-      <Statement
-        question="Visual system"
-        answer={<Num figure={F.incidenceTightened.waterfall} size="poster" count />}
-        caption="Waterfall policy, reference fund, tightened funding, rate-stressed market: trials ending in a missed payment."
-      >
-        <p>Reference page for the shared parts of the site. Samples marked illustrative are invented shapes for layout only.</p>
-      </Statement>
-
-      <section className="sys__section" aria-labelledby="sys-colour">
-        <h2 id="sys-colour" className="mb-h2">
-          Colour means state
-        </h2>
-        <div className="sys__swatches">
-          {COLOURS.map(([token, name]) => (
-            <div key={token} className="sys__swatch">
-              <span className="sys__chip" style={{ background: `var(${token})` }} />
-              <span>
-                <strong>{name}</strong>
-                <span className="mb-small sys__token">{token}</span>
-              </span>
-            </div>
-          ))}
-        </div>
-        <p className="mb-small" style={{ marginTop: "var(--space-4)" }}>
-          State keys
-        </p>
-        <StateKeys states={["free", "pledged", "owed", "fail", "none"]} labels={{ free: "Free", pledged: "Pledged, hatched", owed: "Obligation", fail: "Shortfall", none: "Not computed" }} />
-        <p className="mb-small" style={{ marginTop: "var(--space-4)" }}>
-          Policy series: hue, line and marker
-        </p>
-        <span className="mb-keys">
-          {POLICIES.map((p) => (
-            <PolicyKey key={p.value} policy={p.value} line />
-          ))}
-        </span>
-      </section>
-
-      <section className="sys__section" aria-labelledby="sys-type">
-        <h2 id="sys-type" className="mb-h2">
-          Type
-        </h2>
-        <div className="mb-stack" style={{ ["--stack-gap" as string]: "var(--space-4)" }}>
-          {TYPE.map(([name, cls, size]) => (
-            <div key={name} className="sys__type">
-              <span className="mb-small">{name}</span>
-              <span className={cls} style={{ fontSize: size }}>
-                {name === "Poster figure" ? <Num figure={F.opening.nav} /> : "Repo rolls at half on day five"}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <SectionTitle>The headroom line</SectionTitle>
-      <HeadroomLine
-        label="Payment line"
-        above={
-          <div className="sys__hl">
-            <Num figure={F.opening.freeCash} size="large" />
-            <p>Free cash at the open, before any margin is called.</p>
-          </div>
+    <>
+      <Opening
+        title="How often does the fund miss a payment?"
+        lede="Reference fund under severe lending in a rate-stressed market. Each mark is one in 1,000 modelled 30-day outcomes."
+        actions={
+          <>
+            <LinkButton to="/stress" variant="primary">
+              Stress results
+              <ArrowRightIcon size={16} weight="bold" aria-hidden />
+            </LinkButton>
+            <LinkButton to="/funding">How a day settles</LinkButton>
+          </>
         }
-        below={
-          <div className="sys__hl">
-            <Num figure={F.opening.repo} size="large" />
-            <p>Repo borrowing secured on the Treasury pool.</p>
-          </div>
-        }
-      />
-      <div style={{ height: "var(--space-6)" }} />
-      <HeadroomLine
-        crossed
-        label="Payment missed"
-        aboveLabel="Resources"
-        belowLabel="Shortfall"
-        above={<p className="mb-small">Crossed treatment: the obligation region turns to shortfall.</p>}
-        below={
-          <div className="sys__hl">
-            <Num figure={F.incidenceTightened.never} size="large" count />
-            <p>Never sells, reference fund, tightened funding.</p>
-          </div>
-        }
-      />
-
-      <section className="sys__section" aria-labelledby="sys-num">
-        <h2 id="sys-num" className="mb-h2">
-          Figures in every state
-        </h2>
-        <dl className="sys__nums">
-          <dt>Share with count</dt>
-          <dd>
-            <Num figure={F.incidenceTightened.never} count />
-          </dd>
-          <dt>Share with interval</dt>
-          <dd>
-            <Num figure={F.incidenceTightened.optimising} interval />
-          </dd>
-          <dt>Difference in percentage points</dt>
-          <dd>
-            <Num figure={F.ppDifference} interval />
-          </dd>
-          <dt>Interval spanning zero</dt>
-          <dd>
-            <Num figure={F.ppNotDistinct} interval />
-          </dd>
-          <dt>No failure observed</dt>
-          <dd>
-            <Num figure={F.incidenceNormal.waterfall} />
-          </dd>
-          <dt>Not computed</dt>
-          <dd>
-            <Num figure={F.incidenceNormal.optimising} />
-          </dd>
-          <dt>Not applicable</dt>
-          <dd>
-            <Num figure={F.notApplicable} />
-          </dd>
-          <dt>No settled result</dt>
-          <dd>
-            <Num figure={F.unconverged} />
-          </dd>
-          <dt>USD millions</dt>
-          <dd>
-            <Num figure={F.opening.nav} />
-          </dd>
-          <dt>Leverage</dt>
-          <dd>
-            <Num figure={F.opening.leverage} digits={1} suffix="x" />
-          </dd>
-          <dt>Horizon</dt>
-          <dd>
-            <Num figure={F.opening.horizon} />
-          </dd>
-          <dt>Shock severity</dt>
-          <dd>
-            <Num figure={F.severityMedian} />
-          </dd>
-        </dl>
-        <div className="sys__row">
-          <Num figure={F.incidenceTightened.never} size="large" count />
-          <Num figure={F.incidenceNormal.buffer} size="large" />
-          <Num figure={F.incidenceNormal.optimising} size="large" />
-        </div>
-      </section>
-
-      <section className="sys__section" aria-labelledby="sys-controls">
-        <h2 id="sys-controls" className="mb-h2">
-          Controls
-        </h2>
-        <p className="mb-small">Shared selection with example availability. Unavailable options read "Not computed".</p>
-        <SelectionBar availability={F.exampleAvailability} />
-        <p className="mb-small">
-          Current: {fundLabel(selection.fund)}; {fundingLabel(selection.funding)} funding; {marketLabel(selection.market)} market;{" "}
-          {policyLabel(selection.policy)}.
-        </p>
-        <div className="sys__controls">
-          <Segmented
-            legend="Policy"
-            name="sys-seg"
-            value={seg}
-            onChange={setSeg}
-            options={POLICIES.map((p) => ({ value: p.value, label: p.label, disabled: p.value === "optimising", note: p.value === "optimising" ? "Not computed" : undefined }))}
+        answer={
+          <Metric
+            size="lead"
+            label="Payment or delivery missed within 30 business days, waterfall policy"
+            figure={severeWaterfall.failure.contractual}
+            tally
+            compare={<Comparison title="Same conditions, other policies" items={policyItems} />}
           />
-          <Select
-            label="Fund"
-            value={sel}
-            onChange={setSel}
+        }
+      />
+
+      <Section
+        title="Metrics in every status"
+        reading="A computed share, a share under 1 in 1,000, no failure observed, an amount, and a combination that was not computed."
+        layout="wide"
+      >
+        <div className="sys-metrics">
+          <Metric label="Payment missed, tightened lending, buffer policy" figure={tightBuffer.failure.contractual} tally />
+          <Metric label="Payment missed, full-sample market, buffer policy" figure={noFailure.failure.contractual} tally />
+          <Metric
+            label="Lowest headroom, 1 trial in 20 ends lower"
+            figure={severeWaterfall.headroom.q05}
+            gloss="Lowest point of free cash less overdue payments over 30 days"
+          />
+          <Metric label="Day-by-day survival curve" figure={stress.survivalCurve} />
+        </div>
+      </Section>
+
+      <Section
+        title="Conditions shared by every view"
+        reading="Fund, lender behaviour, market and policy travel in the address bar. Combinations without results read Not computed."
+        layout="aside"
+        side={<Note lead="Under 768px">The conditions fold into one line of plain words with a Change button.</Note>}
+      >
+        <div className="sys-stack">
+          <SelectionBar availability={available} />
+          {cell ? (
+            <Metric
+              label="Payment missed within 30 business days"
+              figure={cell.failure.contractual}
+              compare={<Comparison title="Same fund, market and policy" items={lendingItems} />}
+            />
+          ) : (
+            <Unavailable height={200}>No published result for these conditions. The button above moves to the nearest computed conditions.</Unavailable>
+          )}
+        </div>
+      </Section>
+
+      <Section title="Choices" reading="Switch for a few short options, Pick for long lists. Unavailable options stay visible and cannot be chosen." layout="split">
+        <div className="sys-stack">
+          <Switch
+            legend="Lender behaviour"
+            value={regime}
+            onChange={setRegime}
             options={[
-              { value: "reference", label: fundLabel("reference") },
-              { value: "leverage-6.4", label: fundLabel("leverage-6.4") },
-              { value: "cash-20", label: fundLabel("cash-20"), disabled: true, note: "Not computed" },
+              { value: "normal", label: "Normal" },
+              { value: "tightened", label: "Tightened" },
+              { value: "severe", label: "Severe" },
             ]}
           />
-          <button type="button" className="mb-button mb-press">
-            Show data table
-          </button>
-        </div>
-        <div style={{ marginTop: "var(--space-5)" }}>
-          <Disclosure summary="How a missed payment is counted">
-            <p>
-              A liquidity failure is the first contractual payment or delivery the fund cannot make at its deadline. Insolvency is
-              recorded separately and does not stop the trial.
-            </p>
-          </Disclosure>
-          <Disclosure summary="What the interval means">
-            <p>Intervals are two-sided 95% intervals for each figure on its own, not jointly across figures shown together.</p>
-          </Disclosure>
-        </div>
-        <div className="mb-stack" style={{ marginTop: "var(--space-5)", ["--stack-gap" as string]: "var(--space-3)" }}>
-          <Notice title="Conditional result">Every figure is for the synthetic fund under the stated funding regime, market and policy.</Notice>
-          <Notice tone="fail" title="Liquidity, not solvency">Every failing trial had positive net asset value when the payment was missed.</Notice>
-        </div>
-      </section>
-
-      <section className="sys__section" aria-labelledby="sys-states">
-        <h2 id="sys-states" className="mb-h2">
-          Loading, empty and unavailable
-        </h2>
-        <div className="sys__states">
-          <Placeholder shape="statement" />
-          <Placeholder shape="chart" />
-          <Placeholder shape="table" />
-          <Placeholder shape="lines" />
-          <Unavailable>No result was published for this combination of fund, funding and policy.</Unavailable>
-          <Empty>No failing trials to show for this selection.</Empty>
-          <LoadError />
-        </div>
-      </section>
-
-      <section className="sys__section" aria-labelledby="sys-table">
-        <h2 id="sys-table" className="mb-h2">
-          Table
-        </h2>
-        <DataTable
-          caption="Failure incidence, reference fund, tightened funding, rate-stressed market"
-          rowKey="key"
-          columns={[
-            { key: "label", header: "Policy" },
-            { key: "figure", header: "Trials with a missed payment", align: "right", num: { count: true } },
-            { key: "interval", header: "95% interval", align: "right" },
-          ]}
-          rows={[
-            { key: "n", label: "Never sells", figure: F.incidenceTightened.never, interval: "" },
-            { key: "w", label: "Waterfall", figure: F.incidenceTightened.waterfall, interval: "" },
-            { key: "b", label: "Buffer", figure: F.incidenceTightened.buffer, interval: "" },
-            { key: "bb", label: "Borrowed buffer", figure: F.incidenceTightened.borrowed, interval: "" },
-            { key: "o", label: "Optimising", figure: F.incidenceTightened.optimising, interval: <Num figure={F.incidenceTightened.optimising} interval intervalLabel="" /> },
-          ]}
-          note="Simulated outcomes over the horizon, counted as trials with a missed payment."
-        />
-      </section>
-
-      <Band tone="field" label="Charts on the field band">
-        <h2 className="mb-h2">Band</h2>
-        <p>
-          Full-bleed field band for grouping. Text, rules and keys switch to the light set automatically:{" "}
-          <Swatch state="fail" />
-          shortfall stays vermilion.
-        </p>
-      </Band>
-
-      <section className="sys__section sys__charts" aria-labelledby="sys-charts">
-        <h2 id="sys-charts" className="mb-h2">
-          Charts
-        </h2>
-        <IntervalDotPlot
-          title="Failure incidence by policy"
-          reading="Buffer policies miss a payment least often; the optimising policy sits between waterfall and buffer."
-          xLabel="Trials with a missed payment, % of trials"
-          rows={[
-            { key: "n", label: "Never sells", policy: "never-sells", figure: F.incidenceTightened.never },
-            { key: "w", label: "Waterfall", policy: "waterfall", figure: F.incidenceTightened.waterfall },
-            { key: "b", label: "Buffer", policy: "buffer", figure: F.incidenceTightened.buffer },
-            { key: "bb", label: "Borrowed buffer", policy: "borrowed-buffer", figure: F.incidenceTightened.borrowed },
-            { key: "o", label: "Optimising", policy: "optimising", figure: F.incidenceTightened.optimising },
-          ]}
-        />
-        <IntervalDotPlot
-          title="Normal funding: no failure observed"
-          reading="No rule policy missed a payment; each dashed line runs to the one-sided 95% upper bound."
-          xLabel="Trials with a missed payment, % of trials"
-          rows={[
-            { key: "n", label: "Never sells", policy: "never-sells", figure: F.incidenceNormal.never },
-            { key: "w", label: "Waterfall", policy: "waterfall", figure: F.incidenceNormal.waterfall },
-            { key: "b", label: "Buffer", policy: "buffer", figure: F.incidenceNormal.buffer },
-            { key: "bb", label: "Borrowed buffer", policy: "borrowed-buffer", figure: F.incidenceNormal.borrowed },
-            { key: "o", label: "Optimising", policy: "optimising", figure: F.incidenceNormal.optimising },
-          ]}
-        />
-        <ResourceBars
-          title="Opening position"
-          reading="At the open, free and pledged assets sit above the payment line and repo borrowing below it."
-          bars={[
-            {
-              key: "open",
-              label: "Treasuries and cash",
-              above: [
-                { key: "cash", label: "Free cash", state: "free", figure: F.opening.freeCash },
-                { key: "tf", label: "Unencumbered Treasuries", state: "free", figure: F.opening.treasuriesFree },
-                { key: "tp", label: "Treasuries in the repo pool", state: "pledged", figure: F.opening.treasuriesPool },
-                { key: "ti", label: "Treasuries posted as independent amount", state: "pledged", figure: F.opening.treasuriesIa },
-              ],
-              below: [{ key: "repo", label: "Repo borrowing", state: "owed", figure: F.opening.repo }],
-            },
-            {
-              key: "eq",
-              label: "Equities",
-              above: [{ key: "eq", label: "Equity portfolio", state: "free", figure: F.opening.equities }],
-              below: [],
-            },
-          ]}
-        />
-        <DayTimeline
-          title="Headroom through the horizon (illustrative)"
-          reading="Illustrative values, not a published result: headroom narrows after funding tightens and crosses the line at the second term maturity."
-          horizon={F.opening.horizon.value as number}
-          headroom={F.illHeadroom}
-          flows={F.illFlows}
-          deadlines={[
-            { day: 5, label: "Funding tightens" },
-            { day: 10, label: "Term repo due" },
-            { day: 20, label: "Term repo due" },
-          ]}
-          failureDay={20}
-        />
-        <SurvivalCurve
-          title="Trials still meeting every payment (illustrative)"
-          reading="Illustrative values, not a published result: most failures fall in the days after funding tightens."
-          horizon={F.opening.horizon.value as number}
-          series={F.illSurvival}
-          yDomain={[0.98, 1]}
-        />
-        <Distribution
-          title="Smallest headroom in each trial (illustrative)"
-          reading="Illustrative values, not a published result: trials left of the payment line miss a payment."
-          bins={F.illBins}
-          xUnit="usd_m"
-          xLabel="Smallest headroom over the horizon, USD millions"
-          threshold={0}
-          markers={[{ label: "Median", figure: F.illMedian }]}
-        />
-        <HeatGrid
-          title="Least severe failing shock found (illustrative)"
-          reading="Illustrative values, not a published result: as funding tightens, a smaller market shock is enough to cause a missed payment."
-          rows={F.illRows}
-          cols={F.illCols}
-          cells={F.illCells}
-          rowTitle="Overnight rollover"
-          colTitle="Repo haircut and term renewal"
-        />
-        <div>
-          <h3 className="mb-h3">Small multiples</h3>
-          <SmallMultiples
-            label="Failure incidence by leverage, severe funding"
-            minWidth={420}
-            items={F.severeByLeverage.map((p) => ({
-              key: p.key,
-              content: (
-                <IntervalDotPlot
-                  title={`${p.title}, severe funding`}
-                  reading="Share of trials with a missed payment."
-                  xMax={1}
-                  rows={[
-                    { key: "w", label: "Waterfall", policy: "waterfall", figure: p.waterfall },
-                    { key: "b", label: "Buffer", policy: "buffer", figure: p.buffer },
-                    { key: "bb", label: "Borrowed buffer", policy: "borrowed-buffer", figure: p.borrowed },
-                  ]}
-                />
-              ),
-            }))}
+          <Switch
+            legend="Policy"
+            value={policy}
+            onChange={(v) => setPolicy(v as PolicyKey)}
+            options={POLICIES.map((p) => ({ value: p.value, label: p.label, disabled: !ref(p.value) }))}
           />
         </div>
-      </section>
+        <div className="sys-stack">
+          <Pick
+            label="Policy"
+            value={policy}
+            onChange={(v) => setPolicy(v as PolicyKey)}
+            options={POLICIES.map((p) => ({ value: p.value, label: p.label, disabled: p.value === "optimising" && !ref(p.value) }))}
+          />
+          <div className="sys-row">
+            <Button variant="primary">Primary action</Button>
+            <Button>Quiet</Button>
+            <Button variant="plain">Plain</Button>
+            <Button disabled>Unavailable</Button>
+          </div>
+        </div>
+      </Section>
+
+      <Section
+        title="Day by day"
+        reading="The scrubber steps through a flat-market case: reference fund, severe lending, a policy that never sells."
+        layout="aside"
+        side={
+          today && (
+            <Metric
+              label={`Free cash at the close of day ${today.day}`}
+              figure={today.free_cash}
+              tone="liquid"
+              gloss={failureDay !== null && today.day >= failureDay ? "Payment missed on this day" : "All payments met so far"}
+            />
+          )
+        }
+      >
+        <Scrubber
+          value={shownDay}
+          min={firstDay}
+          max={lastDay}
+          onChange={setDay}
+          markers={failureDay !== null ? [{ day: failureDay, label: "Payment missed", tone: "stress" }] : []}
+        />
+        {timeline?.outcome.unmet_amount && (
+          <p className="sys-inline">
+            Short by{" "}
+            <span className="mb-figure sys-ember" {...sourceAttrs(timeline.outcome.unmet_amount)}>
+              {formatUsdM(timeline.outcome.unmet_amount.value ?? 0)}
+            </span>{" "}
+            on day {failureDay}.
+          </p>
+        )}
+      </Section>
+
+      <Section title="Countable shares" reading="Per 100 for large shares, per 1,000 otherwise. Outlined marks reach the upper end of the interval." layout="split">
+        <Tally figure={ref("never-sells").failure.contractual} per={100} />
+        <Tally figure={tightBuffer.failure.contractual} />
+      </Section>
+
+      <Section title="Exact figures" reading="Every chart keeps an accessible table, usually inside a Disclosure." layout="stack">
+        <DataTable caption="Severe lending, rate-stressed market, reference fund" columns={columns} rows={rows} rowKey="key" current={policy} note="Shares of 8,000 trials or the stated sample; 95% intervals in the stress view." />
+        <Disclosure>
+          <DataTable caption="Same figures, caption hidden" hideCaption columns={columns} rows={rows} rowKey="key" />
+        </Disclosure>
+        <Disclosure summary="How a failure is counted">
+          <p>A failure is a contractual payment or collateral delivery not met by the deadline. A liquidity failure, not insolvency.</p>
+        </Disclosure>
+      </Section>
+
+      <Section title="Series, states and severity" reading="Policies by dash and marker, emphasis by ink; pledged collateral hatched; reverse-stress severity in five steps." layout="wide">
+        <div className="sys-tokens">
+          <svg viewBox="0 0 420 170" className="sys-series" role="img" aria-label="Line styles of the five policies">
+            {POLICIES.map((p, i) => {
+              const y = 18 + i * 32;
+              const on = p.value === policy;
+              return (
+                <g key={p.value}>
+                  <path d={`M8,${y}H250`} fill="none" style={policyStroke(p.value, on)} />
+                  <path
+                    d={markerPath(POLICY_MARKER[p.value], 250, y)}
+                    fill={POLICY_MARKER[p.value] === "ring" ? "var(--bg)" : on ? "var(--series-on)" : "var(--series-off)"}
+                    stroke={on ? "var(--series-on)" : "var(--series-off)"}
+                    strokeWidth={1.5}
+                  />
+                  <text x={266} y={y} dy="0.32em" className={on ? "sys-label is-on" : "sys-label"}>
+                    {p.label}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+          <ul className="sys-keys">
+            <li>
+              <Swatch state="free" />
+              Free to use
+            </li>
+            <li>
+              <Swatch state="pledged" />
+              Pledged
+            </li>
+            <li>
+              <Swatch state="owed" />
+              Obligation due
+            </li>
+            <li>
+              <Swatch state="fail" />
+              Shortfall
+            </li>
+            <li>
+              <Swatch state="none" />
+              Not computed
+            </li>
+          </ul>
+          <div className="sys-ramp" role="img" aria-label="Severity from most fragile to most resilient">
+            {[1, 2, 3, 4, 5].map((n) => (
+              <span key={n} style={{ background: `var(--sev-${n})` }} />
+            ))}
+            <p>
+              <span>Most fragile</span>
+              <span>Most resilient</span>
+            </p>
+          </div>
+        </div>
+      </Section>
+
+      <Section title="Loading, empty and error" reading="Placeholders keep the shape of the content they stand in for and hold still." layout="split">
+        <Loading shape="metric" />
+        <div className="sys-stack">
+          <Empty>No failure to show for these conditions.</Empty>
+          <LoadError />
+          <Note tone="stress" lead="Every trial fails">With a policy that never sells and severe lending, every trial misses a payment.</Note>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+export default function System() {
+  useNoIndex();
+  const stress = useDataset<StressData>("stress");
+  const funding = useDataset<FundingData>("funding");
+  const both = {
+    loading: stress.loading || funding.loading,
+    error: stress.error ?? funding.error,
+    data: stress.data && funding.data ? { stress: stress.data, funding: funding.data } : undefined,
+  };
+  return (
+    <div className="sys">
+      <DatasetGate state={both} shape="opening">
+        {(d) => <Gallery stress={d.stress} funding={d.funding} />}
+      </DatasetGate>
     </div>
   );
 }

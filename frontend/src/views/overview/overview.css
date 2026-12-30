@@ -1,428 +1,516 @@
-/* Overview view. Radius 0, no shadows; groups by space, bands and the payment line. */
+/*
+  Overview. Every class is prefixed "overview". Colour only from tokens.css: ember for the missed
+  payment and shortfall, liquid for free cash, bone tints for everything else. Nothing boxed.
+*/
 
-/* Answer: one heavy word, then the finding at statement scale */
-.overview-answer {
-  display: grid;
-  gap: var(--space-4);
+.overview {
+  padding-bottom: var(--section-gap);
 }
 
-.overview-answer__word {
-  font-size: var(--text-poster);
-  font-stretch: var(--width-expanded);
-  font-weight: 900;
-  line-height: 0.86;
-  letter-spacing: -0.03em;
-  color: var(--ink);
-  /* the line under the answer is the payment line: solvent above, missed payment below */
-  padding-bottom: var(--space-3);
-  border-bottom: var(--headroom-weight) solid var(--headroom);
-  width: fit-content;
-  max-width: 100%;
+/* ---------- Opening ---------- */
+.overview-opening .mb-opening__title {
+  max-width: 16ch;
 }
-
-.overview-answer__finding {
-  font-size: var(--text-xl);
-  font-stretch: var(--width-wide);
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.01em;
-  max-width: 34ch;
-}
-
-.overview-answer__finding .mb-n__value {
-  font-stretch: var(--width-condensed);
-  font-weight: 800;
-}
-
-.overview-standing {
-  margin-top: var(--space-3);
-  font-size: var(--text-sm);
-  color: var(--ink-soft);
-}
-
-/* Blocks between bands */
-.overview-block {
-  padding-block: var(--space-8);
-  border-top: var(--rule-strong) solid var(--rule);
-}
-
-.overview-block .mb-h2 {
-  max-width: 28ch;
-}
-
 .overview-controls {
-  margin-bottom: var(--space-5);
-}
-
-/* Opening position chart */
-.overview-op {
-  display: grid;
-  gap: var(--space-6);
-}
-
-.overview-op__seg--free {
-  stroke: var(--ground);
-  stroke-width: 1.5;
-}
-
-.overview-op__seg--pledged {
-  stroke: var(--state-pledged);
-  stroke-width: 1.5;
-}
-
-.overview-op__seg--owed {
-  stroke: var(--ground);
-  stroke-width: 1.5;
-}
-
-.overview-op__text {
-  fill: var(--ink);
-  font-stretch: var(--width-condensed);
-}
-
-.overview-op__text.is-light {
-  fill: var(--on-field);
-}
-
-.overview-op__text.is-boxed {
-  paint-order: stroke;
-  stroke: var(--ground);
-  stroke-width: 4px;
-  stroke-linejoin: miter;
-}
-
-.overview-op__value {
-  font-size: 15px;
-  font-weight: 750;
-}
-
-.overview-op__name {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.overview-op__side {
-  fill: var(--ink-soft);
-  font-size: 11.5px;
-  font-weight: 700;
-  font-stretch: var(--width-condensed);
-}
-
-.overview-op__ledger {
-  display: grid;
-  gap: var(--space-5) var(--space-7);
-}
-
-@media (min-width: 768px) {
-  .overview-op__ledger {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-}
-
-.overview-op__ledger-h {
-  font-size: var(--text-sm);
-  font-weight: 750;
-  font-stretch: var(--width-condensed);
-  padding-bottom: var(--space-2);
-  border-bottom: var(--rule-hair) solid var(--rule);
-}
-
-.overview-ledger {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.overview-ledger li,
-.overview-trades li {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-4) var(--space-6);
+}
+.overview-stage {
+  display: grid;
   gap: var(--space-4);
-  padding-block: var(--space-2);
-  font-size: var(--text-sm);
-}
-
-.overview-ledger li + li,
-.overview-trades li + li {
-  border-top: var(--rule-hair) solid var(--rule-soft);
-}
-
-.overview-ledger__name {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0.5em;
   min-width: 0;
 }
-
-.overview-ledger .mb-n,
-.overview-trades .mb-n {
-  font-weight: 650;
-  white-space: nowrap;
+.overview-stage .mbc-title {
+  font-size: var(--text-md);
+}
+.overview-stage__end {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+.overview-empty {
+  color: var(--ink-2);
+  max-width: var(--measure);
 }
 
-/* The fund at a glance */
-.overview-glance__grid {
-  display: grid;
-  gap: var(--space-7);
+/* The missed payment, itemised with the chart's own marks: beside the copy at 1024px and over,
+   after the chart below that */
+.overview-receipt-after {
+  display: none;
 }
-
-@media (min-width: 900px) {
-  .overview-glance__grid {
-    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
-    gap: var(--space-8);
+@media (max-width: 1023px) {
+  .overview-opening .mb-opening__aside {
+    display: none;
+  }
+  .overview-receipt-after {
+    display: block;
+    margin-top: var(--space-7);
   }
 }
-
-.overview-glance__lead {
+.overview-receipt {
   display: grid;
-  gap: var(--space-3);
-  align-content: start;
-}
-
-.overview-glance__label {
-  font-size: var(--text-sm);
-  font-weight: 650;
-  color: var(--ink-soft);
-}
-
-.overview-facts {
-  display: grid;
-  margin-top: var(--space-4);
-}
-
-.overview-facts > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
   gap: var(--space-4);
-  padding-block: var(--space-2);
-  border-top: var(--rule-hair) solid var(--rule-soft);
-  font-size: var(--text-sm);
+  max-width: 26rem;
 }
-
-.overview-facts dt {
-  color: var(--ink-soft);
-}
-
-.overview-facts dd {
-  text-align: right;
-  font-weight: 650;
-}
-
-.overview-facts--tight > div {
-  flex-direction: column;
+.overview-receipt__head {
+  display: grid;
   gap: var(--space-1);
 }
-
-.overview-facts--tight dd {
-  text-align: left;
+.overview-receipt__day {
+  color: var(--ember);
+  font-size: var(--text-figure-sm);
+  font-weight: 500;
+  line-height: 1.1;
 }
-
-/* Balance sheet as two facing columns */
-.overview-bs {
-  display: grid;
-  gap: var(--space-6);
-  align-content: start;
+.overview-receipt__day--met {
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
-
-@media (min-width: 640px) {
-  .overview-bs {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .overview-bs__unit {
-    grid-column: 1 / -1;
-  }
-}
-
-.overview-bs__list > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--space-4);
-  padding-block: var(--space-2);
-  border-top: var(--rule-hair) solid var(--rule-soft);
-}
-
-.overview-bs__list dt {
+.overview-receipt__what {
+  color: var(--ink-2);
   font-size: var(--text-sm);
 }
-
-.overview-bs__list dd {
-  font-size: var(--text-md);
-  font-weight: 600;
-  font-stretch: var(--width-condensed);
-}
-
-.overview-bs__list > .is-total {
-  border-top: var(--rule-strong) solid var(--rule);
-}
-
-.overview-bs__list > .is-total dt {
-  font-weight: 750;
-}
-
-.overview-bs__list > .is-total dd {
-  font-weight: 800;
-}
-
-.overview-bs__list > .is-nav dd {
-  font-size: var(--text-xl);
-  line-height: 1;
-}
-
-.overview-inventory {
-  margin-top: var(--space-8);
+.overview-receipt__lines {
   display: grid;
+  margin: 0;
+}
+.overview-receipt__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+}
+.overview-receipt__row + .overview-receipt__row {
+  border-top: 1px solid var(--line);
+}
+.overview-receipt__row dt {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-3);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
 }
-
-.overview-inventory__lede {
-  margin-bottom: var(--space-2);
-}
-
-/* What is owed and when */
-.overview-owed {
-  display: grid;
-  gap: var(--space-7);
-}
-
-.overview-rs__bar {
-  stroke: var(--ground-deep);
-  stroke-width: 1;
-}
-
-.overview-rs__val {
-  fill: var(--on-field);
-  font-size: 12px;
-  font-weight: 750;
-  font-stretch: var(--width-condensed);
-}
-
-.overview-rs__stress line {
-  stroke: var(--ink);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 4;
-}
-
-.overview-rs__stress text {
-  fill: var(--ink);
-  font-size: 11.5px;
-  font-weight: 700;
-  font-stretch: var(--width-condensed);
-  paint-order: stroke;
-  stroke: var(--ground-deep);
-  stroke-width: 4px;
-}
-
-.overview-dealers {
-  display: grid;
-  gap: var(--space-7);
-}
-
-@media (min-width: 768px) {
-  .overview-dealers {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-}
-
-.overview-dealer .mb-h3 {
-  font-size: var(--text-lg);
-  font-stretch: var(--width-wide);
-  padding-bottom: var(--space-2);
-  border-bottom: var(--rule-strong) solid var(--rule);
-}
-
-.overview-trades {
-  list-style: none;
-  margin: 0 0 var(--space-3);
-  padding: 0;
-}
-
-.overview-trades__n {
-  color: var(--ink-soft);
+.overview-receipt__row dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-md);
   white-space: nowrap;
 }
-
-/* Resilience indicators */
-.overview-res__lede {
-  margin-bottom: var(--space-6);
+.overview-receipt__row--due dd,
+.overview-receipt__row--short dd {
+  color: var(--ember);
 }
-
-.overview-panels {
-  display: grid;
-  gap: var(--space-7);
+.overview-receipt__row--cash dd {
+  color: var(--liquid);
 }
-
-.overview-panel--none {
+.overview-receipt__aside,
+.overview-receipt__note {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+.overview-receipt__aside .mb-figure {
+  color: var(--ink-2);
+}
+.overview-receipt__nav {
   display: grid;
   gap: var(--space-2);
 }
+.overview-receipt__navlabel {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
 
-.overview-notes {
+/* Keys drawn as the chart draws them: due is an ember rule, cash a liquid dot, the shortfall ember hatching */
+.overview-glyph {
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+}
+.overview-glyph--due {
+  height: 2.5px;
+  background: var(--ember);
+}
+.overview-glyph--cash {
+  width: 9px;
+  height: 9px;
+  margin: 0 2.5px;
+  border-radius: 50%;
+  background: var(--liquid);
+}
+.overview-glyph--short {
+  background: repeating-linear-gradient(45deg, var(--ember) 0 2px, transparent 2px 5px);
+}
+.overview-glyph--nav {
+  width: 9px;
+  height: 9px;
+  margin: 0 2.5px;
+  border: 1.5px solid var(--liquid);
+  border-radius: 50%;
+}
+
+/* ---------- How often cash runs out ---------- */
+.overview-fields {
   display: grid;
-  gap: var(--space-3);
-  margin-block: var(--space-7) var(--space-5);
+  gap: var(--space-8);
 }
-
-/* Onward questions on the field band */
-.overview-onward {
-  list-style: none;
-  margin: var(--space-5) 0 0;
-  padding: 0;
+.overview-fields__title {
+  font-size: var(--text-md);
+  margin-bottom: var(--space-3);
+}
+/* The conditions line above already reads "Not computed for these conditions"; the empty
+   chart keeps only the reason, so the words appear once (kept for screen readers). */
+.overview-incidence__none .mb-unavailable__word {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.overview-incidence .mb-conditions {
+  margin-bottom: var(--space-6);
+}
+.overview-incidence .mb-disclosure {
+  margin-top: var(--space-6);
+}
+.overview-limits {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5) var(--space-7);
+  margin-top: var(--space-7);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
 }
 
-@media (min-width: 900px) {
-  .overview-onward {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    column-gap: var(--space-8);
-  }
-}
-
-.overview-onward li {
-  border-top: var(--rule-hair) solid var(--rule-soft);
-}
-
-.overview-onward__link {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+/* ---------- The principal finding ---------- */
+.overview-finding {
+  display: grid;
   gap: var(--space-4);
-  min-height: 44px;
-  padding-block: var(--space-4);
-  text-decoration: none;
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--line);
+}
+.overview-finding__figure {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: var(--text-figure);
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.overview-finding__of {
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: var(--text-lg);
+}
+.overview-finding__words {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 38rem;
+  color: var(--ink);
+  font-size: var(--text-md);
+  line-height: 1.45;
+}
+.overview-finding__range {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+.overview-insolvent {
+  stroke: var(--ember);
+  stroke-width: 2.5;
+}
+.overview-tick {
+  stroke: var(--chart-axis);
+}
+.overview-cluster {
+  fill: var(--chart-ink-1);
+}
+.overview-leader {
+  stroke: var(--chart-ink-3);
+  stroke-width: 1;
+}
+.overview-lens {
+  fill: none;
+  stroke: var(--chart-ink-4);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+.overview-open {
+  stroke: var(--chart-ink-3);
+  stroke-width: 1.5;
+}
+.overview-mark {
+  color: var(--chart-ink-3);
+  transition: color var(--dur-state) var(--ease-out);
+}
+.overview-mark.is-on {
   color: var(--ink);
 }
-
-.overview-onward__q {
-  font-size: var(--text-lg);
-  font-stretch: var(--width-wide);
-  font-weight: 700;
-  line-height: 1.2;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.22em;
-  text-decoration-color: var(--rule-soft);
+.overview-mark .mbc-marker {
+  color: inherit;
+}
+.overview-focus {
+  fill: none;
+  stroke: var(--focus);
+  stroke-width: 1.5;
+  pointer-events: none;
 }
 
-.overview-onward__view {
-  flex: none;
+/* ---------- At a glance ---------- */
+.overview-glance__col {
+  display: grid;
+  align-content: start;
+  gap: var(--space-7);
+  min-width: 0;
+}
+.overview-glance .mb-disclosure .mb-table + .mb-table {
+  margin-top: var(--space-6);
+}
+
+/* Balance sheet as two bars on one scale */
+.overview-bs {
+  display: grid;
+  gap: var(--space-5);
+}
+.overview-bs__bars {
+  display: grid;
+  gap: var(--space-4);
+}
+.overview-bs__label {
+  margin-bottom: var(--space-2);
+  color: var(--ink-2);
   font-size: var(--text-sm);
-  font-weight: 650;
-  font-stretch: var(--width-condensed);
-  color: var(--ink-soft);
+}
+.overview-bs__bar {
+  display: flex;
+  gap: 2px;
+  min-height: 52px;
+}
+.overview-bs__seg {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-top: 3px solid var(--chart-ink-3);
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+.overview-bs__seg--cash {
+  border-top-color: var(--liquid);
+}
+.overview-bs__seg--nav {
+  border-top-color: var(--ink);
+}
+.overview-bs__seg--repo,
+.overview-bs__seg--repo_accrued_interest,
+.overview-bs__seg--uncommitted,
+.overview-bs__seg--standby {
+  border-top-color: var(--chart-ink-2);
+}
+.overview-bs__name {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.overview-bs__val {
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.overview-bs__small {
+  position: relative;
+  height: 1.25rem;
+  margin-top: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.overview-bs__small .mb-figure {
+  color: var(--ink);
+}
+.overview-bs__small > span {
+  position: absolute;
+  top: 0;
+  white-space: nowrap;
+}
+.overview-bs__unit {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
 }
 
+/* Repo principal hanging from the payment line */
+.overview-payline {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.overview-stressline {
+  stroke: var(--chart-ink-3);
+  stroke-dasharray: 2 3;
+}
+.overview-due__overnight {
+  fill: var(--chart-ink-3);
+}
+.overview-due__term {
+  fill: var(--chart-ink-1);
+}
+.overview-due {
+  opacity: 1;
+  transition: opacity var(--dur-state) var(--ease-out);
+}
+.overview-due.is-on rect {
+  stroke: var(--focus);
+  stroke-width: 1;
+}
+
+/* Dealers: two columns of terms, no boxes */
+.overview-dealers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+.overview-dealer {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.overview-dealer__name {
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.overview-dealer__trades {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+/* Each trade on one line and its notional on the next, at every width */
+.overview-dealer__trades li {
+  display: grid;
+  color: var(--ink);
+}
+.overview-dealer__n {
+  color: var(--ink-2);
+}
+.overview-dealer__terms {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-sm);
+}
+.overview-dealer__terms dt {
+  color: var(--ink-3);
+}
+.overview-dealer__terms dd {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+/* ---------- Levers ---------- */
+.overview-levers__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  margin-bottom: var(--space-6);
+}
+.overview-levers__more {
+  margin-top: var(--space-6);
+}
+
+/* ---------- Ways in ---------- */
+.overview-onward__groups {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 3fr);
+  gap: var(--space-6) clamp(2rem, 4vw, 4rem);
+}
+.overview-onward__title {
+  margin-bottom: var(--space-3);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.overview-onward__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.overview-onward__link {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) 0;
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line);
+}
+.overview-onward__q {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+.overview-onward__view {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+.overview-onward__view svg {
+  transition: transform var(--dur-state) var(--ease-out);
+}
+.overview-onward__link:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
 @media (hover: hover) and (pointer: fine) {
-  .overview-onward__link:hover .overview-onward__q {
-    text-decoration-color: var(--on-field);
+  .overview-onward__link:hover .overview-onward__view {
+    color: var(--ember);
+  }
+  .overview-onward__link:hover .overview-onward__view svg {
+    transform: translateX(3px);
   }
 }
 
-@media (max-width: 480px) {
-  .overview-onward__link {
-    flex-direction: column;
-    gap: var(--space-1);
+/* ---------- Narrow screens: one column everywhere ---------- */
+@media (max-width: 1023px) {
+  .overview-glance .mb-section__body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-8);
+  }
+  .overview-limits {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview-receipt {
+    max-width: none;
+  }
+  .overview-onward__groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 767px) {
+  .overview-dealers,
+  .overview-onward__groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .overview-fields {
+    gap: var(--space-7);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .overview-onward__view svg {
+    transition: none;
   }
 }

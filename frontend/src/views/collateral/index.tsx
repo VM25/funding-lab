@@ -1,57 +1,116 @@
 /*
-  Collateral view: what the fund holds, what is already pledged, what lenders advance against
-  the rest after haircuts, and what each decision policy does with it, from published results.
+  Collateral view. The question: what can the fund still pledge? The answer is drawn first, as
+  the fund's holdings split into free, haircut and pledged, under the chosen lender behaviour.
+  Below, each section does one job in its own layout family:
+    a dollar of each asset, lent against         aside: limits beside a ruler matrix
+    already pledged, against what is required    split: repo lender beside the two dealers,
+                                                 three across at desktop width
+    five ways to meet a cash call                ledger rows read down, a radio group
+    how often each policy misses a payment       wide: trial fields, then figure and intervals
+    two policies on the same trials              stack: a measure switch over change bars
+    cash left on day 30                          trail: chart wide left, readings right
+    optimising, on a targeted sample             ledger: figure, table and paired cash
+    failures with prices held flat               grouped small multiples of funding points
+  Every number is a published figure carrying its source attributes.
 */
-import { useMemo } from "react";
-import "./collateral.css";
-import { SelectionBar, useSelection, type Availability } from "../../app/selection";
-import { IntervalDotPlot } from "../../charts";
+import { useMemo, useState } from "react";
+import {
+  SelectionBar,
+  useSelection,
+  type Availability,
+} from "../../app/selection";
+import {
+  ChangeBars,
+  Dumbbell,
+  IntervalCompare,
+  Inventory,
+  TrialFieldGroup,
+  ChartNum,
+  rangeText,
+  type ChangeRow,
+  type DumbbellRow,
+} from "../../charts";
 import type { CollateralData } from "../../data/collateral";
-import { useDataset } from "../../data/core";
-import type { Figure } from "../../data/core";
+import { useDataset, type Figure } from "../../data/core";
 import type { FundingData } from "../../data/funding";
 import type { InstitutionData } from "../../data/institution";
 import type { MetaData } from "../../data/meta";
 import {
-  Band,
+  Comparison,
   DataTable,
   DatasetGate,
+  Disclosure,
   Empty,
-  HeadroomLine,
-  Notice,
+  Loading,
+  Metric,
+  Note,
   Num,
-  Placeholder,
-  Statement,
+  Opening,
+  Section,
+  Switch,
   Unavailable,
-  FUNDING,
-  formatValue,
   fundLabel,
   fundingLabel,
-  marketLabel,
+  formatRange,
+  FUNDS,
   policyLabel,
+  sourceAttrs,
   type PolicyKey,
 } from "../../ui";
-import { CapacityChart, type CapacityAsset } from "./CapacityChart";
-import { CashDumbbell, type CashRow } from "./CashDumbbell";
-import { ChangePlot, type ChangeRow } from "./ChangePlot";
-import { FlatBars, type FlatRow } from "./FlatBars";
-import { PpNum } from "./PpNum";
-import { collateralConfig, hasCell, inCell, institutionConfig, makeLookup, policyOrder, resilienceRow, type Lookup } from "./data";
+import { Coverage, type CoverageGroup } from "./Coverage";
+import { HaircutMatrix, buildAssets } from "./HaircutMatrix";
+import { PointFields, type PointRow } from "./PointFields";
+import { Recipes } from "./Recipes";
+import {
+  byPolicy,
+  collateralConfig,
+  hasCell,
+  inCell,
+  institutionConfig,
+  makeLookup,
+  policyRows,
+  reasonText,
+  resilienceRow,
+  type CollateralConfig,
+  type Lookup,
+} from "./data";
+import "./collateral.css";
 
-type Loaded<T> = { data: T | undefined; error: string | undefined; loading: boolean };
+/* Column headers of the optimising table. Each cell repeats its header in a key that shows only
+   under 640px, where the rows stack (collateral.css) instead of scrolling sideways. */
+const OPT_HEAD = {
+  base: "Rule policy, share missing a payment",
+  change: "Change, optimising less rule policy",
+  cost: "Change in mean cost, USD millions",
+};
 
-/** A dataset reason without its leading "Not computed:", which the outlined block already states. */
-function reasonText(note?: string): string | undefined {
-  if (!note) return undefined;
-  const rest = note.replace(/^Not computed[:.]\s*/i, "");
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
+/* The 95% interval of an optimising cell, on a line of its own under the value. The range never
+   splits, so a narrow column breaks only after "95% interval". */
+function OptInterval({ figure, cost = false }: { figure: Figure; cost?: boolean }) {
+  const { lower, upper } = figure;
+  if (figure.status !== "computed" || figure.value === null || lower === undefined || upper === undefined) return null;
+  const range = cost ? formatRange(lower, upper, figure.unit, { bare: true, digits: 3 }) : rangeText(figure);
+  return (
+    <span className="collateral-opt__ci" {...sourceAttrs(figure, "interval")}>
+      95% interval <span className="collateral-opt__range">{range}</span>
+    </span>
+  );
 }
+
+type Loaded<T> = {
+  data: T | undefined;
+  error: string | undefined;
+  loading: boolean;
+};
 
 function both<A, B>(a: Loaded<A>, b: Loaded<B>): Loaded<[A, B]> {
   return {
     loading: a.loading || b.loading,
     error: a.error ?? b.error,
-    data: a.data !== undefined && b.data !== undefined ? [a.data, b.data] : undefined,
+    data:
+      a.data !== undefined && b.data !== undefined
+        ? [a.data, b.data]
+        : undefined,
   };
 }
 
@@ -61,566 +120,852 @@ export default function CollateralView() {
   const funding = useDataset<FundingData>("funding");
   const meta = useDataset<MetaData>("meta");
   return (
-    <div className="mb-page collateral">
-      <DatasetGate state={both(collateral, institution)} shape="statement">
-        {([c, i]) => <CollateralBody c={c} inst={i} funding={funding} meta={meta.data} />}
+    <div className="collateral">
+      <DatasetGate state={both(collateral, institution)} shape="opening">
+        {([c, i]) => (
+          <CollateralBody c={c} inst={i} funding={funding} meta={meta.data} />
+        )}
       </DatasetGate>
     </div>
   );
 }
 
-type BodyProps = { c: CollateralData; inst: InstitutionData; funding: Loaded<FundingData>; meta?: MetaData };
+type BodyProps = {
+  c: CollateralData;
+  inst: InstitutionData;
+  funding: Loaded<FundingData>;
+  meta?: MetaData;
+};
 
 function CollateralBody({ c, inst, funding, meta }: BodyProps) {
-  const { selection } = useSelection();
+  const { selection, setSelection } = useSelection();
   const lk = useMemo(() => makeLookup(c), [c]);
   const cfg = collateralConfig(c, selection.fund);
   const profile = institutionConfig(c, inst, selection.fund);
-  const regimeIndex = FUNDING.findIndex((f) => f.value === selection.funding);
-  const regimeChoice = c.funding_regimes[regimeIndex];
-  const regime = funding.data?.regimes.find((r) => r.key === regimeChoice?.key);
-  const fundingName = fundingLabel(selection.funding);
-  const days = c.horizon.days.value ?? 0;
-  const daysText = formatValue(days, "count");
+  const [asset, setAsset] = useState<string | undefined>(undefined);
 
-  const assets: CapacityAsset[] = useMemo(() => {
+  const regimes = useMemo(
+    () =>
+      (funding.data?.regimes ?? []).map((r) => {
+        const slug = lk.funding.fromKey(r);
+        return { slug, regime: r, name: slug ? fundingLabel(slug) : r.label };
+      }),
+    [funding.data, lk],
+  );
+  const regime = regimes.find((r) => r.slug === selection.funding)?.regime;
+  const lenderWords = `${fundingLabel(selection.funding).toLowerCase()} lending`;
+
+  const inventoryRows = useMemo(() => {
     if (!cfg || !profile) return [];
-    return cfg.capacity.flatMap((cap) => {
-      const inv = profile.inventory.find((r) => r.asset.key === cap.asset.key);
-      const elig = c.eligibility.find((e) => e.asset.key === cap.asset.key);
-      if (!inv || !elig) return [];
-      const sameSource = (f: Figure) => f.source.file === cap.free.source.file && f.source.field === cap.free.source.field;
-      const repoEntry = cap.repo_lending_value.find((r) => lk.funding.fromKey(r) === selection.funding);
+    return profile.inventory.flatMap((inv) => {
+      const cap = cfg.capacity.find((x) => x.asset.key === inv.asset.key);
+      const elig = c.eligibility.find((e) => e.asset.key === inv.asset.key);
+      if (!cap || !elig) return [];
+      const sameSource = (f: Figure) =>
+        f.source.file === cap.free.source.file &&
+        f.source.field === cap.free.source.field;
+      const repoEntry = cap.repo_lending_value.find(
+        (r) => lk.funding.fromKey(r) === selection.funding,
+      );
+      const byRepo = elig.repo && !!repoEntry?.value;
       return [
         {
-          key: cap.asset.key,
-          label: cap.asset.label,
+          key: inv.asset.key,
+          label: inv.asset.label,
           holding: inv.holding,
           free: cap.free,
-          pledges: inv.locations.filter((l) => !sameSource(l.value)).map((l) => ({ key: l.key, label: l.label, figure: l.value })),
-          repo: elig.repo && repoEntry?.value ? repoEntry.value : null,
-          repoHaircut: regime?.repo_haircut,
-          standby: cap.standby_lending_value,
-          standbyHaircut: elig.standby_haircut,
+          pledged: inv.locations
+            .filter((l) => !sameSource(l.value))
+            .map((l) => ({ key: l.key, label: l.label, value: l.value })),
+          lending: byRepo ? repoEntry!.value : cap.standby_lending_value,
+          lendingLabel: byRepo
+            ? `Repo lends against, ${lenderWords}`
+            : "Standby facility lends against",
+          haircut: byRepo ? regime?.repo_haircut : elig.standby_haircut,
+          note: byRepo ? undefined : "standby facility only",
         },
       ];
     });
-  }, [c, cfg, profile, lk, selection.funding, regime]);
+  }, [c, cfg, profile, lk, selection.funding, regime, lenderWords]);
 
   if (!cfg || !profile) {
     return (
-      <Statement question="What collateral can the fund still pledge?">
-        <Unavailable>No published inventory for this fund.</Unavailable>
-      </Statement>
+      <Opening
+        title="What can still be pledged?"
+        lede="No published inventory for this fund."
+        answer={
+          <Unavailable height={320}>
+            No published inventory for this fund.
+          </Unavailable>
+        }
+      />
     );
   }
 
+  const enc = cfg.encumbrance;
+  const otherFunds = FUNDS.map((f, i) => ({
+    f,
+    cfg: c.configurations[i],
+  })).filter((x) => x.cfg);
+
   return (
     <>
-      <Statement
-        question="What collateral can the fund still pledge?"
-        controls={<SelectionBar dims={["fund", "funding"]} label="Fund and funding regime for the inventory" />}
-        answer={
-          <div className="mb-stack">
-            <div className="collateral__answer">
-              <Num figure={cfg.encumbrance.unencumbered_treasuries} size="poster" />
-              <p className="mb-statement__caption">
-                of Treasury notes free to pledge at the opening close, {fundLabel(selection.fund)}, market value before haircuts.
-              </p>
-            </div>
-            <CapacityChart
-              level={2}
-              title="Holdings, pledges and lending value by asset"
-              reading={`${fundLabel(selection.fund)}: each asset's market value at the opening close, split into free and pledged, above what lenders advance against the free part after the ${fundingName.toLowerCase()} funding haircut and the standby haircut.`}
-              assets={assets}
-              fundingName={fundingName}
-            />
-          </div>
+      <Opening
+        className="collateral-opening"
+        title="What can still be pledged?"
+        lede="Holdings of the synthetic fund at the opening close: free, already pledged, and what lenders still advance after haircuts."
+        conditions={
+          <SelectionBar dims={["fund", "funding"]} label="Holdings shown for" />
         }
-        caption="USD millions at the opening close. Lending value is the free market value less the haircut, before facility limits."
-      >
-        <Notice title="Facility limits">
-          Lending value is not all borrowable. The standby facility lends at most <Num figure={cfg.standby_limit} />, with equities securing at most{" "}
-          <Num figure={cfg.equity_max_share} /> of a draw; uncommitted borrowing is capped at <Num figure={cfg.uncommitted_line} /> above the opening repo.
-        </Notice>
-        {regime ? (
-          <Notice title={`${fundingName} funding`}>{regime.description}</Notice>
-        ) : funding.loading ? (
-          <Placeholder shape="lines" />
-        ) : null}
-        <p className="mb-small collateral__synthetic">{meta?.statements.synthetic ?? c.conditioning}</p>
-      </Statement>
+        answer={
+          <Inventory
+            level={2}
+            title="Holdings by asset, USD millions"
+            reading="Free holdings split into what a lender advances and the haircut kept back; hatched holdings are already pledged."
+            rows={inventoryRows}
+            remaining={[
+              {
+                key: "line",
+                label: "Uncommitted line above the opening repo",
+                figure: cfg.uncommitted_line,
+              },
+              {
+                key: "standby",
+                label: "Standby facility limit",
+                figure: cfg.standby_limit,
+              },
+            ]}
+            selectedKey={asset}
+            onSelect={(k) => setAsset((cur) => (cur === k ? undefined : k))}
+            note={
+              regime
+                ? `${fundingLabel(selection.funding)} lending. ${regime.description}`
+                : undefined
+            }
+          />
+        }
+        aside={
+          <Metric
+            label="Treasury notes pledged nowhere"
+            figure={enc.unencumbered_treasuries}
+            tone="liquid"
+            gloss="Market value at the opening close, before any haircut"
+            compare={
+              <Comparison
+                title="Same measure, other funds"
+                items={otherFunds.map(({ f, cfg: oc }) => ({
+                  id: f.value,
+                  label: f.short,
+                  figure: oc.encumbrance.unencumbered_treasuries,
+                  current: f.value === selection.fund,
+                }))}
+              />
+            }
+          />
+        }
+      />
 
-      <Eligibility c={c} cfg={cfg} lk={lk} funding={funding} />
-      <Pledges profile={profile} cfg={cfg} />
-      <Policies c={c} />
-      <Comparison c={c} inst={inst} lk={lk} daysText={daysText} />
-      <FlatOutcomes c={c} lk={lk} />
+      <DollarSection
+        c={c}
+        cfg={cfg}
+        lk={lk}
+        regimes={regimes}
+        funding={funding}
+        asset={asset}
+      />
+      <PledgedSection cfg={cfg} profile={profile} />
+
+      <Section
+        id="collateral-policies"
+        className="collateral-ledger"
+        title="Five ways to meet a cash call"
+        reading="Each policy reads across: what happens when cash runs short, then what happens to collateral. Choosing one follows that policy's line through every chart below."
+      >
+        <Recipes
+          policies={c.policies}
+          lk={lk}
+          value={selection.policy}
+          onChange={(p) => setSelection({ policy: p })}
+        />
+        <Note lead="Every policy" className="collateral-ledger__rules">
+          {c.common_rules}
+        </Note>
+      </Section>
+
+      <Results c={c} inst={inst} lk={lk} meta={meta} />
+      <FlatSection c={c} lk={lk} />
     </>
   );
 }
 
-/* Eligibility, haircuts and lending value under each funding regime */
-function Eligibility({
+/* ---------- A dollar of each asset, lent against ---------- */
+
+type RegimeEntry = {
+  slug: ReturnType<Lookup["funding"]["fromKey"]>;
+  regime: FundingData["regimes"][number];
+  name: string;
+};
+
+function DollarSection({
   c,
   cfg,
   lk,
+  regimes,
   funding,
+  asset,
 }: {
   c: CollateralData;
-  cfg: CollateralData["configurations"][number];
+  cfg: CollateralConfig;
   lk: Lookup;
+  regimes: RegimeEntry[];
   funding: Loaded<FundingData>;
+  asset?: string;
 }) {
-  const eligRows = c.eligibility.map((e) => ({
-    key: e.asset.key,
-    asset: e.asset.label,
-    repo: e.repo && e.uncommitted ? "Accepted" : e.repo ? "Repo only" : e.uncommitted ? "Uncommitted only" : "Not accepted",
-    standby: e.standby_haircut,
-    dealer: e.independent_amount_valuation ?? "Not accepted",
-    vm: e.variation_margin ? "Accepted" : "Cash only",
-  }));
+  const { selection } = useSelection();
+  const assets = buildAssets(c.eligibility, regimes, selection.funding);
 
-  const regimeCols = c.funding_regimes.map((r) => ({ key: r.key, slug: lk.funding.fromKey(r), label: r.label }));
+  const regimeCols = c.funding_regimes.map((r) => {
+    const slug = lk.funding.fromKey(r);
+    return { key: r.key, label: slug ? fundingLabel(slug) : r.label };
+  });
   const lendRows = cfg.capacity.map((cap) => {
-    const row: Record<string, unknown> = { key: cap.asset.key, asset: cap.asset.label, free: cap.free, standby: cap.standby_lending_value };
-    for (const rc of regimeCols) {
-      const entry = cap.repo_lending_value.find((r) => r.key === rc.key);
-      row[`repo-${rc.key}`] = entry?.value ?? "Not accepted";
-    }
+    const row: Record<string, unknown> = {
+      key: cap.asset.key,
+      asset: cap.asset.label,
+      free: cap.free,
+      standby: cap.standby_lending_value,
+    };
+    for (const rc of regimeCols)
+      row[`repo-${rc.key}`] =
+        cap.repo_lending_value.find((r) => r.key === rc.key)?.value ??
+        "Not accepted";
     return row;
   });
 
   return (
-    <section className="mb-section collateral__section" aria-labelledby="collateral-elig">
-      <h2 id="collateral-elig" className="mb-h2">
-        Who accepts which asset, at what haircut
-      </h2>
-      <p className="collateral__lede">
-        Treasury notes secure repo, uncommitted borrowing, the standby facility and independent amounts. Equities secure only standby draws. Variation margin
-        is paid in cash.
-      </p>
-      <div className="collateral__pair">
-        <div className="collateral__haircuts">
-          <h3 className="mb-h3">Repo haircut once funding stress starts</h3>
-          {funding.data ? (
-            <dl className="collateral__strip">
-              {funding.data.regimes.map((r) => {
-                const slug = lk.funding.fromKey(r);
-                return (
-                  <div key={r.key}>
-                    <dt>{slug ? fundingLabel(slug) : r.label}</dt>
-                    <dd>
-                      <Num figure={r.repo_haircut} size="large" />
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          ) : funding.loading ? (
-            <Placeholder shape="lines" />
-          ) : (
-            <Empty>Repo haircuts could not be loaded.</Empty>
-          )}
-        </div>
+    <Section
+      id="collateral-dollar"
+      layout="aside"
+      title="What a dollar of each asset secures"
+      reading="Each ruler is one US dollar of market value. Filled is what the lender advances or the dealer counts; open is the haircut kept back."
+      side={
+        <Note lead="Limits still apply">
+          The standby facility lends at most <Num figure={cfg.standby_limit} />,
+          with equities securing at most <Num figure={cfg.equity_max_share} />{" "}
+          of a draw. Uncommitted borrowing is capped at{" "}
+          <Num figure={cfg.uncommitted_line} /> above the opening repo.
+        </Note>
+      }
+    >
+      {funding.data ? (
+        <HaircutMatrix
+          assets={assets}
+          selectedAsset={asset}
+          caption="Haircut or valuation by asset and agreement"
+        />
+      ) : funding.loading ? (
+        <Loading shape="table" />
+      ) : (
+        <Unavailable height={240}>
+          Repo haircuts could not be loaded. Reload the page to try again.
+        </Unavailable>
+      )}
+      <Disclosure summary="Lending value in USD millions">
         <DataTable
-          caption="Eligibility and haircut by asset"
+          caption="Lending value of free holdings by lender behaviour"
+          hideCaption
           rowKey="key"
           columns={[
             { key: "asset", header: "Asset" },
-            { key: "repo", header: "Repo and uncommitted borrowing" },
-            { key: "standby", header: "Standby haircut", align: "right" },
-            { key: "dealer", header: "Dealer valuation, independent amount", align: "right" },
-            { key: "vm", header: "Variation margin" },
+            { key: "free", header: "Free, market value", num: { bare: true } },
+            ...regimeCols.map((rc) => ({
+              key: `repo-${rc.key}`,
+              header: `Repo, ${rc.label.toLowerCase()} lending`,
+              align: "right" as const,
+              num: { bare: true },
+            })),
+            { key: "standby", header: "Standby facility", num: { bare: true } },
           ]}
-          rows={eligRows}
-          note="Dealer valuation is the share of market value a dealer counts toward the independent amount."
+          rows={lendRows}
+          note="USD millions at the opening close, before facility limits. Tighter lending raises the repo haircut, so the same free holding secures less."
         />
-      </div>
-      <DataTable
-        caption="Lending value of free holdings by funding regime"
-        rowKey="key"
-        columns={[
-          { key: "asset", header: "Asset" },
-          { key: "free", header: "Free, market value", align: "right", num: { bare: true } },
-          ...regimeCols.map((rc) => ({
-            key: `repo-${rc.key}`,
-            header: `Repo, ${rc.slug ? fundingLabel(rc.slug) : rc.label}`,
-            align: "right" as const,
-            num: { bare: true },
-          })),
-          { key: "standby", header: "Standby", align: "right", num: { bare: true } },
-        ]}
-        rows={lendRows}
-        note="USD millions, before facility limits. A tighter funding regime raises the repo haircut and lowers what the same free holding secures."
-      />
-    </section>
+      </Disclosure>
+    </Section>
   );
 }
 
-/* Pledges at the opening close and the coverage they provide */
-function Pledges({
-  profile,
+/* ---------- Already pledged, against what is required ---------- */
+
+function PledgedSection({
   cfg,
+  profile,
 }: {
+  cfg: CollateralConfig;
   profile: InstitutionData["configurations"][number];
-  cfg: CollateralData["configurations"][number];
 }) {
+  const enc = cfg.encumbrance;
+  const repo: CoverageGroup = {
+    key: "repo",
+    name: "Repo lender",
+    pledged: [{ key: "pool", label: "Pool", figure: enc.repo_pool }],
+    counted: enc.repo_coverage_provided,
+    countedLabel: "Counted after the haircut",
+    required: enc.repo_coverage_required,
+    requiredLabel: "Required: principal plus accrued interest",
+  };
+  const dealers: CoverageGroup[] = enc.independent_amounts.map((d) => ({
+    key: d.dealer.key,
+    name: `${d.dealer.label}, independent amount`,
+    pledged: [
+      { key: "sec", label: "Securities", figure: d.posted_securities },
+      { key: "cash", label: "Cash", figure: d.posted_cash },
+    ],
+    counted: d.valued,
+    countedLabel: "Counted after the dealer valuation",
+    required: d.required,
+    requiredLabel: "Required",
+  }));
+
   const locations = profile.inventory[0]?.locations ?? [];
   const rows = profile.inventory.map((inv) => {
-    const row: Record<string, unknown> = { key: inv.asset.key, asset: inv.asset.label, holding: inv.holding };
+    const row: Record<string, unknown> = {
+      key: inv.asset.key,
+      asset: inv.asset.label,
+      holding: inv.holding,
+    };
     for (const l of inv.locations) row[`loc-${l.key}`] = l.value;
     return row;
   });
-  const enc = cfg.encumbrance;
-  const short = (f: Figure, g: Figure) => (f.value ?? 0) < (g.value ?? 0);
-  const crossed = short(enc.repo_coverage_provided, enc.repo_coverage_required) || enc.independent_amounts.some((d) => short(d.valued, d.required));
 
   return (
-    <>
-      <section className="mb-section collateral__section" aria-labelledby="collateral-pledges">
-        <h2 id="collateral-pledges" className="mb-h2">
-          What is already pledged at the opening
-        </h2>
-        <DataTable
-          caption="Market value by location at the opening close"
-          rowKey="key"
-          columns={[
-            { key: "asset", header: "Asset" },
-            { key: "holding", header: "Held", align: "right", num: { bare: true } },
-            ...locations.map((l) => ({ key: `loc-${l.key}`, header: l.label, align: "right" as const, num: { bare: true } })),
-          ]}
-          rows={rows}
-          note="USD millions."
-        />
-      </section>
-      <div className="collateral__coverage" aria-labelledby="collateral-coverage" role="group">
-        <h3 id="collateral-coverage" className="mb-h3 collateral__coverage-title">
-          Pledged value against what each counterparty requires
-        </h3>
-        <HeadroomLine
-          label={crossed ? "Coverage short" : "Coverage line"}
-          crossed={crossed}
-          aboveLabel="Pledged value after haircut or valuation"
-          belowLabel="Coverage required"
-          above={
-            <div className="collateral__cov">
-              <div>
-                <p className="collateral__covhead">Repo lender, pool after haircut</p>
-                <Num figure={enc.repo_coverage_provided} size="large" />
-                <p className="mb-small">
-                  Pool market value <Num figure={enc.repo_pool} />
-                </p>
-              </div>
-              {enc.independent_amounts.map((d) => (
-                <div key={d.dealer.key}>
-                  <p className="collateral__covhead">{d.dealer.label}, posted and valued</p>
-                  <Num figure={d.valued} size="large" />
-                  <p className="mb-small">
-                    Securities <Num figure={d.posted_securities} />, cash <Num figure={d.posted_cash} />
-                  </p>
-                </div>
-              ))}
-            </div>
-          }
-          below={
-            <div className="collateral__cov">
-              <div>
-                <p className="collateral__covhead">Principal plus accrued interest</p>
-                <Num figure={enc.repo_coverage_required} size="large" />
-              </div>
-              {enc.independent_amounts.map((d) => (
-                <div key={d.dealer.key}>
-                  <p className="collateral__covhead">{d.dealer.label}, independent amount required</p>
-                  <Num figure={d.required} size="large" />
-                </div>
-              ))}
-            </div>
-          }
-        />
+    <Section
+      id="collateral-pledged"
+      layout="split"
+      className="collateral-pledged"
+      title="Already pledged, against what is required"
+      reading="Collateral posted at the opening close, the value each counterparty counts after a haircut or valuation, and the cover required."
+    >
+      <Coverage group={repo} />
+      {dealers.map((d) => (
+        <Coverage key={d.key} group={d} />
+      ))}
+      <div className="collateral-pledged__more">
+        <Disclosure summary="Holdings by location">
+          <DataTable
+            caption="Market value by location at the opening close"
+            hideCaption
+            rowKey="key"
+            columns={[
+              { key: "asset", header: "Asset" },
+              { key: "holding", header: "Held", num: { bare: true } },
+              ...locations.map((l) => ({
+                key: `loc-${l.key}`,
+                header: l.label,
+                align: "right" as const,
+                num: { bare: true },
+              })),
+            ]}
+            rows={rows}
+            note="USD millions."
+          />
+        </Disclosure>
       </div>
-    </>
+    </Section>
   );
 }
 
-/* The five decision policies in plain words */
-function Policies({ c }: { c: CollateralData }) {
-  return (
-    <Band tone="field" labelledBy="collateral-policies">
-      <h2 id="collateral-policies" className="mb-h2">
-        What each policy does with collateral
-      </h2>
-      <dl className="collateral__policies">
-        {c.policies.map((p) => (
-          <div key={p.key} className="collateral__policy">
-            <dt>{p.label}</dt>
-            <dd>
-              <p>{p.description}</p>
-              <p className="collateral__policy-coll">{p.collateral}</p>
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <Notice tone="field">
-        {c.common_rules}
-      </Notice>
-    </Band>
-  );
-}
+/* ---------- Policy comparison for the chosen conditions ---------- */
 
-/* Published results for the selected fund, funding and market */
-function Comparison({ c, inst, lk, daysText }: { c: CollateralData; inst: InstitutionData; lk: Lookup; daysText: string }) {
-  const { selection } = useSelection();
-  const availability: Availability = (s) => hasCell(c, inst, lk, s);
-  const profile = institutionConfig(c, inst, selection.fund);
-  const row = resilienceRow(lk, profile, selection);
-  const cellName = `${fundLabel(selection.fund)}; ${fundingLabel(selection.funding)} funding; ${marketLabel(selection.market)} market`;
+type Measure = "failure" | "net" | "cost";
 
-  const sortByPolicy = <T,>(xs: T[], key: (x: T) => PolicyKey | undefined) => [...xs].sort((a, b) => policyOrder(key(a)) - policyOrder(key(b)));
+/* Two spaces each side keep the two direct labels apart when gross and net almost coincide. The
+   chart keeps them (white-space: pre in collateral.css); the readout and the exact figures
+   collapse them, so no line there starts indented. */
+const A_LABEL = "  Gross  ";
+const B_LABEL = "  Net of last-day financing  ";
 
-  return (
-    <section className="mb-section collateral__section" aria-labelledby="collateral-compare">
-      <h2 id="collateral-compare" className="mb-h2">
-        Which policy keeps the fund paying here?
-      </h2>
-      <div className="collateral__controls">
-        <SelectionBar dims={["fund", "funding", "market"]} availability={availability} label="Fund, funding and market for the policy comparison" />
-      </div>
-      <p className="mb-small collateral__cell">{cellName}.</p>
-      {!row?.computed ? (
-        <Unavailable>{reasonText(row?.reason?.note) ?? "This combination of fund, funding and market conditions was not modelled. Nothing is estimated or filled in."}</Unavailable>
-      ) : (
-        <ComparisonResults
-          c={c}
-          inst={inst}
-          lk={lk}
-          daysText={daysText}
-          rows={sortByPolicy(row.policies, (p) => lk.policy.fromKey(p.policy))}
-          sortByPolicy={sortByPolicy}
-        />
-      )}
-    </section>
-  );
-}
-
-function ComparisonResults({
+function Results({
   c,
   inst,
   lk,
-  daysText,
-  rows,
-  sortByPolicy,
+  meta,
 }: {
   c: CollateralData;
   inst: InstitutionData;
   lk: Lookup;
-  daysText: string;
-  rows: InstitutionData["configurations"][number]["resilience"][number]["policies"];
-  sortByPolicy: <T>(xs: T[], key: (x: T) => PolicyKey | undefined) => T[];
+  meta?: MetaData;
 }) {
-  const { selection } = useSelection();
-  const optimising = rows.find((p) => lk.policy.fromKey(p.policy) === "optimising");
-
-  const terminal = sortByPolicy(inCell(c.terminal, c, lk, selection), (t) => lk.policy.fromKey(t.policy));
-  const diffs = sortByPolicy(inCell(c.differences, c, lk, selection), (d) => lk.policy.fromKey(d.base_policy));
-  const opt = sortByPolicy(inCell(c.optimising, c, lk, selection), (d) => lk.policy.fromKey(d.base_policy));
-
+  const { selection, setSelection } = useSelection();
+  const availability: Availability = (s) => hasCell(c, inst, lk, s);
+  const profile = institutionConfig(c, inst, selection.fund);
+  const row = resilienceRow(lk, profile, selection);
+  const rows = policyRows(lk, row);
+  const computed = Boolean(row?.computed);
+  const reason =
+    reasonText(row?.reason?.note) ??
+    "These conditions were not modelled. Nothing is estimated or filled in.";
   const label = (choice: { key: string; label: string }) => {
     const slug = lk.policy.fromKey(choice);
     return slug ? policyLabel(slug) : choice.label;
   };
+  const choose = (p: string) => setSelection({ policy: p as PolicyKey });
 
+  const ruleRows = rows.filter((p) => p.slug !== "optimising");
+  const selected = rows.find((p) => p.slug === selection.policy) ?? ruleRows[0];
+  const optimising = rows.find((p) => p.slug === "optimising");
+
+  const terminal = byPolicy(inCell(c.terminal, c, lk, selection), (t) =>
+    lk.policy.fromKey(t.policy),
+  );
+  const diffs = byPolicy(inCell(c.differences, c, lk, selection), (d) =>
+    lk.policy.fromKey(d.base_policy),
+  );
+  const opt = byPolicy(inCell(c.optimising, c, lk, selection), (d) =>
+    lk.policy.fromKey(d.base_policy),
+  );
+
+  const [measure, setMeasure] = useState<Measure>("failure");
   const changeRows: ChangeRow[] = diffs.map((d) => ({
     key: `${d.base_policy.key}-${d.other_policy.key}`,
     label: `${label(d.other_policy)} against ${label(d.base_policy)}`,
     policy: lk.policy.fromKey(d.other_policy),
-    figure: d.failure,
-    extra: { net: d.terminal_free_cash_net, cost: d.total_cost },
+    change:
+      measure === "failure"
+        ? d.failure
+        : measure === "net"
+          ? d.terminal_free_cash_net
+          : d.total_cost,
   }));
+  const measureText: Record<
+    Measure,
+    { axis: string; worse: "positive" | "negative"; reading: string }
+  > = {
+    failure: {
+      axis: "Change in missed payments, percentage points of trials",
+      worse: "positive",
+      reading:
+        "Left of zero, the first policy misses fewer payments than the second on identical trials.",
+    },
+    net: {
+      axis: "Change in mean net free cash on day 30, USD millions",
+      worse: "negative",
+      reading:
+        "Right of zero, the first policy ends the 30 business days with more free cash, net of last-day financing.",
+    },
+    cost: {
+      axis: "Change in mean funding, fee and sale cost, USD millions",
+      worse: "positive",
+      reading:
+        "Right of zero, the first policy pays more to fund, borrow and sell over the 30 business days.",
+    },
+  };
 
-  const cashRows: (CashRow & { grossTrials: Figure })[] = terminal.map((t) => ({
-    key: t.policy.key,
+  const cashRows: DumbbellRow[] = terminal.map((t) => ({
+    key: lk.policy.fromKey(t.policy) ?? t.policy.key,
     label: label(t.policy),
     policy: lk.policy.fromKey(t.policy),
-    gross: t.terminal_free_cash,
-    net: t.terminal_free_cash_net,
-    cost: t.total_cost,
-    trials: t.terminal_free_cash_net_trials,
-    grossTrials: t.terminal_free_cash_trials,
+    a: t.terminal_free_cash,
+    b: t.terminal_free_cash_net,
   }));
 
-  const optCash: CashRow[] = opt.flatMap((o) => [
-    {
-      key: `${o.base_policy.key}-base`,
-      label: `${label(o.base_policy)}, paired trials`,
-      policy: lk.policy.fromKey(o.base_policy),
-      gross: o.terminal_free_cash.base,
-      net: o.terminal_free_cash_net.base,
-      trials: o.terminal_free_cash_net.trials,
-    },
-    {
-      key: `${o.base_policy.key}-opt`,
-      label: `Optimising, paired with ${label(o.base_policy)}`,
-      policy: "optimising" as PolicyKey,
-      gross: o.terminal_free_cash.other,
-      net: o.terminal_free_cash_net.other,
-      trials: o.terminal_free_cash_net.trials,
-    },
-  ]);
+  const notComputedBlock = <Unavailable height={220}>{reason}</Unavailable>;
 
   return (
-    <div className="mb-stack collateral__results">
-      <Notice title="Conditional result">{c.conditioning}</Notice>
-
-      <IntervalDotPlot
-        title={`Missed payments within ${daysText} business days`}
-        reading="Each mark is a policy's failure incidence with the 95% interval; a ring at zero marks no failure observed, with a dashed line to the upper bound."
-        rows={rows.map((p) => {
-          const slug = lk.policy.fromKey(p.policy);
-          return { key: p.policy.key, label: label(p.policy), policy: slug, figure: p.incidence };
-        })}
-        xLabel="Failure incidence, % of trials"
-        scale="sqrt"
-      />
-      <div className="collateral__notes">
-        <Notice tone="fail" title="Missed payment, not insolvency">
-          {inst.failure_definition}
-        </Notice>
-        <Notice title="Negligible failure">{inst.numerical_scale} The axis is stretched near zero so small incidences stay visible.</Notice>
-      </div>
-
-      {changeRows.length > 0 ? (
-        <>
-          <ChangePlot
-            title="Change in failure incidence on the same trials"
-            reading="Each row runs two policies on identical trials; the change is the first policy's incidence less the second's, with the 95% interval."
-            rows={changeRows}
-            extraColumns={[
-              { key: "net", header: `Change in net free cash at the day ${daysText} close, USD millions`, num: { bare: true } },
-              { key: "cost", header: "Change in mean cost, USD millions", num: { bare: true, digits: 3 } },
-            ]}
-          />
-          <Notice title="Intervals">Each interval holds for that comparison only, not jointly across the rows shown together.</Notice>
-        </>
-      ) : (
-        <Empty>No paired comparison is published for this combination.</Empty>
-      )}
-
-      {cashRows.length > 0 && (
-        <>
-          <CashDumbbell
-            title={`Day ${daysText} free cash, gross and net`}
-            reading={`For trials that reach day ${daysText} without a missed payment, mean free cash before and after deducting borrowing newly accepted on the last day, with 95% intervals.`}
-            rows={cashRows}
-            axisLabel={`Mean free cash at the day ${daysText} close, USD millions`}
-          />
-          <Notice title="Gross flatters last-day borrowing">
-            A policy that borrows on the last day shows more gross cash than the fund holds unaided. The net figure deducts uncommitted borrowing and standby
-            draws newly accepted on day {daysText}.
-          </Notice>
-          <DataTable
-            caption={`Mean cost over ${daysText} business days`}
-            rowKey="key"
-            columns={[
-              { key: "label", header: "Policy" },
-              { key: "cost", header: "Mean cost", align: "right", num: { bare: true, digits: 3 } },
-              {
-                key: "survive",
-                header: `Trials reaching day ${daysText}`,
-                align: "right",
-                render: (r) => <Num figure={r.grossTrials as Figure} />,
-              },
-            ]}
-            rows={cashRows}
-            note="Funding, fee and sale cost, USD millions."
-          />
-        </>
-      )}
-
-      <div className="collateral__opt">
-        <h3 className="mb-h3 collateral__h3">Optimising policy, on a targeted sample</h3>
-        {opt.length > 0 ? (
-          <div className="mb-stack">
-            <Notice title="Different planning inputs">{c.optimising_disclosure}</Notice>
-            {optimising && (
-              <p className="collateral__optinc">
-                Failure incidence of the optimising policy, {fundLabel(selection.fund)}, {fundingLabel(selection.funding).toLowerCase()} funding,{" "}
-                {marketLabel(selection.market).toLowerCase()} market: <Num figure={optimising.incidence} interval />
-              </p>
-            )}
-            <DataTable
-              caption="Optimising policy against each rule policy"
-              rowKey="key"
-              columns={[
-                { key: "label", header: "Compared with" },
-                { key: "base", header: "Failure incidence, rule policy", align: "right", num: { count: true } },
-                { key: "change", header: "Change, optimising less rule policy, on the paired trials", align: "right", render: (r) => <PpNum figure={r.change as Figure} interval /> },
-                { key: "cost", header: "Change in mean cost, USD millions", align: "right", num: { bare: true, digits: 3, interval: true } },
-              ]}
-              rows={opt.map((o) => ({
-                key: o.base_policy.key,
-                label: label(o.base_policy),
-                base: o.failure.base,
-                change: o.failure.difference,
-                cost: o.total_cost.difference,
-              }))}
-              note="Each change is estimated on a targeted sample of paired trials with sampling weights, so holds for that comparison only."
-            />
-            <CashDumbbell
-              title={`Optimising: day ${daysText} free cash`}
-              reading="On sampled pairs where both policies reach the last day, mean free cash before and after deducting financing newly accepted on that day."
-              rows={optCash}
-              axisLabel={`Mean free cash at the day ${daysText} close, USD millions`}
-              level={4}
-            />
-          </div>
+    <>
+      <Section
+        id="collateral-incidence"
+        layout="wide"
+        className="collateral-incidence"
+        title="How often each policy misses a payment"
+        reading="Share of modelled 30-day outcomes with a missed contractual payment or delivery, under the conditions chosen here."
+      >
+        <SelectionBar
+          dims={["fund", "funding", "market"]}
+          availability={availability}
+          label="Results shown for"
+        />
+        {!computed || !selected ? (
+          <>
+            {notComputedBlock}
+            <Note lead="Further results">
+              Paired changes, day 30 cash and the optimising comparison follow
+              once a computed combination is chosen.
+            </Note>
+          </>
         ) : (
-          <Unavailable>{reasonText(optimising?.incidence.note) ?? "The optimising policy was not assessed for this combination."}</Unavailable>
+          <>
+            <TrialFieldGroup
+              title="One square per modelled 30-day outcome"
+              reading="Ember squares missed a payment or delivery; faint ember runs to the upper end of the 95% interval. The optimising policy, estimated from a sample, follows below."
+              items={ruleRows.map((p) => ({
+                key: p.slug ?? p.policy.key,
+                label: label(p.policy),
+                policy: p.slug,
+                figure: p.incidence,
+              }))}
+              selectedKey={selection.policy}
+              onSelect={choose}
+            />
+            <div className="collateral-incidence__pair">
+              <Metric
+                size="lead"
+                label={`${label(selected.policy)}: payment missed within the horizon`}
+                figure={selected.incidence}
+                note={
+                  selected.slug === "optimising"
+                    ? c.optimising_disclosure
+                    : undefined
+                }
+                compare={
+                  <Comparison
+                    title="Other policies, same conditions"
+                    items={rows
+                      .filter((p) => p !== selected)
+                      .map((p) => ({
+                        id: p.policy.key,
+                        label: label(p.policy),
+                        figure: p.incidence,
+                      }))}
+                  />
+                }
+              />
+              <IntervalCompare
+                title="Estimates with 95% intervals"
+                reading="Each point is a policy's share of outcomes with a missed payment; the bar spans the 95% interval."
+                rows={rows.map((p) => ({
+                  key: p.slug ?? p.policy.key,
+                  label: label(p.policy),
+                  policy: p.slug,
+                  figure: p.incidence,
+                }))}
+                scale="sqrt"
+                scaleControl
+                selectedKey={selection.policy}
+                onSelect={choose}
+                axisTitle="Share of trials with a missed payment, %"
+              />
+            </div>
+            <div className="collateral-incidence__notes">
+              <Note lead="A missed payment, not insolvency">
+                {inst.failure_definition}
+              </Note>
+              <Note lead="Negligible failures">{inst.numerical_scale}</Note>
+              <Note lead="Conditional">
+                {meta?.statements.synthetic ?? c.conditioning}
+              </Note>
+            </div>
+          </>
         )}
-      </div>
-    </div>
+      </Section>
+
+      {computed && (
+        <>
+          <Section
+            id="collateral-paired"
+            className="collateral-paired"
+            title="Two policies on the same trials"
+            reading="Each row runs two policies on identical modelled outcomes. The bar is the change, first policy less second, with the 95% interval."
+          >
+            {!computed ? (
+              notComputedBlock
+            ) : changeRows.length === 0 ? (
+              <Empty>
+                No paired comparison is published for these conditions.
+              </Empty>
+            ) : (
+              <>
+                <Switch
+                  legend="Measure"
+                  value={measure}
+                  onChange={(v) => setMeasure(v as Measure)}
+                  options={[
+                    { value: "failure", label: "Missed payments" },
+                    { value: "net", label: "Net cash" },
+                    { value: "cost", label: "Cost" },
+                  ]}
+                />
+                <ChangeBars
+                  title={
+                    measure === "failure"
+                      ? "Change in missed payments"
+                      : measure === "net"
+                        ? "Change in net free cash on day 30"
+                        : "Change in cost over the horizon"
+                  }
+                  reading={measureText[measure].reading}
+                  rows={changeRows}
+                  worse={measureText[measure].worse}
+                  axisTitle={measureText[measure].axis}
+                />
+                <Note lead="Intervals">
+                  Each interval holds for that comparison alone, not jointly
+                  across the rows shown together.
+                </Note>
+              </>
+            )}
+          </Section>
+
+          <Section
+            id="collateral-cash"
+            className="collateral-trail"
+            title="Cash left on day 30, gross and net"
+            reading="For outcomes that reach the last day without a missed payment: mean free cash before and after deducting financing newly taken that day."
+          >
+            {!computed ? (
+              notComputedBlock
+            ) : cashRows.length === 0 ? (
+              <Empty>
+                No day 30 cash figures are published for these conditions.
+              </Empty>
+            ) : (
+              <div className="collateral-trail__grid">
+                <Dumbbell
+                  title="Mean free cash at the day 30 close"
+                  reading="The ring is gross free cash, the filled mark the same cash net of last-day financing."
+                  rows={cashRows}
+                  aLabel={A_LABEL}
+                  bLabel={B_LABEL}
+                  worse="lower"
+                  axisTitle="Mean free cash at the day 30 close, USD millions"
+                  selectedKey={selection.policy}
+                  onSelect={choose}
+                />
+                <div className="collateral-trail__side">
+                  <Note lead="Gross flatters last-day borrowing">
+                    A policy that borrows on the last day shows more gross cash
+                    than the fund holds unaided. The net figure deducts
+                    uncommitted borrowing and standby draws newly accepted that
+                    day.
+                  </Note>
+                  <Comparison
+                    title="Mean funding, fee and sale cost over the horizon"
+                    digits={3}
+                    items={terminal.map((t) => ({
+                      id: t.policy.key,
+                      label: label(t.policy),
+                      figure: t.total_cost,
+                      current: lk.policy.fromKey(t.policy) === selection.policy,
+                    }))}
+                  />
+                  <Disclosure summary="Day 30 cash, cost and outcomes by policy">
+                    <DataTable
+                      caption="Day 30 free cash and cost by policy"
+                      hideCaption
+                      rowKey="key"
+                      current={selection.policy}
+                      columns={[
+                        { key: "label", header: "Policy" },
+                        {
+                          key: "gross",
+                          header: "Gross",
+                          num: { bare: true, interval: true },
+                        },
+                        {
+                          key: "net",
+                          header: "Net of last-day financing",
+                          num: { bare: true, interval: true },
+                        },
+                        { key: "trials", header: "Outcomes reaching day 30" },
+                        {
+                          key: "cost",
+                          header: "Mean cost",
+                          num: { bare: true, digits: 3 },
+                        },
+                      ]}
+                      rows={terminal.map((t) => ({
+                        key: lk.policy.fromKey(t.policy) ?? t.policy.key,
+                        label: label(t.policy),
+                        gross: t.terminal_free_cash,
+                        net: t.terminal_free_cash_net,
+                        trials: t.terminal_free_cash_net_trials,
+                        cost: t.total_cost,
+                      }))}
+                      note="USD millions, with 95% intervals."
+                    />
+                  </Disclosure>
+                </div>
+              </div>
+            )}
+          </Section>
+
+          <Section
+            id="collateral-optimising"
+            className="collateral-opt"
+            title="Optimising, on a targeted sample"
+            reading="The optimising policy against each rule policy, on paired outcomes drawn with sampling weights."
+          >
+            {!computed ? (
+              notComputedBlock
+            ) : opt.length === 0 ? (
+              <Unavailable height={200}>
+                {reasonText(optimising?.incidence.note) ??
+                  "The optimising policy was not assessed for these conditions."}
+              </Unavailable>
+            ) : (
+              <div className="collateral-opt__grid">
+                <div className="collateral-opt__lead">
+                  {optimising && (
+                    <Metric
+                      label="Optimising: payment missed within the horizon"
+                      figure={optimising.incidence}
+                    />
+                  )}
+                  <Note lead="Different planning inputs">
+                    {c.optimising_disclosure}
+                  </Note>
+                </div>
+                <div className="collateral-opt__body">
+                  <DataTable
+                    caption="Optimising against each rule policy"
+                    rowKey="key"
+                    current={selection.policy}
+                    columns={[
+                      { key: "label", header: "Compared with" },
+                      {
+                        key: "base",
+                        header: OPT_HEAD.base,
+                        align: "right",
+                        render: (r) => (
+                          <>
+                            <span className="collateral-opt__key">{OPT_HEAD.base}</span>
+                            <Num figure={r.base as Figure} count />
+                          </>
+                        ),
+                      },
+                      {
+                        key: "change",
+                        header: OPT_HEAD.change,
+                        align: "right",
+                        render: (r) => (
+                          <>
+                            <span className="collateral-opt__key">{OPT_HEAD.change}</span>
+                            <ChartNum figure={r.change as Figure} />
+                            <OptInterval figure={r.change as Figure} />
+                          </>
+                        ),
+                      },
+                      {
+                        key: "cost",
+                        header: OPT_HEAD.cost,
+                        align: "right",
+                        render: (r) => (
+                          <>
+                            <span className="collateral-opt__key">{OPT_HEAD.cost}</span>
+                            <Num figure={r.cost as Figure} bare digits={3} />
+                            <OptInterval figure={r.cost as Figure} cost />
+                          </>
+                        ),
+                      },
+                    ]}
+                    rows={opt.map((o) => ({
+                      key:
+                        lk.policy.fromKey(o.base_policy) ?? o.base_policy.key,
+                      label: label(o.base_policy),
+                      base: o.failure.base,
+                      change: o.failure.difference,
+                      cost: o.total_cost.difference,
+                    }))}
+                    note="Each change is estimated on a targeted sample of paired outcomes with sampling weights, so holds for that comparison alone."
+                  />
+                  <Dumbbell
+                    level={3}
+                    title="Day 30 free cash on the paired outcomes"
+                    reading="Where both policies reach the last day: gross free cash (ring) against cash net of last-day financing (filled). Gross figures flatter the optimising policy."
+                    rows={opt.flatMap((o) => [
+                      {
+                        key: `${o.base_policy.key}-base`,
+                        label: `${label(o.base_policy)}, paired outcomes`,
+                        policy: lk.policy.fromKey(o.base_policy),
+                        a: o.terminal_free_cash.base,
+                        b: o.terminal_free_cash_net.base,
+                      },
+                      {
+                        key: `${o.base_policy.key}-opt`,
+                        label: `Optimising, paired with ${label(o.base_policy)}`,
+                        policy: "optimising",
+                        a: o.terminal_free_cash.other,
+                        b: o.terminal_free_cash_net.other,
+                      },
+                    ])}
+                    aLabel={A_LABEL}
+                    bLabel={B_LABEL}
+                    axisTitle="Mean free cash at the day 30 close, USD millions"
+                  />
+                </div>
+              </div>
+            )}
+          </Section>
+        </>
+      )}
+    </>
   );
 }
 
-/* Flat-market outcomes over the funding points, by policy */
-function FlatOutcomes({ c, lk }: { c: CollateralData; lk: Lookup }) {
-  const { selection } = useSelection();
+/* ---------- Failures with market prices held flat ---------- */
+
+function FlatSection({ c, lk }: { c: CollateralData; lk: Lookup }) {
+  const { selection, setSelection } = useSelection();
   const cfg = collateralConfig(c, selection.fund);
-  const rows: FlatRow[] = c.flat_outcomes
-    .filter((f) => f.configuration.key === cfg?.key)
-    .map((f) => {
-      const slug = lk.policy.fromKey(f.policy);
-      return {
-        key: f.policy.key,
-        label: slug ? policyLabel(slug) : f.policy.label,
-        policy: slug,
-        points: f.points,
-        failing: f.failing,
-        numerical: f.failing_numerical,
-      };
-    })
-    .sort((a, b) => policyOrder(a.policy) - policyOrder(b.policy));
-  const disclosure = c.flat_outcomes.find((f) => f.configuration.key === cfg?.key && f.disclosure)?.disclosure;
+  const rows: PointRow[] = byPolicy(
+    c.flat_outcomes
+      .filter((f) => f.configuration.key === cfg?.key)
+      .map((f) => {
+        const slug = lk.policy.fromKey(f.policy);
+        return {
+          key: f.policy.key,
+          label: slug ? policyLabel(slug) : f.policy.label,
+          policy: slug,
+          points: f.points,
+          failing: f.failing,
+          numerical: f.failing_numerical,
+        };
+      }),
+    (r) => r.policy,
+  );
+  const disclosure = c.flat_outcomes.find(
+    (f) => f.configuration.key === cfg?.key && f.disclosure,
+  )?.disclosure;
 
   return (
-    <section className="mb-section collateral__section" aria-labelledby="collateral-flat">
-      <h2 id="collateral-flat" className="mb-h2">
-        Which funding terms fail with no market move?
-      </h2>
-      <p className="collateral__lede">
-        Each funding point is one combination of the funding terms. With prices held flat, a missed payment comes from funding and the policy alone. Results
-        for {fundLabel(selection.fund)}, whatever the market selected.
-      </p>
+    <Section
+      id="collateral-flat"
+      className="collateral-flat"
+      title="Failures with market prices held flat"
+      reading={`Each square is one funding point, a combination of the funding terms. With prices flat, a missed payment comes from funding and the policy alone. ${fundLabel(selection.fund)}, any market.`}
+    >
       {rows.length > 0 ? (
-        <FlatBars
-          title="Funding points with a missed payment, flat market"
-          reading="Each bar counts the funding points at which the policy misses a payment while prices stay flat; the outline runs to all funding points."
-          rows={rows}
-        />
+        <>
+          <PointFields
+            rows={rows}
+            selected={selection.policy}
+            onSelect={(p) => setSelection({ policy: p })}
+          />
+          {disclosure && <Note lead="Optimising policy">{disclosure}</Note>}
+          <Disclosure>
+            <DataTable
+              caption="Funding points with a missed payment on a flat market"
+              hideCaption
+              rowKey="key"
+              current={selection.policy}
+              columns={[
+                { key: "label", header: "Policy" },
+                {
+                  key: "failing",
+                  header: "Funding points with a missed payment",
+                },
+                { key: "numerical", header: "Of which negligible failures" },
+                { key: "points", header: "Funding points" },
+              ]}
+              rows={rows.map((r) => ({ ...r, key: r.policy ?? r.key }))}
+              note="Exact counts over every funding point, 30 business days."
+            />
+          </Disclosure>
+        </>
       ) : (
-        <Unavailable>No flat-market results are published for this fund.</Unavailable>
+        <Unavailable height={200}>
+          No flat-market results are published for this fund.
+        </Unavailable>
       )}
-      {disclosure && <Notice title="Optimising policy">{disclosure}</Notice>}
-    </section>
+    </Section>
   );
 }

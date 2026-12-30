@@ -1,136 +1,151 @@
 /*
-  Wrong-way risk: the dependence measure by dependence setting, on the fund's own book and on
-  the mirror book that serves as control, after and before collateral, for one dealer and one
-  close-out period at a time. Stated as measured.
+  Wrong-way risk: is exposure higher on the days a dealer defaults? The dependence measure by
+  dependence setting and close-out period, on the fund's own book against the mirror book that
+  serves as control, after and before collateral. A full-width pair of charts under one set of
+  controls; the selected setting is read out in plain words. Stated as measured.
 */
-import { useId, useState } from "react";
+import { useState } from "react";
 import type { CounterpartyData } from "../../data/counterparty";
 import type { Figure } from "../../data/core";
-import { SmallMultiples } from "../../charts";
-import { DataTable, Num, Segmented, formatValue } from "../../ui";
+import { Comparison, Metric, Note, Section, Switch, formatValue } from "../../ui";
 import { SettingChart, type SettingSeries } from "./SettingChart";
-import { settingValue, useSwapClass } from "./figures";
+import { settingShort, settingValue, trueMinus, unique } from "./figures";
+import { joinHyphens } from "./keep";
 
-const xLabelOf = (label: string) => label.replace(/^Dependence setting\s*/, "");
+function reading(f: Figure | undefined): string | undefined {
+  if (!f || f.status !== "computed" || f.value === null) return undefined;
+  if (f.lower !== undefined && f.upper !== undefined) {
+    if (f.lower <= 1 && f.upper >= 1) return "Not distinguishable from no wrong-way effect";
+    if (f.upper < 1) return "Exposure tends to be lower when the dealer defaults";
+    return "Exposure tends to be higher when the dealer defaults";
+  }
+  return f.value > 1 ? "Exposure tends to be higher when the dealer defaults" : "Exposure tends to be lower when the dealer defaults";
+}
 
 export function WrongWaySection({ data }: { data: CounterpartyData }) {
-  const uid = useId();
   const dep = data.dependence;
   const periods = dep.closeOutPeriods;
-  const dealerOptions = Array.from(new Map(dep.rows.filter((r) => r.dealer.key !== "aggregate").map((r) => [r.dealer.key, r.dealer.label])).entries()).map(([value, label]) => ({ value, label }));
-  const [periodKey, setPeriodKey] = useState<string>(periods[periods.length - 1]?.key ?? "");
-  const [dealerKey, setDealerKey] = useState<string>(dealerOptions[0]?.value ?? "");
+  const dealerOptions = Array.from(new Map(dep.rows.filter((r) => r.dealer.key !== "aggregate").map((r) => [r.dealer.key, r.dealer.label])).entries()).map(
+    ([value, label]) => ({ value, label }),
+  );
+  const settingKeys = unique(dep.rows.map((r) => r.setting.key)).sort((a, b) => settingValue(a) - settingValue(b));
+  const settings = settingKeys.map((k) => ({ key: k, label: trueMinus(dep.rows.find((r) => r.setting.key === k)?.setting.label ?? k) }));
+
+  const [dealerKey, setDealerKey] = useState(dealerOptions[0]?.value ?? "");
+  const [periodKey, setPeriodKey] = useState(periods[periods.length - 1]?.key ?? "");
+  const [settingKey, setSettingKey] = useState(settingKeys[settingKeys.length - 1] ?? "");
   const pi = Math.max(0, periods.findIndex((p) => p.key === periodKey));
   const period = periods[pi];
-  const swap = useSwapClass(`${dealerKey}-${periodKey}`);
 
-  const rowsFor = (book: string, basis: string) => dep.rows.filter((r) => r.book.key === book && r.dealer.key === dealerKey && r.basis.key === basis);
-  const bases = Array.from(new Map(dep.rows.map((r) => [r.basis.key, r.basis.label])).entries());
-  const yMax = Math.max(1.2, ...dep.rows.filter((r) => r.dealer.key === dealerKey).flatMap((r) => r.byCloseOut.map((f) => f.upper ?? f.value ?? 0)));
-
-  // The reading at the most positive setting on the fund's book, built from the figures.
+  const fig = (book: string, basis: string, setting: string) =>
+    dep.rows.find((r) => r.book.key === book && r.dealer.key === dealerKey && r.basis.key === basis && r.setting.key === setting)?.byCloseOut[pi];
   const fundBook = dep.books[0];
-  const settings = Array.from(new Set(dep.rows.map((r) => r.setting.key))).sort((a, b) => settingValue(a) - settingValue(b));
-  const top = settings[settings.length - 1];
-  const pick = (book: string | undefined, basis: string): Figure | undefined =>
-    dep.rows.find((r) => r.book.key === book && r.dealer.key === dealerKey && r.basis.key === basis && r.setting.key === top)?.byCloseOut[pi];
-  const afterTop = pick(fundBook?.key, "collateralised");
-  const beforeTop = pick(fundBook?.key, "uncollateralised");
-  const topLabel = dep.rows.find((r) => r.setting.key === top)?.setting.label ?? "";
+  const mirror = dep.books[1];
+  const setting = settings.find((s) => s.key === settingKey);
+  const fundAfter = fundBook ? fig(fundBook.key, "collateralised", settingKey) : undefined;
+  const fundBefore = fundBook ? fig(fundBook.key, "uncollateralised", settingKey) : undefined;
+  const mirrorAfter = mirror ? fig(mirror.key, "collateralised", settingKey) : undefined;
+  const mirrorBefore = mirror ? fig(mirror.key, "uncollateralised", settingKey) : undefined;
+  const bases = Array.from(new Map(dep.rows.map((r) => [r.basis.key, r.basis.label])).entries());
+  const where = `${setting ? setting.label.toLowerCase() : ""}, ${period?.label.toLowerCase() ?? ""}`;
 
   return (
-    <section className="counterparty__section" aria-labelledby={`${uid}-h`}>
-      <h2 id={`${uid}-h`} className="mb-h2">
-        Is exposure higher when a dealer defaults?
-      </h2>
-      <p className="mb-lede counterparty__lede">{data.notes.dependence}</p>
+    <Section
+      id="wrong-way"
+      layout="wide"
+      title="Is exposure higher when a dealer defaults?"
+      reading={data.notes.dependence}
+    >
+      <div className="counterparty-ww">
+        <div className="counterparty-ww__controls">
+          <Switch legend="Dealer" value={dealerKey} options={dealerOptions} onChange={setDealerKey} />
+          <Switch
+            legend="Close-out period"
+            value={periodKey}
+            options={periods.map((p) => ({ value: p.key, label: p.label.replace(/ close-out period$/, "") }))}
+            onChange={setPeriodKey}
+          />
+          <Switch
+            legend="Dependence setting"
+            value={settingKey}
+            options={settings.map((s) => ({ value: s.key, label: settingShort(s.label) }))}
+            onChange={setSettingKey}
+            stack="never"
+            className="counterparty-settings"
+          />
+        </div>
 
-      <div className="counterparty__controls">
-        <Segmented legend="Dealer" name={`${uid}-dealer`} value={dealerKey} options={dealerOptions} onChange={setDealerKey} />
-        <Segmented
-          legend="Close-out period"
-          name={`${uid}-period`}
-          value={periodKey}
-          options={periods.map((p) => ({ value: p.key, label: p.label }))}
-          onChange={setPeriodKey}
-        />
-      </div>
+        <p className="counterparty-ww__where">
+          At {where}
+        </p>
+        <div className="counterparty-ww__read" aria-live="polite">
+          {fundAfter && (
+            <Metric
+              label="Fund's book, after collateral"
+              figure={fundAfter}
+              digits={2}
+              tone="plain"
+              gloss={reading(fundAfter)}
+              compare={
+                mirrorAfter && <Comparison title="Mirror book, for comparison" items={[{ label: "After collateral", figure: mirrorAfter, id: "m-after" }]} digits={2} />
+              }
+            />
+          )}
+          {fundBefore && (
+            <Metric
+              label="Fund's book, before collateral"
+              figure={fundBefore}
+              digits={2}
+              tone="plain"
+              gloss={reading(fundBefore)}
+              compare={
+                mirrorBefore && <Comparison title="Mirror book, for comparison" items={[{ label: "Before collateral", figure: mirrorBefore, id: "m-before" }]} digits={2} />
+              }
+            />
+          )}
+          <Note lead="Weak on the margined book">{data.notes.weak}</Note>
+        </div>
 
-      <div className={swap} key={`${dealerKey}-${periodKey}`} data-motion="move">
-        {afterTop && beforeTop && fundBook && (
-          <div className="counterparty__ww-answer">
-            <p className="counterparty__label">
-              {fundBook.label}, {topLabel.toLowerCase()}, {period?.label.toLowerCase()}
-            </p>
-            <div className="counterparty__ww-figs">
-              <p>
-                <span className="counterparty__ww-tag">After collateral</span>
-                <Num figure={afterTop} size="large" digits={2} interval />
-              </p>
-              <p>
-                <span className="counterparty__ww-tag">Before collateral</span>
-                <Num figure={beforeTop} size="large" digits={2} interval />
-              </p>
-            </div>
-            <p className="mb-small counterparty__weak">{data.notes.weak}</p>
-          </div>
-        )}
-
-        <SmallMultiples
-          label="Dependence measure by book"
-          minWidth={480}
-          items={dep.books.map((book) => {
+        <div className="counterparty-pair">
+          {dep.books.map((book) => {
             const series: SettingSeries[] = bases.map(([key, label], bi) => ({
               key,
               label,
+              short: label.replace(/ collateral$/, ""),
               dash: bi === 0 ? "none" : "6 4",
               marker: bi === 0 ? "square" : "ring",
-              points: rowsFor(book.key, key).flatMap((r) => {
-                const f = r.byCloseOut[pi];
-                return f ? [{ x: settingValue(r.setting.key), xLabel: xLabelOf(r.setting.label), figure: f }] : [];
-              }),
+              points: Object.fromEntries(settingKeys.map((s) => [s, fig(book.key, key, s)])),
             }));
-            const tableRows = settings.map((s) => {
-              const after = rowsFor(book.key, "collateralised").find((r) => r.setting.key === s);
-              const before = rowsFor(book.key, "uncollateralised").find((r) => r.setting.key === s);
-              return {
-                key: s,
-                setting: after?.setting.label ?? before?.setting.label ?? "",
-                after: after?.byCloseOut[pi],
-                before: before?.byCloseOut[pi],
-              };
-            });
-            return {
-              key: book.key,
-              content: (
-                <SettingChart
-                  title={book.label}
-                  reading="The dependence measure at each dependence setting, after and before collateral, with 95% intervals; the dotted line marks no wrong-way effect."
-                  series={series}
-                  yLabel="Dependence measure, ratio"
-                  yMax={yMax}
-                  yFormat={(v) => formatValue(v, "ratio", { digits: 1 })}
-                  reference={{ y: 1, label: "No wrong-way effect" }}
-                  table={
-                    <DataTable
-                      caption={`${book.label}, dependence measure, ${period?.label.toLowerCase() ?? ""}`}
-                      hideCaption
-                      rowKey="key"
-                      columns={[
-                        { key: "setting", header: "Dependence setting" },
-                        { key: "after", header: "After collateral", align: "right", num: { interval: true, count: true, digits: 3 } },
-                        { key: "before", header: "Before collateral", align: "right", num: { interval: true, digits: 3 } },
-                      ]}
-                      rows={tableRows}
-                      note={`Measured at the ${dep.preset.label.toLowerCase()}, ${dep.law.label.toLowerCase()}.`}
-                    />
-                  }
-                />
-              ),
-            };
+            return (
+              <SettingChart
+                key={book.key}
+                title={book.label}
+                reading={joinHyphens("Dependence measure at each setting with 95% intervals; the dotted rule at 1 marks no wrong-way effect.")}
+                settings={settings}
+                series={series}
+                yTitle="Dependence measure, ratio"
+                tick={(v) => formatValue(v, "ratio", { digits: 1 })}
+                digits={2}
+                reference={{ value: 1, label: "No wrong-way effect" }}
+                selectedKey={settingKey}
+                onSelect={setSettingKey}
+                exact={{
+                  caption: joinHyphens(`${book.label}, dependence measure, ${period?.label.toLowerCase() ?? ""}`),
+                  columns: [
+                    { key: "setting", header: "Dependence setting" },
+                    { key: "after", header: "After collateral", align: "right", num: { interval: true, count: true, digits: 3 } },
+                    { key: "before", header: "Before collateral", align: "right", num: { interval: true, digits: 3 } },
+                  ],
+                  rows: settings.map((s) => ({ setting: s.label, after: fig(book.key, "collateralised", s.key), before: fig(book.key, "uncollateralised", s.key) })),
+                }}
+              />
+            );
           })}
-        />
+        </div>
+        <p className="counterparty-basis">
+          Measured at the {dep.preset.label.toLowerCase()} with {dep.law.label.toLowerCase()}. The exact figures give the dealer defaults sampled behind each value.
+        </p>
       </div>
-    </section>
+    </Section>
   );
 }

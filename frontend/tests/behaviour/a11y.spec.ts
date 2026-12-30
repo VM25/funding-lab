@@ -5,7 +5,7 @@
 */
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { ROUTES, open } from "./helpers";
+import { ROUTES, open, revealAll } from "./helpers";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"];
 
@@ -28,7 +28,7 @@ const STATES: Record<string, { name: string; act: (page: Page) => Promise<void> 
     { name: "tables open", act: async (p) => openTables(p) },
   ],
   "/funding": [
-    { name: "severe, never sells, day 1", act: async (p) => { await p.goto("/funding?fund=reference&funding=severe&market=rate-stressed&policy=never-sells"); await p.locator(".funding__stepper input[type=range]").focus(); await p.keyboard.press("Home"); } },
+    { name: "severe, never sells, day 1", act: async (p) => { await p.goto("/funding?fund=reference&funding=severe&market=rate-stressed&policy=never-sells"); await p.locator("main .mb-scrubber__input").first().focus(); await p.keyboard.press("Home"); } },
     { name: "other fund (not computed)", act: async (p) => p.goto("/funding?fund=leverage-6.4&funding=tightened&market=rate-stressed&policy=waterfall") },
     { name: "tables open", act: async (p) => openTables(p) },
   ],
@@ -42,16 +42,26 @@ const STATES: Record<string, { name: string; act: (page: Page) => Promise<void> 
   ],
   "/stress": [
     { name: "uncomputed combination", act: async (p) => p.goto("/stress?fund=leverage-2.4&funding=normal&market=rate-stressed&policy=optimising") },
-    { name: "path at failure, tables open", act: async (p) => { const b = p.getByRole("button", { name: "First missed payment" }); if (await b.isEnabled()) await b.click(); await openTables(p); } },
+    { name: "path at failure, tables open", act: async (p) => { await pathAtFailure(p); await openTables(p); } },
   ],
   "/reverse-stress": [
     { name: "never sells (map not computed)", act: async (p) => p.goto("/reverse-stress?fund=reference&funding=tightened&market=rate-stressed&policy=never-sells") },
-    { name: "point selected and followed, tables open", act: async (p) => { await p.locator(".reverse-map [role=gridcell][tabindex]").nth(20).click(); const f = p.getByRole("button", { name: "Follow this failure day by day" }); if (await f.count()) await f.click(); await openTables(p); } },
+    { name: "point selected and followed, tables open", act: async (p) => { await p.locator("main g.mbc-bm-cell").nth(20).click(); const f = p.getByRole("button", { name: "Follow this failure day by day" }); if (await f.count()) await f.click(); await openTables(p); } },
   ],
   "/methodology": [
     { name: "topic chosen, tables open", act: async (p) => { await p.locator("nav[aria-label='Methodology topics'] a").nth(4).click(); await openTables(p); } },
   ],
 };
+
+/** Moves the stress path explorer's day scrubber to the first missed payment, when a policy misses one. */
+async function pathAtFailure(page: Page) {
+  const marker = page.locator("#stress-paths .mb-scrubber__marker--stress").first();
+  if (!(await marker.count())) return;
+  const input = page.locator("#stress-paths .mb-scrubber__input");
+  const max = Number(await input.getAttribute("max"));
+  const pct = await marker.evaluate((m) => parseFloat((m as HTMLElement).style.left));
+  await input.fill(String(Math.round((pct / 100) * max)));
+}
 
 async function openTables(page: Page) {
   const buttons = page.getByRole("button", { name: "Show data table" });
@@ -75,6 +85,7 @@ for (const route of ROUTES) {
     for (const width of [1440, 375]) {
       await page.setViewportSize({ width, height: 900 });
       await open(page, route);
+      await revealAll(page);
       all.push(...(await axe(page, `default @${width}`)));
     }
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -83,6 +94,7 @@ for (const route of ROUTES) {
       await st.act(page);
       await page.waitForLoadState("networkidle");
       await page.waitForTimeout(250);
+      await revealAll(page);
       all.push(...(await axe(page, st.name)));
     }
     const serious = all.filter((f) => f.impact === "serious" || f.impact === "critical");
@@ -114,19 +126,37 @@ for (const route of [...ROUTES, "/not-a-page"]) {
       if (count("footer") < 1) out.push("footer missing");
       if (!document.querySelector("header nav[aria-label]")) out.push("masthead nav has no name");
       // Charts: every SVG of meaning has a name, and every chart frame offers a table.
+      const nameOf = (svg: Element) => {
+        const ids = (svg.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
+        return (svg.getAttribute("aria-label") ?? "") + ids.map((i) => document.getElementById(i)?.textContent ?? "").join(" ");
+      };
       for (const svg of document.querySelectorAll<SVGElement>("main svg")) {
         const r = svg.getBoundingClientRect();
         if (r.width < 60 || r.height < 40) continue;
         if (svg.closest("[aria-hidden='true']")) continue;
         const role = svg.getAttribute("role");
-        const ids = (svg.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
-        const name = (svg.getAttribute("aria-label") ?? "") + ids.map((i) => document.getElementById(i)?.textContent ?? "").join(" ");
-        if (role !== "img" || !name.trim()) out.push(`chart without a text alternative: svg in "${svg.closest("figure, section")?.querySelector("h2,h3,h4")?.textContent?.trim().slice(0, 60)}"`);
+        const name = nameOf(svg);
+        // A chart operated from the keyboard (tabindex 0) is a named group; every other chart is a named image.
+        const roleOk = role === "img" || (role === "group" && svg.getAttribute("tabindex") === "0");
+        if (!roleOk || !name.trim()) out.push(`chart without a text alternative: svg in "${svg.closest("figure, section")?.querySelector("h2,h3,h4")?.textContent?.trim().slice(0, 60)}"`);
       }
       for (const fig of document.querySelectorAll<HTMLElement>("main figure")) {
         if (!fig.querySelector("svg")) continue;
         const hasTable = !!fig.querySelector("table") || !!fig.querySelector("button[aria-controls]") || !!fig.parentElement?.querySelector("table");
-        if (!hasTable) out.push(`chart with no data table: "${fig.querySelector("h2,h3,h4")?.textContent?.trim().slice(0, 60)}"`);
+        // A figure that is not a chart frame (a tally of one estimate, the make-up of one shock) may
+        // instead name its image with every value it draws: a name with figures in it that holds
+        // each number printed in the drawing.
+        const drawn = [...fig.querySelectorAll<SVGSVGElement>("svg")].filter((s) => !s.closest("[aria-hidden='true']"));
+        const statesAll =
+          !fig.matches(".mbc") &&
+          drawn.length > 0 &&
+          drawn.every((s) => {
+            const name = nameOf(s);
+            const printed = [...s.querySelectorAll("text")].flatMap((t) => (t.textContent ?? "").match(/[-+\u2212]?\d[\d,.]*%?/g) ?? []);
+            return s.getAttribute("role") === "img" && /\d/.test(name) && printed.every((n) => name.includes(n));
+          });
+        if (!hasTable && !statesAll)
+          out.push(`chart with no data table: "${(fig.querySelector("h2,h3,h4,figcaption") ?? fig.querySelector("svg[aria-label]"))?.textContent?.trim().slice(0, 60) || fig.className}"`);
       }
       return out;
     });
@@ -242,6 +272,7 @@ test("contrast of chart marks against their background", async ({ page }) => {
   const low: string[] = [];
   for (const route of ROUTES) {
     await open(page, route);
+    await revealAll(page);
     const found = await page.evaluate(() => {
       const parse = (c: string) => {
         const m = c.match(/rgba?\(([^)]+)\)/);
@@ -262,7 +293,8 @@ test("contrast of chart marks against their background", async ({ page }) => {
         return parse(getComputedStyle(document.body).backgroundColor)!;
       };
       const out: string[] = [];
-      const marks = document.querySelectorAll<SVGGraphicsElement>("main svg[role=img] path, main svg[role=img] circle, main svg[role=img] rect, main svg[role=img] polyline, main svg[role=img] line");
+      const chart = 'main svg:is([role=img], [role=group][tabindex="0"])';
+      const marks = document.querySelectorAll<SVGGraphicsElement>(["path", "circle", "rect", "polyline", "line"].map((t) => `${chart} ${t}`).join(", "));
       for (const m of marks) {
         const cls = m.getAttribute("class") ?? "";
         // Grid, ticks, hit areas and the selected-day column are not data marks.
@@ -273,14 +305,30 @@ test("contrast of chart marks against their background", async ({ page }) => {
         if (m.tagName === "rect" && (m.parentElement?.querySelector("text")?.textContent ?? "").trim()) continue;
         const cs = getComputedStyle(m);
         if (cs.visibility === "hidden" || Number(cs.opacity) < 0.3) continue;
-        const bg = bgOf(m.ownerSVGElement ?? m);
+        // A mark drawn over another opaque mark (a bar across a filled cell) is read against that mark.
+        const box2 = m.getBoundingClientRect();
+        let under: ReturnType<typeof parse> = null;
+        for (let s = m.previousElementSibling; s && !under; s = s.previousElementSibling) {
+          if (!(s instanceof SVGGeometryElement)) continue;
+          const b = s.getBoundingClientRect();
+          if (b.left > box2.left || b.right < box2.right || b.top > box2.top || b.bottom < box2.bottom) continue;
+          const sf = getComputedStyle(s).fill;
+          const c = sf.startsWith("url") ? null : parse(sf);
+          if (c && c.a > 0.5) under = c;
+        }
+        const bg = under ?? bgOf(m.ownerSVGElement ?? m);
+        const same = (paint: string) => {
+          const c = parse(paint);
+          return !!c && c.r === bg.r && c.g === bg.g && c.b === bg.b;
+        };
         const contrast = (paint: string | null) => {
           const c = paint ? parse(paint) : null;
           if (!c || c.a < 0.5) return 0;
           const [a, b] = [L(c), L(bg)].sort((x, y) => y - x);
           return (a + 0.05) / (b + 0.05);
         };
-        const fillR = cs.fill !== "none" && !cs.fill.startsWith("url") && Number(cs.fillOpacity) > 0.5 ? contrast(cs.fill) : 0;
+        // A line has no interior to fill; a fill equal to the background is a hollow mark's knock-out, not an edge.
+        const fillR = m.tagName !== "line" && cs.fill !== "none" && !cs.fill.startsWith("url") && Number(cs.fillOpacity) > 0.5 && !same(cs.fill) ? contrast(cs.fill) : 0;
         const strokeR = cs.stroke !== "none" && Number(cs.strokeOpacity) > 0.5 && parseFloat(cs.strokeWidth) > 0 ? contrast(cs.stroke) : 0;
         if (!fillR && !strokeR) continue;
         // A mark is identified by its strongest edge: a hollow ring by its stroke, a bar by its fill or outline.
@@ -304,14 +352,17 @@ test("reduced motion: no movement animations, and data positions are kept", asyn
     const ctx = await browser.newContext({ reducedMotion: motion, viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
     await open(page, "/stress");
-    const fail = page.getByRole("button", { name: "First missed payment" });
-    if (await fail.isEnabled()) await fail.click();
+    await pathAtFailure(page);
     await page.waitForTimeout(400);
+    // The day cursor, the missed-payment marks and the day markers of the path explorer.
     const stress = await page.evaluate(() =>
-      [...document.querySelectorAll<SVGGElement>(".stress__cursor, .stress__dot")].map((g) => Math.round(g.getBoundingClientRect().left)),
+      [...document.querySelectorAll<SVGGraphicsElement>("#stress-paths .mbc-cursor, #stress-paths .mbc-marker")].map((g) => Math.round(g.getBoundingClientRect().left)),
     );
     await open(page, "/collateral");
-    const lent = await page.evaluate(() => [...document.querySelectorAll<SVGRectElement>(".collateral__lent")].map((r) => Math.round(r.getBoundingClientRect().width)));
+    // Lent-against bars of the holdings chart and the counted-value bars of the coverage figures.
+    const lent = await page.evaluate(() =>
+      [...document.querySelectorAll<Element>("main .mbc-plot rect.mbc-inv-free, main .collateral-cover__counted")].map((r) => Math.round(r.getBoundingClientRect().width)),
+    );
     // Interact and record running animations that move things.
     await open(page, "/counterparty");
     const groups = page.locator("main fieldset:has(input[type=radio])");
@@ -337,6 +388,8 @@ test("reduced motion: no movement animations, and data positions are kept", asyn
     await ctx.close();
   }
   const [normal, reduced] = results.map((r) => JSON.parse(r));
+  expect.soft(normal.stress.length, "stress path cursor and markers found").toBeGreaterThan(0);
+  expect.soft(normal.lent.length, "collateral lending-value bars found").toBeGreaterThan(0);
   expect.soft(reduced.stress, "stress path cursor and dot keep their day position under reduced motion").toEqual(normal.stress);
   expect.soft(reduced.lent, "collateral lending-value bars keep their width under reduced motion").toEqual(normal.lent);
 });
@@ -355,7 +408,7 @@ test("no information by colour alone in policy and state charts", async ({ page 
         return "#" + m.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, "0")).join("");
       };
       const out: string[] = [];
-      for (const svg of document.querySelectorAll<SVGSVGElement>("main svg[role=img]")) {
+      for (const svg of document.querySelectorAll<SVGSVGElement>('main svg:is([role=img], [role=group][tabindex="0"])')) {
         const title = svg.closest("figure")?.querySelector("h2,h3,h4")?.textContent?.trim().slice(0, 50) ?? "chart";
         const sig = new Map<string, Set<string>>();
         for (const el of svg.querySelectorAll<SVGGraphicsElement>("path, circle, rect, line, polyline, polygon")) {
@@ -384,8 +437,12 @@ test("no information by colour alone in policy and state charts", async ({ page 
           }
         // Free and pledged in one chart: pledged must be hatched.
         const text = svg.textContent ?? "";
-        const fills = [...svg.querySelectorAll("[fill]")].map((e) => e.getAttribute("fill"));
-        if (/Pledged/i.test(text) && /Free/i.test(text) && !fills.some((f) => f?.includes("mb-hatch"))) out.push(`"${title}": free and pledged without a hatch`);
+        const fills = [...svg.querySelectorAll("*")].flatMap((e) => [e.getAttribute("fill"), getComputedStyle(e).fill]);
+        const hatched = (f: string | null) => {
+          const id = f?.match(/url\(["']?#([^"')]+)/)?.[1];
+          return !!id && document.getElementById(id)?.tagName.toLowerCase() === "pattern";
+        };
+        if (/Pledged/i.test(text) && /Free/i.test(text) && !fills.some(hatched)) out.push(`"${title}": free and pledged without a hatch`);
       }
       return out;
     });

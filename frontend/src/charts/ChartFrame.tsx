@@ -1,138 +1,246 @@
 /*
-  ChartFrame: the wrapper every chart uses. Measures its container with ResizeObserver,
-  shows a text title and a one-sentence reading, draws the SVG at the measured width and
-  offers the data as a table behind a toggle.
+  ChartFrame and PlotSvg: the foundations every chart in the kit stands on.
 
-  <ChartFrame title="Failure incidence by policy" reading="Buffer policies fail least."
-              height={(w) => Math.max(220, w * 0.4)} minWidth={520}
-              table={<DataTable ... hideCaption />}>
-    {({ innerWidth, innerHeight, margin }) => <g>...</g>}
+  <ChartFrame title="Free cash by business day" reading="Cash runs out on day 10."
+              height={(w) => w < 560 ? 300 : 360} readout={<span>...</span>}
+              exact={{ caption, columns, rows }} note="Modelled for a synthetic institution.">
+    {({ width, height, readoutId }) => (
+      <PlotSvg width={width} height={height} margin={m} label="Free cash by business day" ...>
+        {({ w, h }) => <g>...</g>}
+      </PlotSvg>
+    )}
   </ChartFrame>
 
-  Props
-    title        chart title (required, rendered as h3 unless level={2|4})
-    reading      one sentence saying what the chart shows (required)
-    height       number or (width) => number, total SVG height in px (default 320)
-    margin       { top, right, bottom, left } in px, or (width) => margins; children draw inside
-                 the translated group
-    minWidth     below this container width the chart keeps this width and scrolls inside a
-                 keyboard-focusable region (default 0: always fits)
-    table        accessible equivalent (usually a DataTable with hideCaption); toggled by a button
-    keys         optional row of direct state keys shown above the plot (ReactNode)
-    level        heading level for the title (default 3)
-    children     (dims) => SVG content; dims = { width, height, innerWidth, innerHeight, margin }
+  ChartFrame props
+    title       plain-words title (rendered as h3 unless level is 2 or 4)
+    reading     one sentence saying what the chart shows
+    height      px, or (width) => px; reserved before the first measurement so nothing jumps
+    minWidth    below this width the plot keeps this width and scrolls inside its own
+                keyboard-focusable region (default 0: the plot always fits)
+    controls    the chart's own options (ChartToggle), between the reading and the readout
+    readout     the live line above the plot: exact values of the mark under the pointer or
+                keyboard focus, rendered with source attributes (aria-live polite)
+    exact       accessible equivalent, an "Exact figures" disclosure holding a table
+    note        a short line under the plot (conditioning, units)
+    children    (frame) => content; frame = { width, height, readoutId, revealed, reduce }
+
+  The frame is never boxed: no border, panel or card. It measures its own width with a
+  ResizeObserver and reveals its plot once, the first time a quarter of it is on screen.
+
+  PlotSvg props
+    width, height, margin     outer size in px and the plot margins
+    label                     accessible name of the plot
+    describedBy               id of the readout line
+    focusable                 adds tabIndex 0 and keyboard handling (onKeyDown)
+    onPointer(x, y, event)    pointer position in plot coordinates (inside the margins)
+    onLeave                   pointer left the plot
+    reveal                    one-time left-to-right reveal (default true); opacity only
+                              under reduced motion
+    defs                      extra SVG defs
+    children                  ({ w, h }) => SVG content drawn inside the margins
 */
-import { createContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { motion, useInView, useReducedMotion } from "motion/react";
+import { IN_VIEW } from "../ui/Reveal";
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
+import { ExactFigures, type ExactTable } from "./ExactFigures";
+import { DUR_REVEAL, EASE } from "./theme";
 
 export type Margin = { top: number; right: number; bottom: number; left: number };
-export type Dims = { width: number; height: number; innerWidth: number; innerHeight: number; margin: Margin };
 
-const DEFAULT_MARGIN: Margin = { top: 16, right: 24, bottom: 48, left: 56 };
+export type Frame = {
+  width: number;
+  height: number;
+  readoutId: string;
+  revealed: boolean;
+  reduce: boolean;
+};
 
-/** The frame's dimensions, for parts (such as the axes) that must stay inside the SVG. */
-export const ChartDimsContext = createContext<Dims | null>(null);
+type FrameState = { revealed: boolean; reduce: boolean };
+const FrameContext = createContext<FrameState>({ revealed: true, reduce: false });
+
+/** Reveal and reduced-motion state of the enclosing frame. */
+export function useFrame(): FrameState {
+  return useContext(FrameContext);
+}
 
 type ChartFrameProps = {
   title: string;
   reading: string;
-  height?: number | ((width: number) => number);
-  margin?: Partial<Margin> | ((width: number) => Partial<Margin>);
-  minWidth?: number;
-  table?: ReactNode;
-  keys?: ReactNode;
   level?: 2 | 3 | 4;
-  children: (dims: Dims) => ReactNode;
+  height: number | ((width: number) => number);
+  minWidth?: number;
+  readout?: ReactNode;
+  controls?: ReactNode;
+  exact?: ExactTable;
+  note?: ReactNode;
+  className?: string;
+  children: (frame: Frame) => ReactNode;
 };
 
-export function ChartFrame({
-  title,
-  reading,
-  height = 320,
-  margin: marginIn,
-  minWidth = 0,
-  table,
-  keys,
-  level = 3,
-  children,
-}: ChartFrameProps) {
+export function ChartFrame({ title, reading, level = 3, height, minWidth = 0, readout, controls, exact, note, className, children }: ChartFrameProps) {
   const id = useId();
-  const outer = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
+  const plot = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState(0);
-  const [showTable, setShowTable] = useState(false);
+  const reduce = useReducedMotion() ?? false;
+  const inView = useInView(root, IN_VIEW);
+  const revealed = inView || reduce;
 
   useLayoutEffect(() => {
-    const el = outer.current;
+    const el = plot.current;
     if (!el) return;
-    setMeasured(el.clientWidth);
-    const ro = new ResizeObserver((entries) => {
-      const w = Math.floor(entries[0]?.contentRect.width ?? 0);
-      setMeasured((prev) => (prev === w ? prev : w));
-    });
+    const read = () => setMeasured(Math.floor(el.clientWidth));
+    read();
+    const ro = new ResizeObserver(read);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
   const width = Math.max(measured, minWidth);
-  const scrolls = measured > 0 && measured < minWidth;
-  const h = typeof height === "function" ? height(width || 600) : height;
-  const margin = { ...DEFAULT_MARGIN, ...(typeof marginIn === "function" ? marginIn(width || 600) : marginIn) };
-  const dims: Dims = {
-    width,
-    height: h,
-    margin,
-    innerWidth: Math.max(0, width - margin.left - margin.right),
-    innerHeight: Math.max(0, h - margin.top - margin.bottom),
-  };
-  const Heading = `h${level}` as "h2" | "h3" | "h4";
+  const h = typeof height === "function" ? height(width || 640) : height;
+  const scrolls = measured > 0 && minWidth > measured;
+  const Heading = (`h${level}` as "h2" | "h3" | "h4");
 
   return (
-    <figure className="mb-chart" aria-labelledby={`${id}-t`}>
-      <Heading id={`${id}-t`} className="mb-chart__title">
-        {title}
-      </Heading>
-      <p id={`${id}-r`} className="mb-chart__reading">
-        {reading}
-      </p>
-      {keys && <div className="mb-chart__keys">{keys}</div>}
-      <div ref={outer} className="mb-chart__measure">
-        <div
-          className="mb-chart__scroll"
-          role={scrolls ? "region" : undefined}
-          aria-label={scrolls ? `${title}, scrollable` : undefined}
-          tabIndex={scrolls ? 0 : undefined}
-        >
-          <svg
-            className="mb-chart__svg"
-            width={width || "100%"}
-            height={h}
-            viewBox={width ? `0 0 ${width} ${h}` : undefined}
-            role="img"
-            aria-labelledby={`${id}-t ${id}-r`}
-          >
-            {width > 0 && (
-              <ChartDimsContext.Provider value={dims}>
-                <g transform={`translate(${margin.left},${margin.top})`}>{children(dims)}</g>
-              </ChartDimsContext.Provider>
-            )}
-          </svg>
-        </div>
+    <figure ref={root} className={["mbc", className].filter(Boolean).join(" ")} aria-labelledby={`${id}-t`}>
+      <div className="mbc-head">
+        <Heading id={`${id}-t`} className="mbc-title">
+          {title}
+        </Heading>
+        <p className="mbc-reading">{reading}</p>
       </div>
-      {table && (
-        <div className="mb-chart__table">
-          <button
-            type="button"
-            className="mb-button mb-press"
-            aria-expanded={showTable}
-            aria-controls={`${id}-d`}
-            onClick={() => setShowTable((v) => !v)}
-          >
-            {showTable ? "Hide data table" : "Show data table"}
-          </button>
-          <div id={`${id}-d`} className="mb-chart__tablebody" hidden={!showTable}>
-            {table}
-          </div>
+      {controls}
+      {readout !== undefined && (
+        <div className="mbc-readout" id={`${id}-r`} aria-live="polite">
+          {readout}
         </div>
       )}
+      <div
+        ref={plot}
+        className={scrolls ? "mbc-plot mbc-plot--scroll" : "mbc-plot"}
+        {...(scrolls ? { role: "region", tabIndex: 0, "aria-label": `${title}, scrolls sideways` } : {})}
+      >
+        <FrameContext.Provider value={{ revealed, reduce }}>
+          {measured > 0 ? (
+            children({ width, height: h, readoutId: `${id}-r`, revealed, reduce })
+          ) : (
+            <div className="mbc-reserve" style={{ height: h }} aria-hidden="true" />
+          )}
+        </FrameContext.Provider>
+      </div>
+      {note && <p className="mbc-note">{note}</p>}
+      {exact && <ExactFigures {...exact} />}
     </figure>
+  );
+}
+
+type PlotSvgProps = {
+  width: number;
+  height: number;
+  margin: Margin;
+  label: string;
+  describedBy?: string;
+  focusable?: boolean;
+  onKeyDown?: (event: KeyboardEvent<SVGSVGElement>) => void;
+  onPointer?: (x: number, y: number, event: PointerEvent<SVGSVGElement>) => void;
+  onLeave?: () => void;
+  onBlur?: () => void;
+  reveal?: boolean;
+  defs?: ReactNode;
+  className?: string;
+  children: (inner: { w: number; h: number }) => ReactNode;
+};
+
+export function PlotSvg({
+  width,
+  height,
+  margin,
+  label,
+  describedBy,
+  focusable = false,
+  onKeyDown,
+  onPointer,
+  onLeave,
+  onBlur,
+  reveal = true,
+  defs,
+  className,
+  children,
+}: PlotSvgProps) {
+  const clip = useId().replace(/:/g, "");
+  const { revealed, reduce } = useFrame();
+  const w = Math.max(10, width - margin.left - margin.right);
+  const h = Math.max(10, height - margin.top - margin.bottom);
+  const move = onPointer
+    ? (event: PointerEvent<SVGSVGElement>) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        onPointer(event.clientX - box.left - margin.left, event.clientY - box.top - margin.top, event);
+      }
+    : undefined;
+
+  const body = children({ w, h });
+
+  return (
+    <svg
+      className={["mbc-svg", className].filter(Boolean).join(" ")}
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      role={focusable ? "group" : "img"}
+      aria-label={label}
+      aria-describedby={describedBy}
+      tabIndex={focusable ? 0 : undefined}
+      onKeyDown={onKeyDown}
+      onPointerMove={move}
+      onPointerDown={move}
+      onPointerLeave={onLeave}
+      onBlur={onBlur}
+    >
+      <defs>
+        {reveal && !reduce && (
+          <clipPath id={`${clip}-reveal`}>
+            <motion.rect
+              x={0}
+              y={0}
+              width={width}
+              height={height}
+              style={{ originX: 0 }}
+              initial={{ scaleX: 0 }}
+              animate={{ scaleX: revealed ? 1 : 0 }}
+              transition={{ duration: DUR_REVEAL, ease: EASE }}
+            />
+          </clipPath>
+        )}
+        {defs}
+      </defs>
+      {reveal ? (
+        reduce ? (
+          <motion.g
+            transform={`translate(${margin.left},${margin.top})`}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: revealed ? 1 : 0 }}
+            transition={{ duration: 0.2 }}
+          >
+            {body}
+          </motion.g>
+        ) : (
+          <g clipPath={`url(#${clip}-reveal)`}>
+            <g transform={`translate(${margin.left},${margin.top})`}>{body}</g>
+          </g>
+        )
+      ) : (
+        <g transform={`translate(${margin.left},${margin.top})`}>{body}</g>
+      )}
+    </svg>
   );
 }

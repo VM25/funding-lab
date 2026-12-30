@@ -1,6 +1,6 @@
 /*
   Controls on every view, with pointer and with keyboard alone: selection bars, data-table
-  toggles, disclosures, day steppers (Funding, Stress), the funding-point map and failure-path
+  toggles, disclosures, day scrubbers (Funding, Stress), the funding-point map and failure-path
   follow (Reverse stress), the topic index (Methodology). Also a full Tab walk per view: focus is
   always visible, never trapped, and reaches the footer.
 */
@@ -167,17 +167,22 @@ for (const route of ROUTES) {
         const changed = (await page.locator("main").innerText()) !== mainBefore || page.url() !== urlBefore;
         if (!changed) problems.push(`${legend}: content does not change with the choice`);
       }
-      // Pointer: click the original label back.
+      // Pointer: click the original option back, on what the reader sees: the label that wraps a
+      // visually hidden input (scenario and recipe cards), or the native input itself where it
+      // sits over its label (the segmented switch).
       const original = group.locator(`input[value="${before}"]`);
-      // The native input sits over its label and takes the pointer.
-      await original.click({ timeout: 5_000 });
+      const wrapping = original.locator("xpath=ancestor::label[1]");
+      const face = (await wrapping.count()) > 0 ? wrapping : original;
+      await face.click({ timeout: 5_000 });
       await expect(original, `${legend}: pointer selects the option`).toBeChecked();
     }
     // Native selects: keyboard choice changes the URL or the content.
-    const selects = page.locator("main select");
-    for (let i = 0; i < (await selects.count()); i++) {
-      const sel = selects.nth(i);
-      if (!(await sel.isVisible())) continue;
+    // Each select is held by its id: a choice can add or remove other selects, which would shift
+    // a positional locator onto a different control.
+    const selectIds = await page.locator("main select").evaluateAll((els) => els.map((e) => e.id));
+    for (let i = 0; i < selectIds.length; i++) {
+      const sel = selectIds[i] ? page.locator(`[id="${selectIds[i]}"]`) : page.locator("main select").nth(i);
+      if ((await sel.count()) === 0 || !(await sel.isVisible())) continue;
       const opts = await sel.locator("option:not(:disabled)").evaluateAll((o) => (o as HTMLOptionElement[]).map((x) => x.value));
       if (opts.length < 2) continue;
       const before = await sel.inputValue();
@@ -187,119 +192,140 @@ for (const route of ROUTES) {
       await page.waitForTimeout(150);
       const label = (await sel.evaluate((s) => (s as HTMLSelectElement).labels?.[0]?.textContent ?? "select")).trim();
       if ((await page.locator("main").innerText()) === mainBefore) problems.push(`select "${label}": content does not change`);
-      await sel.selectOption(before);
+      // Put the choice back when it is still offered (some selects list choices relative to the
+      // current conditions, so the earlier value can leave the list).
+      const offered = await sel.locator("option:not(:disabled)").evaluateAll((o) => (o as HTMLOptionElement[]).map((x) => x.value));
+      if (offered.includes(before)) await sel.selectOption(before);
     }
     expect(problems).toEqual([]);
   });
 }
 
+
 test("funding day stepper: buttons, range keys and chart selection", async ({ page }) => {
   await open(page, "/funding");
-  const stepper = page.locator(".funding__stepper");
-  const out = stepper.locator("output");
-  const panel = page.locator(".funding__panel");
+  // The day scrubber under the cash runway; the day panel below names the chosen day.
+  const stepper = page.locator(".funding-scrub .mb-scrubber");
+  const out = stepper.locator(".mb-scrubber__readout");
+  const panel = page.locator(".funding-day__name .mb-figure");
   const range = stepper.locator("input[type=range]");
+  const min = Number(await range.getAttribute("min"));
+  const max = Number(await range.getAttribute("max"));
   const start = Number(await range.inputValue());
-  await expect(panel).toHaveAttribute("data-day", String(start));
+  await expect(panel).toHaveText(`Day ${start}`);
   const prev = stepper.getByRole("button", { name: "Previous day" });
   const next = stepper.getByRole("button", { name: "Next day" });
   if (await prev.isEnabled()) {
     await prev.click();
-    await expect(panel).toHaveAttribute("data-day", String(start - 1));
-    await expect(out).toContainText(`Day ${start - 1}`);
+    await expect(panel).toHaveText(`Day ${start - 1}`);
+    await expect(out).toHaveText(`Day ${start - 1} of ${max}`);
     await next.click();
   }
-  await expect(panel).toHaveAttribute("data-day", String(start));
+  await expect(panel).toHaveText(`Day ${start}`);
   await range.focus();
   await page.keyboard.press("Home");
-  const min = await range.getAttribute("min");
-  await expect(panel).toHaveAttribute("data-day", String(min));
+  await expect(panel).toHaveText(`Day ${min}`);
   await expect(prev).toBeDisabled();
   await page.keyboard.press("ArrowRight");
-  await expect(panel).toHaveAttribute("data-day", String(Number(min) + 1));
+  await expect(panel).toHaveText(`Day ${min + 1}`);
   await page.keyboard.press("End");
-  const max = await range.getAttribute("max");
-  await expect(panel).toHaveAttribute("data-day", String(max));
+  await expect(panel).toHaveText(`Day ${max}`);
   await expect(next).toBeDisabled();
-  await expect(range).toHaveAttribute("aria-valuetext", `Day ${max}`);
+  await expect(range).toHaveAttribute("aria-valuetext", `Day ${max} of ${max}`);
   // Keyboard on the buttons.
   await prev.focus();
   await page.keyboard.press("Enter");
-  await expect(panel).toHaveAttribute("data-day", String(Number(max) - 1));
+  await expect(panel).toHaveText(`Day ${max - 1}`);
   await page.keyboard.press("Space");
-  await expect(panel).toHaveAttribute("data-day", String(Number(max) - 2));
-  // Pointer on the chart.
-  const hits = page.locator(".funding__hit");
-  if ((await hits.count()) > 3) {
-    await hits.nth(2).click({ force: true });
-    await expect(panel).not.toHaveAttribute("data-day", String(Number(max) - 2));
-  }
+  await expect(panel).toHaveText(`Day ${max - 2}`);
+  // Pointer on the chart: a press early in the month picks an early day.
+  const chart = page.locator(".funding-runway svg.mbc-svg[role=group]");
+  await chart.scrollIntoViewIfNeeded();
+  const box = (await chart.boundingBox())!;
+  await chart.click({ position: { x: box.width * 0.2, y: box.height * 0.4 } });
+  await expect(panel).not.toHaveText(`Day ${max - 2}`);
 });
 
 test("stress path explorer: scenario choice, stepper and first missed payment", async ({ page }) => {
   await open(page, "/stress");
-  const sec = page.locator("section[aria-labelledby='stress-path-h']");
-  const stepper = sec.locator(".stress__stepper");
-  const out = stepper.locator("output");
+  const sec = page.locator("section[aria-labelledby='stress-paths-title']");
+  const stepper = sec.locator(".mb-scrubber");
+  const out = stepper.locator(".mb-scrubber__readout");
   const range = stepper.locator("input[type=range]");
+  const max = await range.getAttribute("max");
   const first = await out.textContent();
   await stepper.getByRole("button", { name: "Next day" }).click();
   await expect(out).not.toHaveText(first ?? "");
   await range.focus();
   await page.keyboard.press("Home");
-  await expect(out).toHaveText("Day 0");
+  await expect(out).toHaveText(`Day 0 of ${max}`);
   await page.keyboard.press("ArrowRight");
-  await expect(out).toHaveText("Day 1");
-  const fail = stepper.getByRole("button", { name: "First missed payment" });
-  if (await fail.count()) {
-    await fail.focus();
-    await page.keyboard.press("Enter");
-    await expect(fail).toBeDisabled();
-    const dayText = await out.textContent();
-    expect(dayText).toMatch(/^Day \d+$/);
-  }
-  // Scenario radios change the path.
+  await expect(out).toHaveText(`Day 1 of ${max}`);
+  // Scenario radios change the path, and choosing a scenario goes to its first missed payment
+  // (the day table then reads "Missed" for the policy that misses it).
   const radios = sec.locator("fieldset input[type=radio]");
-  if ((await radios.count()) > 1) {
-    const chartBefore = await sec.locator("svg").first().innerHTML();
+  const n = await radios.count();
+  expect(n, "scenarios to choose from").toBeGreaterThan(1);
+  const chart = sec.locator("svg.mbc-svg").first();
+  let followedFailure = false;
+  for (let k = 0; k < n && !followedFailure; k++) {
+    const chartBefore = await chart.innerHTML();
     await sec.locator("fieldset input[type=radio]:checked").focus();
     await page.keyboard.press("ArrowDown");
     await page.waitForTimeout(200);
-    expect(await sec.locator("svg").first().innerHTML()).not.toBe(chartBefore);
+    expect(await chart.innerHTML(), "the path changes with the scenario").not.toBe(chartBefore);
+    const outcome = await sec.locator("label.stress-case:has(input:checked) .stress-case__out").innerText();
+    const days = [...outcome.matchAll(/\bday (\d+)/gi)].map((m) => Number(m[1]));
+    if (days.length === 0) continue;
+    const fail = Math.min(...days);
+    await expect(range).toHaveValue(String(fail));
+    await expect(out).toHaveText(`Day ${fail} of ${max}`);
+    await expect(sec.locator(".stress-daystatus").filter({ hasText: /^Missed: / }).first()).toBeVisible();
+    followedFailure = true;
   }
-  // Availability grid: selecting a cell sets the selection.
-  const cell = page.locator(".stress__gc-btn[aria-pressed='false']").first();
+  expect(followedFailure, "a scenario with a missed payment opens on that day").toBe(true);
+  // Condition map: selecting a square sets the selection.
+  const cell = page.locator(".stress-sq[aria-pressed='false']").first();
   const before = page.url();
   await cell.focus();
   await page.keyboard.press("Enter");
   await expect.poll(() => page.url()).not.toBe(before);
-  await expect(page.locator(".stress__gc-btn[aria-pressed='true']")).toHaveCount(1);
+  await expect(page.locator(".stress-sq[aria-pressed='true']")).toHaveCount(1);
 });
 
 test("reverse stress: map selection by pointer and arrow keys, failure-path follow", async ({ page }) => {
   await open(page, "/reverse-stress");
-  const detailHeading = page.locator("#reverse-detail-h");
-  const cells = page.locator(".reverse-map [role=gridcell][tabindex]");
+  const detailHeading = page.locator("#reverse-point-h");
+  // The map is one focusable plot (a single tab stop); arrow keys move the selected point.
+  const mapBox = page.locator(".reverse-answer__map");
+  const map = mapBox.locator("svg.mbc-svg[role=group]");
+  // The plot area of the map (the exact-figures table below it is a separate, scrollable stop).
+  const plot = mapBox.locator(".mbc-plot");
+  const cells = map.locator("g.mbc-bm-cell:not(.is-missing)");
   expect(await cells.count()).toBeGreaterThan(10);
-  // Exactly one cell in the tab order (roving tabindex).
-  await expect(page.locator(".reverse-map [role=gridcell][tabindex='0']")).toHaveCount(1);
-  const terms = page.locator(".reverse-detail__terms");
+  // Exactly one stop in the tab order for the whole lattice.
+  await expect(plot.locator("[tabindex='0']")).toHaveCount(1);
+  await expect(map).toHaveAttribute("tabindex", "0");
+  await expect(map.locator("[tabindex]")).toHaveCount(0);
+  const terms = page.locator(".reverse-point__terms");
   const before = await terms.innerText();
   await cells.nth(5).click();
-  await expect(cells.nth(5)).toHaveAttribute("aria-selected", "true");
+  await expect(cells.nth(5)).toHaveClass(/\bis-selected\b/);
   const afterClick = await terms.innerText();
   expect(afterClick).not.toBe(before);
-  await expect(cells.nth(5)).toBeFocused();
+  await expect(map).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  const sel = page.locator(".reverse-map [role=gridcell][aria-selected='true']");
+  const sel = map.locator("g.mbc-bm-cell.is-selected");
   await expect(sel).toHaveCount(1);
-  await expect(sel).toBeFocused();
+  await expect(map).toBeFocused();
+  await expect(cells.nth(5)).not.toHaveClass(/\bis-selected\b/);
   expect(await terms.innerText()).not.toBe(afterClick);
   await page.keyboard.press("ArrowDown");
-  await expect(sel).toBeFocused();
+  await expect(map).toBeFocused();
+  await expect(sel).toHaveCount(1);
   await page.keyboard.press("Home");
   await page.keyboard.press("PageUp");
-  await expect(page.locator(".reverse-map [role=gridcell][tabindex='0']")).toHaveCount(1);
+  await expect(plot.locator("[tabindex='0']")).toHaveCount(1);
   await expect(detailHeading).toBeVisible();
 
   // Find a point with a failure that can be followed, then follow it by keyboard.
@@ -308,33 +334,51 @@ test("reverse stress: map selection by pointer and arrow keys, failure-path foll
   await expect(follow.first()).toBeVisible();
   await follow.first().focus();
   await page.keyboard.press("Enter");
-  await expect(page.locator("#reverse-paths-h, [id$='-h'][tabindex='-1']").filter({ hasText: "Failing shocks followed day by day" })).toBeFocused();
+  const pathsHeading = page.locator("#reverse-paths-title");
+  await expect(pathsHeading).toHaveText("Day by day to the missed payment");
+  await expect(pathsHeading).toBeFocused();
   const pathSelect = page.getByLabel("Failure path", { exact: true });
   await expect(pathSelect).toBeVisible();
   const options = await pathSelect.locator("option").evaluateAll((o) => (o as HTMLOptionElement[]).map((x) => x.value));
   if (options.length > 1) {
-    const chart = page.locator("figure:has-text('Free cash until the missed payment') svg").first();
+    const chart = page.locator("figure:has-text('Free cash until the missed payment') svg.mbc-svg").first();
     const svgBefore = await chart.innerHTML();
-    await pathSelect.selectOption(options.find((v) => v !== (options[0] ?? ""))!);
+    const current = await pathSelect.inputValue();
+    await pathSelect.selectOption(options.find((v) => v !== current)!);
     await expect.poll(() => chart.innerHTML()).not.toBe(svgBefore);
   }
 });
 
 test("methodology topic index: links move to the topic and mark it current", async ({ page }) => {
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const width of [1440, 375]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/methodology");
-    const links = page.locator("nav[aria-label='Methodology topics'] a");
+    const nav = page.locator("nav[aria-label='Methodology topics']");
+    const links = nav.locator("a");
     const n = await links.count();
     expect(n).toBeGreaterThan(5);
+    // Wide screens list the topics as links; under 1024px the same topics sit in one select.
+    const narrow = width < 1024;
+    const picker = nav.getByLabel("Topic", { exact: true });
+    if (narrow) await expect(picker).toBeVisible();
+    else await expect(links.first()).toBeVisible();
+    const heading = page.locator("#methodology-panel-title");
+    const headings = new Set<string>();
     for (const i of [n - 1, Math.floor(n / 2), 1]) {
       const link = links.nth(i);
-      const id = (await link.getAttribute("href"))!.slice(1);
-      await link.focus();
-      await page.keyboard.press("Enter");
-      await expect(page).toHaveURL(new RegExp(`#${id}$`));
-      const heading = page.locator(`[id="${id}"] h2, [id="${id}"] h3`).first();
+      const href = (await link.getAttribute("href"))!;
+      const id = href.split("#")[1];
+      if (narrow) {
+        await picker.focus();
+        await picker.selectOption(id);
+      } else {
+        await link.focus();
+        await page.keyboard.press("Enter");
+      }
+      await expect(page).toHaveURL(new RegExp(`#${esc(id)}$`));
       await expect(heading).toBeFocused();
+      headings.add((await heading.innerText()).trim());
       // The topic heading is in the viewport and not hidden under a sticky bar.
       const pos = await heading.evaluate((h) => {
         const r = h.getBoundingClientRect();
@@ -348,10 +392,15 @@ test("methodology topic index: links move to the topic and mark it current", asy
       expect(pos.top, `topic ${id} heading in view at ${width}`).toBeGreaterThanOrEqual(-1);
       expect(pos.bottom).toBeLessThanOrEqual(pos.vh);
       expect(pos.covered, `topic ${id} heading covered by a sticky bar at ${width}`).toBe(false);
-      await expect.poll(() => page.locator(`nav[aria-label='Methodology topics'] a[aria-current='location']`).getAttribute("href"), { timeout: 3000 }).toBe(`#${id}`);
+      await expect.poll(() => nav.locator("a[aria-current='true']").getAttribute("href"), { timeout: 3000 }).toBe(href);
+      if (narrow) await expect(picker).toHaveValue(id);
     }
-    // Pointer.
-    await links.nth(2).click();
-    await expect(page).toHaveURL(new RegExp(`${(await links.nth(2).getAttribute("href"))!}$`));
+    expect(headings.size, `each topic shows its own heading at ${width}`).toBe(3);
+    // Pointer: a topic link on wide screens, the next-topic link under the panel on a phone.
+    const target = narrow ? page.locator(".methodology-turn__next") : links.nth(2);
+    const targetHref = (await target.getAttribute("href"))!;
+    await target.click();
+    await expect(page).toHaveURL(new RegExp(`${esc(targetHref)}$`));
+    await expect.poll(() => nav.locator("a[aria-current='true']").getAttribute("href"), { timeout: 3000 }).toBe(targetHref);
   }
 });

@@ -2,7 +2,9 @@
 
 export const SITE_NAME = "MarginBound";
 export const REPOSITORY = "https://github.com/VM25/funding-lab";
-export const STANDING_STATEMENT = "Modelled results for a synthetic institution. Not an estimate for any actual fund.";
+export const STANDING_LEAD = "Modelled results for a synthetic institution.";
+export const STANDING_STATEMENT =
+  "Not an estimate for any actual fund. A missed contractual payment or delivery is a liquidity failure, which is distinct from insolvency.";
 
 export type ViewEntry = {
   path: string;
@@ -28,5 +30,5 @@ export function titleFor(pathname: string): string {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const view = VIEWS.find((v) => v.path === path);
   const name = view?.title ?? HIDDEN_TITLES[path] ?? "Page not found";
-  return path === "/" ? `${SITE_NAME}: funding, collateral and counterparty failure` : `${name} | ${SITE_NAME}`;
+  return path === "/" ? `${SITE_NAME}: when a solvent fund runs out of cash` : `${name} | ${SITE_NAME}`;
 }

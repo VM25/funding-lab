@@ -1,165 +1,236 @@
 /*
-  Reverse stress: how large a shock breaks the fund. The map of 192 funding points of the
-  reference fund leads, with the selected point read across the headroom line beside it and the
-  limits of the search stated next to the map. Then the two policies compared, the named
-  funding regimes for other funds and policies, failure paths followed day by day, and the
-  account of what the search covers.
+  Reverse stress: how large a shock breaks the fund.
+
+  Opening   the question, and the answer as the map of 192 funding points of the reference
+            fund (policy switch), the selected point beside it, and the limits of the map
+            directly under it.
+  Sections  where the two policies part ways (every point on the severity scale), a failure
+            followed day by day, the named funding regimes for every fund and policy, and what
+            the search covers and misses.
 */
-import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { useCallback, useMemo, useState } from "react";
 import "./reverse.css";
-import { SelectionBar, useSelection } from "../../app/selection";
+import { useSelection } from "../../app/selection";
+import { BreakingMap } from "../../charts";
 import { useDataset } from "../../data/core";
 import type { MetaData } from "../../data/meta";
 import type { ReverseData } from "../../data/reverse";
-import { Band, DatasetGate, Num, Statement, Unavailable, policyLabel } from "../../ui";
-import { FailurePaths } from "./FailurePaths";
-import { FrontierMap } from "./FrontierMap";
-import { MapLimits, SearchAccount } from "./Limits";
-import { NamedPoints } from "./NamedPoints";
-import { PointDetail } from "./PointDetail";
-import { PolicyCompare } from "./PolicyCompare";
-import { FRONTIER_RAMP, FUND_KEY, POLICY_KEY, buildLayout, coverageFor, frontierAvailability, hasFrontier, namedPoint } from "./model";
-import { OutOf, makeRamp } from "./parts";
+import {
+  Button,
+  Comparison,
+  DatasetGate,
+  Loading,
+  Metric,
+  Note,
+  Opening,
+  POLICIES,
+  Pick,
+  Section,
+  Switch,
+  Unavailable,
+  sourceAttrs,
+  formatCount,
+  type PolicyKey,
+} from "../../ui";
+import { FailureReplay } from "./FailureReplay";
+import { MapLimits } from "./MapLimits";
+import { NamedRegimes } from "./NamedRegimes";
+import { PointPanel } from "./PointPanel";
+import { AssumptionCheck, SearchRange } from "./SearchAccount";
+import { SeverityRuler } from "./SeverityRuler";
+import { BINS, POLICY_KEY, hasFrontier, replayPoint, slugOfPolicy } from "./model";
+import { OutOf } from "./parts";
 
 const PATHS_ID = "reverse-paths";
 
-function Answer({ data }: { data: ReverseData }) {
-  const { selection } = useSelection();
-  const s = data.frontier.summary[POLICY_KEY[selection.policy]];
-  if (!s) return null;
-  if (s.median.status === "computed" && s.median.value !== null) {
-    return <Num figure={s.median} size="poster" />;
-  }
-  return <span className="reverse-answer__words">No failure found</span>;
-}
-
-function Caption({ data }: { data: ReverseData }) {
-  const { selection } = useSelection();
-  const s = data.frontier.summary[POLICY_KEY[selection.policy]];
-  if (!s) return null;
-  if (s.median.status === "computed" && s.median.value !== null) {
-    return (
-      <>
-        Median severity of the least severe failing shock found, across <OutOf figure={s.converged} /> funding points where the search settled,{" "}
-        {policyLabel(selection.policy)} policy. Smallest <Num figure={s.smallest} />, largest <Num figure={s.largest} />.
-      </>
-    );
-  }
-  return (
-    <>
-      Under the {policyLabel(selection.policy)} policy no market shock within the searched range caused a failure at <OutOf figure={s.noFailureFound} /> funding
-      points. At <OutOf figure={s.flatPathFailure} /> the fund fails with no market shock at all.
-    </>
-  );
-}
-
 function ReverseBody({ data, meta }: { data: ReverseData; meta: MetaData }) {
-  const { selection, search } = useSelection();
-  const layout = useMemo(() => buildLayout(data), [data]);
-  const wf = data.frontier.summary.waterfall;
-  const ramp = useMemo(() => makeRamp(wf?.smallest.value ?? 0, wf?.largest.value ?? 8), [wf]);
-  const availability = useMemo(() => frontierAvailability(data), [data]);
+  const { selection, setSelection } = useSelection();
   const available = hasFrontier(data, selection.policy);
+  const policyKey = available ? POLICY_KEY[selection.policy] : data.frontier.policies[0]?.key ?? "waterfall";
+  const summary = data.frontier.summary[policyKey];
+  const points = data.frontier.points;
+  const total = summary?.points;
 
   const [picked, setPicked] = useState<string | undefined>(undefined);
-  const fallback = namedPoint(data, selection.funding)?.key ?? data.frontier.points[0]?.key;
+  const fallback = replayPoint(data, policyKey)?.key ?? points[0]?.key;
   const pointKey = picked ?? fallback;
-  const point = data.frontier.points.find((p) => p.key === pointKey);
+  const point = points.find((p) => p.key === pointKey);
 
   const [replayKey, setReplayKey] = useState<string>(data.replays[0]?.key ?? "");
-  const follow = (key: string) => {
+  const follow = useCallback((key: string) => {
     setReplayKey(key);
     requestAnimationFrame(() => {
-      const h = document.getElementById(`${PATHS_ID}-h`);
+      const h = document.getElementById(`${PATHS_ID}-title`);
       h?.scrollIntoView({ block: "start" });
-      h?.focus({ preventScroll: true });
+      if (h) {
+        h.setAttribute("tabindex", "-1");
+        h.focus({ preventScroll: true });
+      }
     });
-  };
+  }, []);
 
-  const missing = coverageFor(data, FUND_KEY.reference, POLICY_KEY[selection.policy], FRONTIER_RAMP);
+  const policyOptions = useMemo(
+    () =>
+      POLICIES.map((p) => ({
+        value: p.value,
+        label: p.label,
+        disabled: !hasFrontier(data, p.value),
+        note: "Not computed",
+      })),
+    [data],
+  );
+
+  const mapReading =
+    summary && summary.economic.value === 0
+      ? "No market shock within the searched range breaks the fund here; ember squares fail with no shock at all."
+      : "Each square is one combination of funding terms; brighter ember means a smaller shock was enough.";
+
+  const lede = (
+    <>
+      The least severe market shock found to cause a missed payment, at each of{" "}
+      {total ? (
+        <span className="mb-figure reverse-inline" {...sourceAttrs(total)}>
+          {formatCount(total.value ?? 0)}
+        </span>
+      ) : null}{" "}
+      combinations of funding terms.
+    </>
+  );
+
+  const answer = available ? (
+    <div className="reverse-answer">
+      <div className="reverse-answer__map">
+        <BreakingMap
+          title="Least severe failing shock found, by funding terms"
+          reading={mapReading}
+          level={2}
+          coordinates={data.fundingCoordinates}
+          points={points}
+          policy={policyKey}
+          bins={BINS}
+          selectedKey={pointKey ?? null}
+          onSelect={setPicked}
+          note={`${data.frontier.fund.label}, shock phased in ${data.frontier.ramp.label.toLowerCase()}. ${data.statements.conditioning}`}
+        />
+      </div>
+      <div className="reverse-answer__point">{point && <PointPanel data={data} meta={meta} point={point} policyKey={policyKey} onFollow={follow} />}</div>
+      <div className="reverse-answer__limits">
+        <MapLimits data={data} />
+      </div>
+    </div>
+  ) : (
+    <div className="reverse-answer reverse-answer--none">
+      <Unavailable height={320}>
+        The map of every funding point is published for the {data.frontier.policies.map((p) => p.label).join(" and ")} policies only. The named funding
+        regimes below cover the other policies.
+      </Unavailable>
+      <Button variant="primary" onClick={() => setSelection({ policy: slugOfPolicy(data.frontier.policies[0].key) ?? "waterfall" })}>
+        Show the {data.frontier.policies[0]?.label.toLowerCase()} map
+      </Button>
+      <MapLimits data={data} />
+    </div>
+  );
+
+  const both = data.frontier.policies.map((p) => ({ key: p.key, label: p.label, s: data.frontier.summary[p.key] })).filter((x) => x.s);
 
   return (
     <>
-      <Statement
-        question="How large a shock breaks the fund?"
-        controls={<SelectionBar availability={availability} dims={["policy"]} label="Policy for the map of funding points" />}
-        answer={available ? <Answer data={data} /> : <Unavailable>{missing?.reason}</Unavailable>}
-        caption={available ? <Caption data={data} /> : undefined}
-      >
-        <p>
-          {data.statements.severity} {data.statements.conditioning}
-        </p>
-      </Statement>
-
-      <section className="reverse-mapsec" aria-label="Map of funding points">
-        {available ? (
-          <div className="reverse-mapsec__grid">
-            <div className="reverse-mapsec__main">
-              <FrontierMap data={data} layout={layout} policy={selection.policy} ramp={ramp} selected={pointKey} onSelect={setPicked} />
-              <MapLimits data={data} />
+      <Opening
+        layout="stack"
+        className="reverse-opening"
+        title="How large a shock breaks the fund?"
+        lede={lede}
+        actions={
+          <>
+            {/* The segmented choice where five segments fit; a native select on a phone. */}
+            <div className="reverse-policy reverse-policy--wide">
+              <Switch
+                legend="Policy"
+                value={selection.policy}
+                options={policyOptions}
+                stack="never"
+                onChange={(v) => setSelection({ policy: v as PolicyKey })}
+              />
             </div>
-            <aside className="reverse-mapsec__side" aria-label="Selected funding point">
-              {point && <PointDetail data={data} meta={meta} point={point} policy={selection.policy} ramp={ramp} onFollow={follow} />}
-            </aside>
-          </div>
-        ) : (
-          <div className="mb-stack" style={{ ["--stack-gap" as string]: "var(--space-4)" }}>
-            <h2 className="mb-h2">Map of funding points</h2>
-            <Unavailable>
-              The map of every funding point is published for the {data.frontier.policies.map((p) => p.label).join(" and ")} policies only. Select {data.frontier.policies.map((p) => p.label).join(" or ")},
-              or see the named funding regimes below.
-            </Unavailable>
-            <MapLimits data={data} />
-          </div>
-        )}
-      </section>
+            <div className="reverse-policy reverse-policy--narrow">
+              <Pick label="Policy" value={selection.policy} options={policyOptions} width="full" onChange={(v) => setSelection({ policy: v as PolicyKey })} />
+            </div>
+          </>
+        }
+        answer={answer}
+      />
 
-      <section className="mb-section reverse-sec" aria-labelledby="reverse-compare-h">
-        <h2 id="reverse-compare-h">How the waterfall and buffer policies differ</h2>
-        <p className="mb-lede reverse-sec__lede">The same funding points of the reference fund, searched under two selling policies.</p>
+      <Section
+        id="reverse-policies"
+        layout="aside"
+        title="Where the two policies part ways"
+        reading="The same funding points of the reference fund, searched under two ways of raising cash."
+        side={
+          <>
+            <Metric
+              size="lead"
+              label="Funding points where a significant failing shock was found"
+              figure={summary?.economic ?? both[0].s.economic}
+              tone={summary && (summary.economic.value ?? 0) > 0 ? "stress" : "plain"}
+              gloss={false}
+              detail={false}
+              note={
+                summary ? (
+                  <>
+                    <OutOf figure={summary.economic} /> funding points, {data.frontier.policies.find((p) => p.key === policyKey)?.label.toLowerCase()} policy.
+                  </>
+                ) : undefined
+              }
+              compare={
+                <Comparison items={both.map((b) => ({ id: b.key, label: b.label, figure: b.s.economic, current: b.key === policyKey }))} />
+              }
+            />
+            <Metric
+              label="Fail with no market shock at all"
+              figure={summary?.flatPathFailure ?? both[0].s.flatPathFailure}
+              tone="stress"
+              gloss={false}
+              detail={false}
+              compare={
+                <Comparison items={both.map((b) => ({ id: b.key, label: b.label, figure: b.s.flatPathFailure, current: b.key === policyKey }))} />
+              }
+            />
+            <Note lead="Severity">{data.statements.severity}</Note>
+          </>
+        }
+      >
+        <SeverityRuler data={data} policyKey={policyKey} selectedPoint={pointKey} onSelectPoint={(k) => setPicked(k)} />
         <dl className="reverse-policies">
           {data.frontier.policies.map((p) => (
-            <div key={p.key}>
+            <div key={p.key} className={p.key === policyKey ? "is-current" : undefined}>
               <dt>{p.label}</dt>
               <dd>{meta.labels.policies.find((x) => x.key === p.key)?.long}</dd>
             </div>
           ))}
         </dl>
-        <PolicyCompare data={data} ramp={ramp} />
-      </section>
+      </Section>
 
-      <Band tone="deep" labelledBy="reverse-named-h">
-        <div className="mb-stack" style={{ ["--stack-gap" as string]: "var(--space-5)" }}>
-          <h2 id="reverse-named-h" className="mb-h2">
-            Named funding regimes, other funds and policies
-          </h2>
-          <p className="mb-lede">
-            Other funds and policies were searched at four named funding regimes only, with and without the standby facility. Combinations not searched are marked.
-          </p>
-          <NamedPoints data={data} ramp={ramp} onFollow={follow} />
-        </div>
-      </Band>
+      <Section
+        id={PATHS_ID}
+        layout="wide"
+        title="Day by day to the missed payment"
+        reading="A reported failing shock applied to the fund and followed from the opening to the payment missed."
+      >
+        <FailureReplay data={data} horizon={meta.horizon} selected={replayKey} onSelect={setReplayKey} />
+      </Section>
 
-      <section className="mb-section reverse-sec" aria-labelledby={`${PATHS_ID}-h`} id={PATHS_ID}>
-        <h2 id={`${PATHS_ID}-h`} tabIndex={-1}>
-          Failing shocks followed day by day
-        </h2>
-        <p className="mb-lede reverse-sec__lede">A reported failing shock applied to the fund, followed from the opening to the missed payment.</p>
-        <FailurePaths data={data} horizon={meta.horizon} selected={replayKey} onSelect={setReplayKey} headingId={PATHS_ID} />
-      </section>
+      <Section
+        id="reverse-regimes"
+        title="Named regimes, other funds and policies"
+        reading="Other funds and policies were searched at four named funding regimes, with and without the standby facility."
+      >
+        <NamedRegimes data={data} onFollow={follow} />
+      </Section>
 
-      <Band tone="field" labelledBy="reverse-account-h">
-        <div className="mb-stack" style={{ ["--stack-gap" as string]: "var(--space-6)" }}>
-          <h2 id="reverse-account-h" className="mb-h2">
-            What the search covers and misses
-          </h2>
-          <SearchAccount data={data} meta={meta} />
-          <p className="mb-small">
-            <Link to={{ pathname: "/methodology", search }}>Assumptions and definitions</Link>
-          </p>
-        </div>
-      </Band>
+      <Section id="reverse-account" layout="split" title="What the search covers and misses" rule>
+        <SearchRange data={data} />
+        <AssumptionCheck data={data} meta={meta} />
+      </Section>
     </>
   );
 }
@@ -167,10 +238,17 @@ function ReverseBody({ data, meta }: { data: ReverseData; meta: MetaData }) {
 export default function ReverseStressView() {
   const reverse = useDataset<ReverseData>("reverse");
   const meta = useDataset<MetaData>("meta");
+  if (reverse.loading || meta.loading) {
+    return (
+      <div className="reverse">
+        <Loading shape="opening" />
+      </div>
+    );
+  }
   return (
-    <div className="mb-page reverse">
-      <DatasetGate state={reverse} shape="statement">
-        {(data) => <DatasetGate state={meta} shape="statement">{(m) => <ReverseBody data={data} meta={m} />}</DatasetGate>}
+    <div className="reverse">
+      <DatasetGate state={reverse} shape="opening">
+        {(data) => <DatasetGate state={meta} shape="opening">{(m) => <ReverseBody data={data} meta={m} />}</DatasetGate>}
       </DatasetGate>
     </div>
   );

@@ -42,12 +42,18 @@ test("every navigation link opens its view, marks it current, sets the title and
 
 test("selection persists across views, reload and back/forward", async ({ page }) => {
   await open(page, "/stress");
-  // Change funding and policy with the selection bar.
-  const bar = page.locator(".mb-statement .mb-selbar");
-  await bar.getByRole("radio", { name: /^Severe/ }).click();
-  await expect(bar.getByRole("radio", { name: /^Severe/ })).toBeChecked();
-  await bar.getByRole("radio", { name: /^Buffer$/ }).click();
-  await expect(bar.getByRole("radio", { name: /^Buffer$/ })).toBeChecked();
+  // Change lender behaviour and policy with the conditions bar at the top of the view (one native
+  // select per dimension; the selected option's label is what the reader sees).
+  const bar = page.locator(".mb-opening .mb-conditions");
+  await expect(bar).toHaveCount(1);
+  const funding = bar.getByRole("combobox", { name: "Lender behaviour", exact: true });
+  const policy = bar.getByRole("combobox", { name: "Policy", exact: true });
+  await funding.selectOption("severe");
+  await expect(funding).toHaveValue("severe");
+  await expect(funding.locator("option:checked")).toHaveText(/^Severe/);
+  await policy.selectOption("buffer");
+  await expect(policy).toHaveValue("buffer");
+  await expect(policy.locator("option:checked")).toHaveText(/^Buffer$/);
   await expect(page).toHaveURL(/funding=severe/);
   await expect(page).toHaveURL(/policy=buffer/);
   const url = new URL(page.url());
@@ -61,18 +67,23 @@ test("selection persists across views, reload and back/forward", async ({ page }
   await page.locator("header nav").getByRole("link", { name: "Collateral", exact: true }).click();
   await settle(page);
   await expect(page).toHaveURL(/\/collateral\?.*funding=severe/);
-  await expect(page.locator(".mb-statement").getByRole("radio", { name: /^Severe/ }).first()).toBeChecked();
+  // The view's own conditions bar shows the selection made on the other view.
+  const collateralFunding = page.locator(".mb-opening .mb-conditions").getByRole("combobox", { name: "Lender behaviour", exact: true });
+  await expect(collateralFunding).toHaveValue("severe");
+  await expect(collateralFunding.locator("option:checked")).toHaveText(/^Severe/);
 
   await page.reload();
   await settle(page);
   await expect(page).toHaveURL(/policy=buffer/);
-  await expect(page.locator(".mb-statement").getByRole("radio", { name: /^Severe/ }).first()).toBeChecked();
+  await expect(collateralFunding).toHaveValue("severe");
+  await expect(collateralFunding.locator("option:checked")).toHaveText(/^Severe/);
 
   await page.goBack();
   await settle(page);
   await expect(page).toHaveURL(new RegExp(`/stress\\?`));
   expect(new URL(page.url()).searchParams.get("funding")).toBe(url.searchParams.get("funding"));
-  await expect(bar.getByRole("radio", { name: /^Buffer$/ })).toBeChecked();
+  await expect(policy).toHaveValue("buffer");
+  await expect(policy.locator("option:checked")).toHaveText(/^Buffer$/);
   await page.goForward();
   await settle(page);
   await expect(page).toHaveURL(/\/collateral\?.*policy=buffer/);
@@ -97,17 +108,28 @@ const POLICIES = ["never-sells", "waterfall", "buffer", "borrowed-buffer", "opti
 
 test("uncomputed deep links show Not computed with a way to a computed result", async ({ page }) => {
   test.setTimeout(240_000);
-  // Read the real slugs from the page to stay in step with the labels.
+  // Read the real slugs from the page to stay in step with the labels: the stress view's opening
+  // conditions bar has one labelled native select per dimension.
   await open(page, "/stress");
   const slugs = await page.evaluate(() => {
-    const vals = (n: string) => [...document.querySelectorAll<HTMLInputElement>(`.mb-statement input[type=radio][name$='-${n}']`)].map((i) => i.value);
-    const fund = [...document.querySelectorAll<HTMLOptionElement>(".mb-statement select option")].map((o) => o.value);
-    return { fund, funding: vals("funding"), market: vals("market"), policy: vals("policy") };
+    const bar = document.querySelector(".mb-opening .mb-conditions");
+    const vals = (label: string) => {
+      const select = [...(bar?.querySelectorAll<HTMLSelectElement>("select") ?? [])].find(
+        (s) => document.querySelector(`label[for="${CSS.escape(s.id)}"]`)?.textContent?.trim() === label,
+      );
+      return [...(select?.options ?? [])].map((o) => o.value);
+    };
+    return { fund: vals("Fund"), funding: vals("Lender behaviour"), market: vals("Market"), policy: vals("Policy") };
   });
-  const funds = slugs.fund.length ? slugs.fund : FUNDS;
-  const fundings = slugs.funding.length ? slugs.funding : FUNDINGS;
-  const markets = slugs.market.length ? slugs.market : MARKETS;
-  const policies = slugs.policy.length ? slugs.policy : POLICIES;
+  // The sweep must run over the slugs the page actually offers.
+  expect(slugs.fund, "fund options in the stress conditions bar").toEqual(FUNDS);
+  expect(slugs.funding, "lender behaviour options in the stress conditions bar").toEqual(FUNDINGS);
+  expect(slugs.market, "market options in the stress conditions bar").toEqual(MARKETS);
+  expect(slugs.policy, "policy options in the stress conditions bar").toEqual(POLICIES);
+  const funds = slugs.fund;
+  const fundings = slugs.funding;
+  const markets = slugs.market;
+  const policies = slugs.policy;
 
   const dead: string[] = [];
   await open(page, "/");
@@ -132,17 +154,32 @@ test("uncomputed deep links show Not computed with a way to a computed result", 
             .catch(() => undefined);
           await page.waitForTimeout(30);
           const state = await page.evaluate(() => {
-            const st = document.querySelector(".mb-statement") ?? document.querySelector("main")!;
-            const status = st.querySelector(".mb-selbar__status")?.textContent?.trim() ?? "";
+            // An option the reader can move to: enabled and not the one already chosen (the bar
+            // disables every other option that has no published result).
+            const otherEnabled = (root: Element) =>
+              [...root.querySelectorAll<HTMLSelectElement>(".mb-conditions select")].reduce(
+                (n, s) => n + [...s.options].filter((o) => !o.disabled && o.value !== s.value).length,
+                0,
+              );
+            // The opening of the view (the old top statement) holds the answer and its conditions.
+            const st = document.querySelector(".mb-opening") ?? document.querySelector("main")!;
+            const status = [...st.querySelectorAll(".mb-conditions__status")].map((s) => s.textContent?.trim() ?? "").join(" ").trim();
             const unavailable = !!st.querySelector(".mb-unavailable");
-            // A way out: an enabled option in the selection bar, or a button in the statement.
-            const enabled = st.querySelectorAll(".mb-selbar input:not(:disabled), .mb-selbar select option:not(:disabled)").length;
-            const buttons = st.querySelectorAll("button:not(:disabled), a[href]").length;
-            return { status, unavailable, enabled, buttons, h1: document.querySelectorAll("main h1").length, error: !!document.querySelector(".mb-loaderror") };
+            // A way out: an enabled option to move to, or a button or link in the opening. The
+            // bar's own Change/Done toggle only opens the bar, so it does not count.
+            const enabled = otherEnabled(st);
+            const buttons = st.querySelectorAll("button:not(:disabled):not(.mb-conditions__toggle), a[href]").length;
+            // Every section's conditions bar that says Not computed must itself offer a way out.
+            const stuckBars = [...document.querySelectorAll("main .mb-conditions")]
+              .filter((bar) => (bar.querySelector(".mb-conditions__status")?.textContent?.trim() ?? "") !== "")
+              .filter((bar) => otherEnabled(bar) + bar.querySelectorAll(".mb-conditions__way button:not(:disabled)").length === 0)
+              .map((bar) => bar.querySelector(".mb-conditions__name")?.textContent?.trim() ?? "?");
+            return { status, unavailable, enabled, buttons, stuckBars, h1: document.querySelectorAll("main h1").length, error: !!document.querySelector(".mb-loaderror") };
           });
           const where = `${route}?fund=${fund}&funding=${funding}&market=${market}&policy=${policy}`;
           if (state.h1 !== 1 || state.error) dead.push(`${where}: view did not draw (${JSON.stringify(state)})`);
           if ((state.status || state.unavailable) && state.enabled + state.buttons === 0) dead.push(`${where}: Not computed with no way out`);
+          for (const name of state.stuckBars) dead.push(`${where}: "${name}" bar says Not computed with no way out`);
         }
   }
   expect(dead).toEqual([]);

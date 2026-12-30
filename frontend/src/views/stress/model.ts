@@ -1,6 +1,6 @@
 /*
-  Stress view: mapping between the shared selection slugs and the stress dataset keys, and
-  lookups used by every section. Dataset keys never reach the page; only labels do.
+  Stress view: mapping between the shared selection slugs and the stress dataset keys, and the
+  lookups every section uses. Dataset keys stay in selection logic; only labels reach the page.
 */
 import type { Figure } from "../../data/core";
 import type { AvailabilityRow, Series, StressCell, StressData } from "../../data/stress";
@@ -16,11 +16,7 @@ export const FUND_KEY: Record<FundKey, string> = {
   "cash-20": "lev14-cash20",
 };
 
-export const FUNDING_KEY: Record<FundingKey, string> = {
-  normal: "normal",
-  tightened: "tightened",
-  severe: "severe",
-};
+export const FUNDING_KEY: Record<FundingKey, string> = { normal: "normal", tightened: "tightened", severe: "severe" };
 
 export const MARKET_KEY: Record<MarketKey, string> = {
   "full-sample": "full",
@@ -66,12 +62,10 @@ export function cellKey(s: Selection, law = MAIN_LAW): string {
 
 export type StressIndex = {
   data: StressData;
-  cells: Map<string, StressCell>;
-  rows: Map<string, AvailabilityRow>;
   cell: (s: Selection, law?: string) => StressCell | undefined;
   row: (s: Pick<Selection, "fund" | "funding" | "market">) => AvailabilityRow | undefined;
   available: (s: Selection) => boolean;
-  /** Plain reason why the selected combination has no result. */
+  /** Plain reason why a combination has no result. */
   reason: (s: Selection) => string | undefined;
 };
 
@@ -82,8 +76,6 @@ export function buildIndex(data: StressData): StressIndex {
   const row = (s: Pick<Selection, "fund" | "funding" | "market">) => rows.get(comboKey(s));
   return {
     data,
-    cells,
-    rows,
     cell,
     row,
     available: (s) => cells.has(cellKey(s)),
@@ -94,6 +86,28 @@ export function buildIndex(data: StressData): StressIndex {
       const p = r.policies?.find((x) => x.key === POLICY_KEY[s.policy]);
       return p?.status === "not_computed" ? p.reason : undefined;
     },
+  };
+}
+
+/**
+  The published register of failure incidence. Every policy's share of trials with a missed
+  payment cites one of its claims; a policy with no claim under a set of conditions was not
+  computed there (institution.json publishes that absence as this same not-computed record).
+*/
+const INCIDENCE_CLAIMS = { file: "data/study/claim_register/failure_incidence.json", field: "payload.claims" };
+
+/**
+  The words "Not computed" for a policy without a result, as a Figure with no value. It carries
+  no result: only the published reason, and the claim register whose claims hold no result for
+  this policy under these conditions.
+*/
+export function notComputedFigure(index: StressIndex, s: Selection): Figure {
+  return {
+    value: null,
+    unit: "share",
+    status: "not_computed",
+    source: INCIDENCE_CLAIMS,
+    note: index.reason(s) ?? "This combination was not modelled; no figure is filled in.",
   };
 }
 
@@ -113,4 +127,17 @@ export function dayFigure(series: Series, day: number): Figure {
 export function hasFailures(f: Figure | undefined): boolean {
   if (!f || f.status !== "computed") return false;
   return f.events !== undefined ? f.events > 0 : (f.value ?? 0) > 0;
+}
+
+/**
+  A mean number of business days with decimals. The shared day formatter rounds to whole days,
+  so the figure is shown as a plain decimal; source and unrounded value are kept.
+*/
+export function asDecimal(f: Figure): Figure {
+  return { ...f, unit: "ratio" };
+}
+
+/** A weighted estimate from a targeted sample (the optimising policy). */
+export function isSampled(cell: StressCell | undefined): boolean {
+  return !!cell && cell.estimation.key !== "every_trial";
 }

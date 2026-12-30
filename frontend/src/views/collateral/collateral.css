@@ -1,310 +1,740 @@
-/* Collateral view. Tokens from styles/tokens.css; radius 0, no shadows, no gradients. */
+/*
+  Collateral view. Every class is prefixed "collateral". Colour only from tokens.css: liquid is
+  what is free and lent against, the hatch is what is pledged, ember is a shortfall or a missed
+  payment, everything else a tint of bone. Nothing is boxed; groups are made by space,
+  alignment and, sparingly, a 1px --line rule.
+*/
 
-/* Sections sit inside .mb-page, which already carries the gutter */
-.collateral__section {
-  padding-inline: 0;
-  padding-block: var(--space-8) 0;
+/* ---------- Shared bits ---------- */
+/* Every single-column grid below names its column minmax(0, 1fr), so an opened table of exact
+   figures scrolls inside its own region instead of widening the column past the page. */
+.collateral .is-ember {
+  color: var(--ember);
 }
 
-.collateral__lede {
-  font-size: var(--text-md);
-  color: var(--ink-soft);
-  max-width: 40rem;
-  margin-bottom: var(--space-5);
+/* The question starts level with the top of the answer, with no empty band above it. */
+.collateral-opening {
+  align-items: start;
 }
-
-.collateral__synthetic {
-  max-width: 34rem;
-}
-
-.collateral .mb-statement__body {
-  display: grid;
-  gap: var(--space-4);
-  max-width: 44rem;
-}
-
-.collateral__pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
-  margin-bottom: var(--space-7);
-}
-
-
-.collateral__haircuts {
-  border-top: var(--rule-strong) solid var(--rule);
-  padding-top: var(--space-3);
-  max-width: 30rem;
-}
-
-.collateral__strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4) var(--space-6);
-  margin: var(--space-3) 0 0;
-}
-
-.collateral__strip dt {
+.collateral-opening .mb-compare li {
   font-size: var(--text-sm);
-  font-weight: 650;
-  color: var(--ink-soft);
+}
+/* Under 1024px the answer comes straight after the question; the lead figure follows it. */
+@media (max-width: 1023px) {
+  .collateral-opening.mb-opening {
+    row-gap: 0;
+  }
+  .collateral-opening .mb-opening__copy {
+    display: contents;
+  }
+  .collateral-opening .mb-opening__answer {
+    order: 1;
+    margin-top: var(--space-7);
+  }
+  .collateral-opening .mb-opening__aside {
+    order: 2;
+    margin-top: var(--space-6);
+  }
 }
 
-.collateral__strip dd {
+/* ---------- A dollar of each asset: the ruler matrix ---------- */
+.collateral-matrix__table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.collateral-matrix__table thead th {
+  padding: 0 var(--space-3) var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  vertical-align: bottom;
+  transition: color var(--dur-state) var(--ease-out);
+}
+.collateral-matrix__table thead th.is-selected {
+  color: var(--ink);
+  font-weight: 600;
+}
+.collateral-matrix__corner {
+  width: 11.5rem;
+}
+.collateral-matrix__table tbody th,
+.collateral-matrix__table tbody td {
+  padding: var(--space-3) var(--space-3) var(--space-3) 0;
+  text-align: left;
+  vertical-align: top;
+}
+.collateral-matrix__table tbody tr:first-child > * {
+  padding-top: var(--space-5);
+}
+.collateral-matrix__table tbody th {
+  font-weight: 450;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+.collateral-matrix__table tbody tr.is-current th {
+  color: var(--ink);
+  font-weight: 600;
+}
+.collateral-matrix__group {
+  display: block;
+  height: 1.125rem;
+  margin-bottom: var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.125rem;
+  white-space: nowrap;
+}
+/* A row that opens a group: its rulers start level with the term, under the group words. */
+.collateral-matrix__table tbody tr.starts-group > td {
+  padding-top: calc(var(--space-5) + 1.125rem + var(--space-1));
+}
+.collateral-matrix__asset dl > div.starts-group > dd {
+  padding-top: calc(1.125rem + var(--space-1));
+}
+.collateral-matrix__term {
+  display: block;
+}
+/* Rows after a grouped block get a little air */
+.collateral-matrix__table tbody tr:not(.is-recede):not(.is-current) > * {
+  padding-top: var(--space-4);
+}
+
+.collateral-matrix__stacked {
+  display: none;
+}
+.collateral-matrix__asset + .collateral-matrix__asset {
+  margin-top: var(--space-7);
+}
+.collateral-matrix__assetname {
+  font-size: var(--text-md);
+  font-weight: 600;
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.collateral-matrix__asset dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+}
+.collateral-matrix__asset dt {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+.collateral-matrix__asset dd {
   margin: 0;
 }
-
-/* Coverage: pledged value above the line, requirements below */
-.collateral__coverage {
-  max-width: none;
-  padding-top: var(--space-8);
-  margin-bottom: var(--space-8);
+.collateral-matrix__asset dl > div.is-current dt {
+  color: var(--ink);
+  font-weight: 600;
 }
 
-.collateral__coverage-title {
-  max-width: 34rem;
+@media (max-width: 767px) {
+  .collateral-matrix__table {
+    display: none;
+  }
+  .collateral-matrix__stacked {
+    display: block;
+  }
 }
 
-.collateral__cov {
+/* One ruler: one US dollar of market value */
+.collateral-ruler {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.collateral-ruler__track {
+  position: relative;
+  display: block;
+  height: 10px;
+  border: 1px solid var(--liquid);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.collateral-ruler__lent {
+  position: absolute;
+  inset: 0;
+  background: var(--liquid);
+  transform-origin: left center;
+  transition:
+    transform var(--dur-state) var(--ease-out),
+    opacity var(--dur-state) var(--ease-out);
+}
+.collateral-ruler__track.is-none {
+  border: 1px dashed var(--none-line);
+}
+.collateral-ruler__text {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-2);
+  row-gap: 0;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.collateral-ruler__gloss {
+  color: var(--ink);
+}
+.collateral-ruler__figure {
+  color: var(--ink-3);
+}
+.collateral-ruler__words {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.collateral-ruler--words .collateral-ruler__words {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+tr.is-recede .collateral-ruler__lent,
+div.is-recede .collateral-ruler__lent {
+  opacity: 0.42;
+}
+tr.is-recede .collateral-ruler__track,
+div.is-recede .collateral-ruler__track {
+  border-color: var(--liquid-soft);
+}
+tr.is-recede .collateral-ruler__gloss,
+div.is-recede .collateral-ruler__gloss {
+  color: var(--ink-3);
+}
+td.is-selected .collateral-ruler__gloss {
+  font-weight: 600;
+}
+
+/* ---------- Already pledged: coverage ---------- */
+/* The repo lender and the two dealers: three across at desktop width; at tablet width the
+   repo lender runs the full width above the two dealers; one column on a phone. The
+   disclosure follows the three figures across the full width. */
+.collateral-pledged .mb-section__body {
+  row-gap: var(--space-7);
+}
+.collateral-pledged__more {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .collateral-pledged .mb-section__body > .collateral-cover:first-child {
+    grid-column: 1 / -1;
+  }
+}
+@media (min-width: 1024px) {
+  .collateral-pledged .mb-section__body {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: clamp(2rem, 4vw, 4rem);
+  }
+}
+/* Figures side by side share one height and the figures list takes up the slack, so the bars
+   line up across the columns even when one label runs to a second line. */
+.collateral-cover {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto auto;
+  margin: 0;
+  min-width: 0;
+}
+.collateral-cover__name {
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.collateral-cover__rows {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 var(--space-5);
+}
+.collateral-cover__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--space-4);
+  font-size: var(--text-sm);
+}
+.collateral-cover__row dt {
+  color: var(--ink-2);
+}
+.collateral-cover__values {
+  color: var(--ink);
+  text-align: right;
+}
+.collateral-cover__part {
+  color: var(--ink-3);
+}
+.collateral-cover__plot {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  padding: 6px 0;
+  margin-bottom: 1.75rem;
+}
+.collateral-cover__bar {
+  display: flex;
+  height: 14px;
+  min-width: 0;
+}
+.collateral-cover__pledged {
+  display: block;
+  height: 100%;
+  background: var(--hatch);
+  outline: 1px solid var(--line-strong);
+  outline-offset: -1px;
+}
+.collateral-cover__pledged.is-second {
+  opacity: 0.55;
+}
+.collateral-cover__counted {
+  display: block;
+  height: 100%;
+  background: var(--chart-ink-2);
+}
+.collateral-cover.is-short .collateral-cover__counted {
+  background: var(--ember);
+}
+.collateral-cover__rule {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink);
+}
+.collateral-cover__rulelabel {
+  position: absolute;
+  top: calc(100% + 4px);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  transform: translateX(-2px);
+}
+.collateral-cover__rulelabel.is-end {
+  transform: translateX(calc(-100% + 2px));
+}
+.collateral-cover.is-short .collateral-cover__rulelabel,
+.collateral-cover.is-short .collateral-cover__verdict {
+  color: var(--ember);
+}
+.collateral-cover__verdict {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+/* ---------- Five ways to meet a cash call: ledger rows ---------- */
+.collateral-recipes {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.collateral-recipes__head,
+.collateral-recipe {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-6);
+}
+.collateral-recipes__head {
+  padding: 0 0 var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+.collateral-recipe {
+  position: relative;
+  padding: var(--space-5) 0 var(--space-5) var(--space-5);
+  color: var(--ink-3);
+  font-size: var(--text-base);
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color var(--dur-state) var(--ease-out);
+}
+.collateral-recipe::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: var(--space-5);
+  bottom: var(--space-5);
+  width: 2px;
+  background: var(--ink);
+  transform: scaleY(0);
+  transform-origin: top center;
+  transition: transform var(--dur-state) var(--ease-out);
+}
+.collateral-recipe.is-current {
+  color: var(--ink);
+}
+.collateral-recipe.is-current::before {
+  transform: scaleY(1);
+}
+.collateral-recipe__input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.collateral-recipe:has(.collateral-recipe__input:focus-visible) {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+  border-radius: var(--radius);
+}
+.collateral-recipe__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink-2);
+  font-weight: 500;
+  align-self: start;
+}
+.collateral-recipe.is-current .collateral-recipe__name {
+  color: var(--ink);
+  font-weight: 600;
+}
+.collateral-recipe__cue {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .collateral-recipe:not(.is-current):hover {
+    color: var(--ink-2);
+  }
+  .collateral-recipe:not(.is-current):hover .collateral-recipe__name {
+    color: var(--ink);
+  }
+}
+.collateral-ledger__rules {
+  margin-top: var(--space-6);
+  max-width: 48rem;
+}
+@media (max-width: 1023px) {
+  .collateral-recipes__head {
+    display: none;
+  }
+  .collateral-recipe {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .collateral-recipe__cue {
+    display: block;
+    margin-bottom: var(--space-1);
+    color: var(--ink-3);
+    font-size: var(--text-xs);
+    font-weight: 500;
+  }
+}
+@media (min-width: 1024px) {
+  .collateral-recipe__does,
+  .collateral-recipe__coll {
+    max-width: 34rem;
+  }
+}
+
+/* ---------- How often each policy misses a payment ---------- */
+.collateral-incidence .mb-section__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.collateral-incidence__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+  align-items: start;
+}
+.collateral-incidence__notes {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
-  max-width: var(--page-max);
+  max-width: 64rem;
 }
-
-@media (min-width: 720px) {
-  .collateral__cov {
+@media (min-width: 1024px) {
+  .collateral-incidence__pair {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: clamp(2.5rem, 5vw, 5rem);
+  }
+  .collateral-incidence__notes {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.collateral__cov p {
-  max-width: 22rem;
-}
-
-.collateral__covhead {
-  font-size: var(--text-sm);
-  font-weight: 650;
-  margin-bottom: var(--space-1);
-}
-
-/* Policies on the field band */
-.collateral__policies {
-  margin: var(--space-6) 0 var(--space-6);
-  display: grid;
-  gap: 0;
-}
-
-.collateral__policy {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2) var(--space-6);
-  padding: var(--space-5) 0;
-  border-top: var(--rule-hair) solid var(--rule-soft);
-}
-
-.collateral__policy:first-child {
-  border-top: var(--rule-strong) solid var(--rule);
-}
-
-@media (min-width: 900px) {
-  .collateral__policy {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 8fr);
-  }
-}
-
-.collateral__policy dt {
-  font-stretch: var(--width-expanded);
-  font-weight: 800;
-  font-size: var(--text-lg);
-  line-height: var(--leading-snug);
-}
-
-.collateral__policy dd {
-  margin: 0;
-  display: grid;
-  gap: var(--space-2);
-}
-
-.collateral__policy-coll {
-  color: var(--ink-soft);
-}
-
-/* Comparison */
-.collateral__controls {
-  margin-bottom: var(--space-3);
-}
-
-.collateral__cell {
-  font-weight: 650;
-  color: var(--ink);
-  margin-bottom: var(--space-5);
-}
-
-.collateral__results {
-  --stack-gap: var(--space-6);
-}
-
-.collateral__notes {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-}
-
-@media (min-width: 900px) {
-  .collateral__notes {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-6);
   }
 }
 
-.collateral__opt {
-  padding-top: var(--space-6);
-  border-top: var(--rule-strong) solid var(--rule);
+/* ---------- Two policies on the same trials ---------- */
+.collateral-paired .mb-section__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  max-width: 60rem;
 }
 
-.collateral__h3 {
-  font-size: var(--text-lg);
-  font-stretch: var(--width-wide);
-  margin-bottom: var(--space-4);
+/* ---------- Cash left on day 30: chart wide, readings trailing ---------- */
+.collateral-trail__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-7);
+  align-items: start;
 }
-
-/* Chart marks (SVG) */
-.collateral__asset {
-  fill: var(--ink);
-  font-size: 16px;
-  font-weight: 800;
-  font-stretch: var(--width-wide);
+.collateral-trail__side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  min-width: 0;
 }
-
-.collateral__asset.is-narrow {
-  font-size: 14.5px;
-  font-stretch: var(--width-condensed);
-}
-
-/* Labels keep a ground halo where gridlines pass behind them */
-.collateral__asset,
-.collateral__rowlabel,
-.collateral__rowvalue {
-  paint-order: stroke;
-  stroke: var(--ground);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-}
-
-.collateral__rowlabel {
-  fill: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
-  font-stretch: var(--width-condensed);
-}
-
-.collateral__rowsub {
-  fill: var(--ink-soft);
-  font-weight: 550;
-}
-
-.collateral__rowvalue {
-  fill: var(--ink);
-  font-size: 12.5px;
-  font-weight: 700;
-  font-stretch: var(--width-condensed);
-}
-
-.collateral__segval {
-  font-size: 12px;
-  font-weight: 700;
-  font-stretch: var(--width-condensed);
-  fill: var(--ink);
-}
-
-.collateral__segval.is-light {
-  fill: var(--on-field);
-}
-
-.collateral__segval.is-boxed {
-  paint-order: stroke;
-  stroke: var(--ground);
-  stroke-width: 4px;
-  stroke-linejoin: miter;
-}
-
-.collateral__pledged {
-  stroke: var(--state-pledged);
-  stroke-width: 1;
-}
-
-.collateral__sep {
-  stroke: var(--ground);
-  stroke-width: 2;
-}
-
-.collateral__cut {
-  fill: none;
-  stroke: var(--ink-soft);
-  stroke-width: 1;
-  stroke-dasharray: 3 2;
-}
-
-.collateral__lent {
-  fill: var(--state-free);
-  transform-box: fill-box;
-  transform-origin: 0 0;
-  transition: transform var(--dur-state) var(--ease-out);
-}
-
-.collateral__cutkey {
-  display: inline-block;
-  width: 0.95em;
-  height: 0.95em;
-  vertical-align: -0.12em;
-  border: 1px dashed var(--ink-soft);
-}
-
-.collateral__zero {
-  stroke: var(--ink);
-  stroke-width: 1.5;
-}
-
-.collateral__ci {
-  stroke: var(--ink);
-  stroke-width: 2;
-}
-
-.collateral__ci-soft {
-  stroke-width: 1.5;
-  stroke-dasharray: 2 2;
-}
-
-.collateral__dir {
-  fill: var(--ink-soft);
-  font-size: 11.5px;
-  font-weight: 600;
-  font-stretch: var(--width-condensed);
-}
-
-.collateral__track {
-  fill: none;
-  stroke: var(--rule-soft);
-  stroke-width: 1;
-}
-
-.collateral__flatfail {
-  fill: var(--state-fail);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .collateral__lent {
-    transition: none;
+@media (min-width: 1024px) {
+  .collateral-trail__grid {
+    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    gap: clamp(2.5rem, 5vw, 5rem);
+  }
+  .collateral-trail__side {
+    padding-top: var(--space-8);
   }
 }
 
-/* Opening answer: the free Treasury holding, then the chart */
-.collateral__answer {
+/* ---------- Optimising, on a targeted sample: figure and caveat side by side, then the ledger ---------- */
+.collateral-opt__grid {
   display: grid;
-  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.collateral-opt__lead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: end;
+  min-width: 0;
+}
+.collateral-opt__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+  min-width: 0;
+}
+/* The optimising table fits its column at every width. Headers wrap and an interval drops
+   under its value; under 640px each rule policy becomes a block of label and value lines,
+   with the header repeated as a key above each value. */
+.collateral-opt__body .mb-table thead th {
+  white-space: normal;
+  vertical-align: bottom;
+}
+.collateral-opt__body .mb-table td.is-num {
+  white-space: normal;
+  text-wrap: balance;
+}
+.collateral-opt__body .mb-table td .mb-n {
+  justify-content: flex-end;
+}
+.collateral-opt__body .mb-table tbody td:nth-child(2) .mb-n {
+  flex-wrap: nowrap;
+}
+.collateral-opt__key {
+  display: none;
+}
+.collateral-opt__ci {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-variation-settings: normal;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.collateral-opt__range {
+  white-space: nowrap;
+}
+@media (max-width: 639px) {
+  .collateral-opt__body .mb-table table,
+  .collateral-opt__body .mb-table caption,
+  .collateral-opt__body .mb-table tbody,
+  .collateral-opt__body .mb-table tr,
+  .collateral-opt__body .mb-table tbody th,
+  .collateral-opt__body .mb-table td {
+    display: block;
+  }
+  .collateral-opt__body .mb-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .collateral-opt__body .mb-table tbody tr {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-4) 0;
+    border-top: 1px solid var(--line);
+  }
+  .collateral-opt__body .mb-table tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+  .collateral-opt__body .mb-table tbody tr > *,
+  .collateral-opt__body .mb-table tbody tr:first-child > *,
+  .collateral-opt__body .mb-table tbody tr:last-child > * {
+    position: static;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: none;
+  }
+  .collateral-opt__body .mb-table td.is-num {
+    text-align: left;
+  }
+  .collateral-opt__body .mb-table td .mb-n {
+    justify-content: flex-start;
+  }
+  .collateral-opt__key {
+    display: block;
+    margin-bottom: var(--space-1);
+    color: var(--ink-3);
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-variation-settings: normal;
+    font-weight: 400;
+    letter-spacing: 0;
+  }
+}
+@media (min-width: 768px) {
+  .collateral-opt__lead {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(2rem, 5vw, 5rem);
+  }
+  .collateral-opt__lead .mb-note {
+    max-width: 34rem;
+  }
 }
 
-.collateral__optinc {
-  max-width: 44rem;
+/* ---------- Failures with prices held flat: small multiples ---------- */
+.collateral-flat .mb-section__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+}
+.collateral-points {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-7) var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+@media (min-width: 768px) {
+  .collateral-points {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-7) var(--space-6);
+  }
+}
+@media (min-width: 1024px) {
+  .collateral-points {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+.collateral-points__item {
+  min-width: 0;
+}
+.collateral-points__button {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius);
+  transition: transform var(--dur-press) var(--ease-out);
+}
+.collateral-points__button:active {
+  transform: scale(0.98);
+}
+.collateral-points__button:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+.collateral-points__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.collateral-points__item.is-current .collateral-points__name {
+  color: var(--ink);
+  font-weight: 600;
+}
+.collateral-points__count {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.collateral-points__fig {
+  font-size: var(--text-figure-sm);
+  line-height: 1.1;
+  color: var(--ink);
+}
+.collateral-points__of {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+.collateral-points__gloss {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+.collateral-points__neg {
+  color: var(--ember);
+  font-size: var(--text-xs);
+}
+.collateral-points__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: var(--space-2);
+  opacity: 0.62;
+  transition: opacity var(--dur-state) var(--ease-out);
+}
+.collateral-points__item.is-current .collateral-points__svg {
+  opacity: 1;
+}
+.collateral-points__m.is-rest {
+  fill: var(--chart-ink-4);
+}
+.collateral-points__m.is-fail {
+  fill: var(--ember);
+}
+.collateral-points__m.is-ring {
+  fill: none;
+  stroke: var(--ember);
+  stroke-width: 1.2;
+}
+@media (hover: hover) and (pointer: fine) {
+  .collateral-points__item:not(.is-current) .collateral-points__button:hover .collateral-points__svg {
+    opacity: 0.85;
+  }
+  .collateral-points__item:not(.is-current) .collateral-points__button:hover .collateral-points__name {
+    color: var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collateral-ruler__lent,
+  .collateral-recipe::before,
+  .collateral-points__button {
+    transition-property: opacity;
+  }
+  .collateral-points__button:active {
+    transform: none;
+  }
+}
+
+/* The direct labels of the gross and net pairs keep their spacing, which holds them apart when
+   the two values almost coincide (see A_LABEL and B_LABEL in index.tsx). */
+.collateral-trail .mbc-annot,
+.collateral-opt .mbc-annot {
+  white-space: pre;
 }

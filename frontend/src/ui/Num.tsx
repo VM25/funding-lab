@@ -2,7 +2,8 @@
   Num: the only way a published figure reaches the page.
 
   <Num figure={fig} />                       value with unit
-  <Num figure={fig} size="poster" />         the large answer figure
+  <Num figure={fig} size="large" />          a figure in a Metric (Martian Mono, condensed)
+  <Num figure={fig} size="poster" />         the lead figure of a view
   <Num figure={fig} interval />              adds "95% interval a to b" when lower/upper exist
   <Num figure={fig} count />                 adds "23 of 8,000" when events/trials exist
   <Num figure={fig} digits={2} suffix="x" /> formatting overrides (see format.ts)
@@ -34,8 +35,9 @@ import { formatOutOf, formatRange, formatValue, type FormatOptions } from "./for
 
 export type NumSize = "body" | "large" | "poster";
 
-/** The part of a figure an element shows when it is not the estimate itself. */
-export type FigurePart = "count" | "interval" | "bound";
+/** The part of a figure an element shows when it is not the estimate itself
+ * ("gloss" is a plain-language reading of a share, from ui/gloss.ts). */
+export type FigurePart = "count" | "interval" | "bound" | "gloss";
 
 export function sourceAttrs(figure: Figure, part?: FigurePart) {
   return {

@@ -1,13 +1,20 @@
-export { Num, sourceAttrs, figureText, STATUS_TEXT } from "./Num";
+/* The shared component kit. Import from "../../ui" in a view. See USAGE.md. */
+export { Num, sourceAttrs, figureText, STATUS_TEXT, type FigurePart, type NumSize } from "./Num";
 export * from "./format";
 export * from "./labels";
-export { Statement } from "./Statement";
-export { Band } from "./Band";
-export { HeadroomLine } from "./HeadroomLine";
-export { Segmented, type SegmentedOption } from "./Segmented";
-export { Select } from "./Select";
+export { glossShare, glossCount, readableOneIn, isNegligibleUnmet, NEGLIGIBLE_TEXT } from "./gloss";
+export { Metric, Comparison, type ComparisonItem } from "./Metric";
+export { Tally, tallyCounts } from "./Tally";
+export { Opening } from "./Opening";
+export { Section } from "./Section";
+export { Switch, type ChoiceOption } from "./Switch";
+export { Pick } from "./Pick";
+export { Button, LinkButton, type ButtonVariant } from "./Button";
+export { Scrubber, type ScrubberMarker } from "./Scrubber";
 export { DataTable, isFigure, type Column } from "./DataTable";
 export { Disclosure } from "./Disclosure";
-export { Notice } from "./Notice";
-export { Placeholder, Unavailable, Empty, LoadError, DatasetGate } from "./States";
+export { Note } from "./Note";
+export { Loading, Placeholder, Unavailable, Empty, LoadError, DatasetGate, type LoadingShape } from "./States";
+export { Reveal, enterProps, EASE_OUT } from "./Reveal";
+export { POLICY_DASH, POLICY_MARKER, policyStroke, markerPath, type MarkerShape } from "./policy";
 export { Swatch } from "./Swatch";

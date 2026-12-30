@@ -1,17 +1,22 @@
-import { Link } from "react-router";
-import { Statement } from "../../ui";
+/* Any address outside the site map. */
+import { VIEWS } from "../../app/site";
+import { LinkButton } from "../../ui";
+import "./not-found.css";
 
-export default function NotFoundView() {
+export default function NotFound() {
   return (
-    <div className="mb-page">
-      <Statement question="No page at this address.">
-        <p className="mb-lede">The address may be mistyped or out of date.</p>
-        <p style={{ marginTop: "var(--space-5)" }}>
-          <Link className="mb-button mb-press" to="/">
-            Open the overview
-          </Link>
-        </p>
-      </Statement>
-    </div>
+    <section className="mb-fallback nf" aria-labelledby="nf-title">
+      <h1 id="nf-title">No view at this address.</h1>
+      <p>The modelled results are arranged in seven views.</p>
+      <ul className="nf__views">
+        {VIEWS.map((v) => (
+          <li key={v.path}>
+            <LinkButton to={v.path} variant={v.path === "/" ? "primary" : "quiet"}>
+              {v.nav}
+            </LinkButton>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

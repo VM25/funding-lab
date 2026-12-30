@@ -1,108 +1,118 @@
 /*
-  Design tokens. One light theme. Radius 0 everywhere.
-  Colour carries state, never decoration:
-    free resources   solid teal        --state-free
-    pledged          the same teal, hatched (pattern, not colour alone)
-    obligations      graphite          --state-owed
-    shortfall/fail   vermilion         --state-fail (graphics) / --state-fail-text (text)
-    not computed     outline only      --state-none
-  Contrast against --ground (#c7d9dc): ink 10.8, ink-soft 5.9, muted 4.6,
-  fail-text 5.2, free 4.4 (graphics), fail 3.1 (graphics and the headroom line only).
+  MarginBound: one theme.
+
+  A quiet aubergine-charcoal ground with bone ink. Colour is rationed:
+    ember   the single accent: stress, shortfall, a missed payment, the one primary action
+            and the current-view marker
+    liquid  the one supporting data hue: cash and securities free to use
+  Everything else is a tint of bone. Pledged collateral is drawn hatched, never by colour alone.
+  The five policies are told apart by dash, marker and direct label, never by hue.
+
+  Contrast (WCAG 2.2, measured against --bg #1b1720 unless stated):
+    --ink     14.36:1   --ink-2  8.75:1   --ink-3  5.84:1 (4.79:1 on --bg-inset)
+    --ember    6.85:1   --liquid 8.67:1   --ember-ink on --ember 6.85:1
+    --chart-ink-1 10.8:1  --chart-ink-2 6.2:1  --chart-ink-3 3.5:1 (graphics only)
+    --chart-ink-4 2.1:1 and --line are quiet structure (gridlines, tracks), never the only cue
+    severity ramp on --bg: 7.44, 5.83, 4.68, 3.86, 3.42 (all at least 3:1 as graphics)
+    text inside a severity cell: --sev-*-text gives 7.44, 5.83, 4.68 on steps 1 to 3;
+    on steps 4 and 5 (3.72, 4.20) print the value beside the cell or in the readout.
 */
 :root {
-  color-scheme: light;
+  color-scheme: dark;
 
-  /* Ground, ink and the field band */
-  --ground: #c7d9dc;
-  --ground-deep: #b3c9cd;
-  --ground-lift: #d6e4e6;
-  --ink: #0d2630;
-  --ink-soft: #33505b;
-  --ink-muted: #41606a;
-  --field: #0f4a4f;
-  --on-field: #e9f1f1;
-  --on-field-soft: #b9d0d0;
-  --on-field-fail: #ff9e8a;
-  --on-field-free: #9fd9cf;                /* free-resource text on the field band */
-  --on-field-rule: rgb(233 241 241 / 0.3); /* soft rules on the field band */
-  --on-ink-soft: #b9cdd1;                  /* secondary text on an ink surface */
-  /* Ink values for a light surface nested inside a dark one (they never change with the surface) */
-  --ink-on-ground: #0d2630;
-  --ink-soft-on-ground: #33505b;
-  --rule-soft-on-ground: rgb(13 38 48 / 0.28);
+  /* Ground */
+  --bg: #1b1720;
+  --bg-raised: #241f2a;
+  --bg-inset: #2d2734;
+  --bg-sunken: #151118;
 
-  /* States */
-  --state-free: #0f6a63;
-  --state-free-text: #0d5c56;
-  --state-pledged: #0f6a63;
-  --state-owed: #23323d;
-  --state-fail: #d8402a;
-  --state-fail-text: #9c2a17;
-  --state-none: #41606a;
-  --state-fail-deep: #7a2213; /* crossed headroom region, light text on it 8.9:1 */
-  --on-fail-deep-soft: #f1d3cb; /* secondary text on the crossed headroom region */
-  /* Shock severity ramp for failure maps: darker is a smaller shock, so a worse case */
-  --severity-dark: #8f2414;
-  --severity-light: #f2c9bb;
-  --on-severity: #fbeee9;       /* text on the darker severity steps */
-  --severity-edge: rgb(13 38 48 / 0.18); /* hairline round a severity mark */
-  /* Hatch for pledged or encumbered resources: same hue as free, striped */
-  --hatch-pledged: repeating-linear-gradient(135deg, var(--state-pledged) 0 2px, transparent 2px 6px);
+  /* Ink */
+  --ink: #ede7de;
+  --ink-2: #bdb4bb;
+  --ink-3: #9a91a3;
+  --line: rgb(237 231 222 / 0.1);
+  --line-strong: rgb(237 231 222 / 0.26);
 
-  /* The headroom line */
-  --headroom: #d8402a;
-  --headroom-weight: 6px;
-  --headroom-weight-chart: 3px;
+  /* Accent and data */
+  --ember: #e8895a;
+  --ember-hover: #f09a6f;
+  --ember-soft: rgb(232 137 90 / 0.18);
+  --ember-ink: #1b1720;
+  --liquid: #a7b4e6;
+  --liquid-soft: rgb(167 180 230 / 0.2);
+  --liquid-faint: rgb(167 180 230 / 0.08);
 
-  /* Rules */
-  --rule: #0d2630;
-  --rule-strong: 2px;
-  --rule-hair: 1px;
-  --rule-soft: rgb(13 38 48 / 0.28);
+  /* Chart ink: tints of bone for everything in a chart that is not stress or free cash */
+  --chart-ink-1: rgb(237 231 222 / 0.86); /* the selected series, primary marks */
+  --chart-ink-2: rgb(237 231 222 / 0.62); /* secondary marks, labels of receded series */
+  --chart-ink-3: rgb(237 231 222 / 0.42); /* receded series lines */
+  --chart-ink-4: rgb(237 231 222 / 0.2); /* quiet fills, empty marks in a tally */
+  --chart-grid: var(--line);
+  --chart-axis: var(--ink-3);
 
-  /* Focus: one ring colour per kind of surface, each at least 3:1 against it.
-     --focus-on-light  on ground 5.2, ground-deep 4.4, ground-lift 5.8
-     --focus-on-dark   on ink 7.9, field 5.0, crossed headroom 5.1, owed 6.6
-     Dark surfaces set --focus to --focus-on-dark and --focus-inverse to --focus-on-light;
-     --focus-inverse is the ring for a control drawn in the inverse colours (a checked segment). */
-  --focus-on-light: #9c2a17;
-  --focus-on-dark: #ff9e8a;
-  --focus: var(--focus-on-light);
-  --focus-inverse: var(--focus-on-dark);
-  --focus-width: 3px;
-  --focus-offset: 3px;
+  /* Resource states, by meaning */
+  --state-free: var(--liquid); /* cash and securities free to use */
+  --state-pledged: var(--chart-ink-2); /* pledged or encumbered: always drawn with the hatch */
+  --state-owed: var(--chart-ink-1); /* an obligation falling due */
+  --state-fail: var(--ember); /* a shortfall or missed payment */
 
-  /* Five decision policies: hue plus line style plus marker, defined once.
-     Hues avoid the state colours; each passes 3:1 on the ground. */
-  --policy-never: #3b3b8f;     /* solid line, filled circle */
-  --policy-waterfall: #8a3c78; /* long dash, square */
-  --policy-buffer: #5f5800;    /* short dash, diamond */
-  --policy-borrowed: #1d6fa5;  /* dash-dot, triangle */
-  --policy-optimising: #7a4a12; /* long gap dash, hollow ring */
+  /* Hatch for pledged collateral. HTML: background: var(--hatch). SVG: a pattern of
+     --hatch-ink strokes, --hatch-stroke wide, every --hatch-gap, at --hatch-angle. */
+  --hatch-ink: rgb(237 231 222 / 0.55);
+  --hatch-stroke: 1.5px;
+  --hatch-gap: 6px;
+  --hatch-angle: 45deg;
+  --hatch: repeating-linear-gradient(
+    var(--hatch-angle),
+    var(--hatch-ink) 0 var(--hatch-stroke),
+    transparent var(--hatch-stroke) var(--hatch-gap)
+  );
 
-  /* Type: Archivo Variable, width axis via font-stretch (62% to 125%) */
-  --font: "Archivo Variable", "Helvetica Neue", Arial, sans-serif;
-  --width-expanded: 125%;
-  --width-wide: 112%;
-  --width-normal: 100%;
-  --width-condensed: 75%;
-  --width-compressed: 66%;
+  /* Reverse-stress severity ramp, step 1 most fragile (fails at the smallest shock found)
+     to step 5 most resilient (no failure found within the searched range). */
+  --sev-1: #f0905f;
+  --sev-2: #d27f5f;
+  --sev-3: #b37367;
+  --sev-4: #956a74;
+  --sev-5: #7c6680;
+  --sev-1-text: var(--bg);
+  --sev-2-text: var(--bg);
+  --sev-3-text: var(--bg);
+  --sev-4-text: var(--ink);
+  --sev-5-text: var(--ink);
 
-  --text-xs: 0.78rem;
+  /* Policy series: told apart by dash and marker; the selected one in --series-on,
+     the others in --series-off. Markers: never sells circle, waterfall square,
+     buffer diamond, borrowed buffer triangle, optimising ring (unfilled circle). */
+  --series-on: var(--ink);
+  --series-off: var(--chart-ink-3);
+  --series-width: 2.25px;
+  --series-width-on: 2.5px;
+  --dash-never-sells: none;
+  --dash-waterfall: 8 4;
+  --dash-buffer: 2 4;
+  --dash-borrowed-buffer: 8 3 2 3;
+  --dash-optimising: 14 5;
+
+  /* Not computed: outlined, unfilled, with the words */
+  --none-line: rgb(237 231 222 / 0.34);
+  --none-dash: 4 4;
+
+  /* Type */
+  --font-sans: "Host Grotesk Variable", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Martian Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
   --text-md: 1.125rem;
-  --text-lg: clamp(1.2rem, 1.6vw, 1.45rem);
-  --text-xl: clamp(1.6rem, 2.6vw, 2.25rem);
-  --text-2xl: clamp(2.1rem, 4.4vw, 3.6rem);
-  --text-poster: clamp(3.4rem, 10vw, 8.5rem);
-  --text-figure: clamp(3rem, 8.5vw, 7rem);
+  --text-lg: 1.375rem;
+  --text-xl: clamp(1.5rem, 2.2vw, 1.875rem);
+  --text-2xl: clamp(1.875rem, 3.4vw, 2.75rem);
+  --text-figure: clamp(2.25rem, 4.2vw, 3.5rem);
+  --text-figure-sm: clamp(1.5rem, 2.4vw, 2rem);
 
-  --leading-tight: 0.98;
-  --leading-snug: 1.2;
-  --leading-body: 1.5;
-
-  /* Spacing scale (4px base) */
+  /* Space */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -111,22 +121,31 @@
   --space-6: 2rem;
   --space-7: 3rem;
   --space-8: 4.5rem;
-  --space-9: 6.5rem;
-
-  /* Page geometry */
+  --space-9: 7rem;
+  --section-gap: clamp(4.5rem, 8vw, 7rem);
   --gutter: clamp(1rem, 4vw, 3.5rem);
-  --measure: 40rem;
-  --page-max: 90rem;
+  --page-max: 82rem;
+  --measure: 34rem;
   --nav-height: 64px;
-  --target-min: 24px;
 
-  /* Motion: transform and opacity only, 150 to 250ms */
+  /* Shape: controls share one radius; charts and sections are never boxed */
+  --radius: 8px;
+  --target-min: 44px;
+
+  /* Motion */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --dur-press: 160ms;
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-press: 140ms;
   --dur-state: 200ms;
-  --dur-reveal: 240ms;
+  --dur-pop: 180ms;
 
-  /* Layering */
-  --z-skip: 30;
-  --z-sticky: 10;
+  /* Focus */
+  --focus: #ede7de;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+
+  /* Layers */
+  --z-nav: 30;
+  --z-menu: 35;
+  --z-skip: 40;
 }

@@ -1,70 +1,60 @@
 /*
-  Overview data helpers: map dataset keys to the shared selection slugs and pick the parts of
-  the institution dataset this view shows. Keys never reach the page; only labels do.
+  Overview data helpers. Dataset keys map to the shared selection slugs here and never reach the
+  page; only labels do. Nothing here computes a result: every number shown is a dataset Figure.
 */
-import type { Figure } from "../../data/core";
-import type {
-  ConfigurationProfile,
-  InstitutionData,
-  PolicyResult,
-  ResilienceRow,
-} from "../../data/institution";
 import type { Selection } from "../../app/selection";
-import type { FundKey, FundingKey, MarketKey, PolicyKey, ResourceState } from "../../ui";
+import type { CollateralData } from "../../data/collateral";
+import type { Figure } from "../../data/core";
+import type { ContractTermContrast, Timeline } from "../../data/funding";
+import type { ConfigurationProfile, InstitutionData, ResilienceRow } from "../../data/institution";
+import type { FundKey, FundingKey, MarketKey, PolicyKey } from "../../ui";
 
-const FUND_BY_KEY: Record<string, FundKey> = {
-  "lev14-cash10": "reference",
-  "lev24-cash10": "leverage-2.4",
-  "lev44-cash10": "leverage-4.4",
-  "lev64-cash10": "leverage-6.4",
-  "lev14-cash5": "cash-5",
-  "lev14-cash20": "cash-20",
+export const FUND_KEY: Record<FundKey, string> = {
+  reference: "lev14-cash10",
+  "leverage-2.4": "lev24-cash10",
+  "leverage-4.4": "lev44-cash10",
+  "leverage-6.4": "lev64-cash10",
+  "cash-5": "lev14-cash5",
+  "cash-20": "lev14-cash20",
+};
+export const FUND_SLUG: Record<string, FundKey> = Object.fromEntries(Object.entries(FUND_KEY).map(([k, v]) => [v, k as FundKey]));
+
+export const MARKET_KEY: Record<MarketKey, string> = {
+  "full-sample": "full",
+  "rate-stressed": "rate_stressed",
+  "equity-stressed": "equity_stressed",
 };
 
-const FUNDING_BY_KEY: Record<string, FundingKey> = {
-  normal: "normal",
-  tightened: "tightened",
-  severe: "severe",
-};
-
-const MARKET_BY_KEY: Record<string, MarketKey> = {
-  full: "full-sample",
-  rate_stressed: "rate-stressed",
-  equity_stressed: "equity-stressed",
-};
-
-const POLICY_BY_KEY: Record<string, PolicyKey> = {
-  no_sales: "never-sells",
+export const POLICY_KEY: Record<PolicyKey, string> = {
+  "never-sells": "no_sales",
   waterfall: "waterfall",
   buffer: "buffer",
-  borrowed_buffer: "borrowed-buffer",
-  rolling_horizon: "optimising",
+  "borrowed-buffer": "borrowed_buffer",
+  optimising: "rolling_horizon",
 };
+export const POLICY_SLUG: Record<string, PolicyKey> = Object.fromEntries(Object.entries(POLICY_KEY).map(([k, v]) => [v, k as PolicyKey]));
 
-export const fundOf = (c: ConfigurationProfile): FundKey | undefined => FUND_BY_KEY[c.key];
-export const fundingOf = (r: ResilienceRow): FundingKey | undefined => FUNDING_BY_KEY[r.funding.key];
-export const marketOf = (r: ResilienceRow): MarketKey | undefined => MARKET_BY_KEY[r.market.key];
-export const policyOf = (p: PolicyResult): PolicyKey | undefined => POLICY_BY_KEY[p.policy.key];
+export const FUNDING_ORDER: FundingKey[] = ["normal", "tightened", "severe"];
+export const POLICY_ORDER: PolicyKey[] = ["never-sells", "waterfall", "buffer", "borrowed-buffer", "optimising"];
 
 export function configFor(data: InstitutionData, fund: FundKey): ConfigurationProfile | undefined {
-  return data.configurations.find((c) => fundOf(c) === fund);
+  return data.configurations.find((c) => c.key === FUND_KEY[fund]);
 }
 
-/** Rows of one fund in one market, in funding order normal, tightened, severe. */
+/** Rows of one fund in one market, in lender order normal, tightened, severe. */
 export function rowsFor(config: ConfigurationProfile, market: MarketKey): ResilienceRow[] {
-  const order: FundingKey[] = ["normal", "tightened", "severe"];
   return config.resilience
-    .filter((r) => marketOf(r) === market)
-    .sort((a, b) => order.indexOf(fundingOf(a) ?? "normal") - order.indexOf(fundingOf(b) ?? "normal"));
+    .filter((r) => r.market.key === MARKET_KEY[market])
+    .sort((a, b) => FUNDING_ORDER.indexOf(a.funding.key as FundingKey) - FUNDING_ORDER.indexOf(b.funding.key as FundingKey));
 }
 
-/** A fund and market have results when any funding regime was computed for them. */
+/** A fund and market have results when any lender behaviour was computed for them. */
 export function marketAvailable(data: InstitutionData, s: Selection): boolean {
   const config = configFor(data, s.fund);
-  return !!config && config.resilience.some((r) => r.computed && marketOf(r) === s.market);
+  return !!config && config.resilience.some((r) => r.computed && r.market.key === MARKET_KEY[s.market]);
 }
 
-/** The plain reason text without its leading "Not computed:" word, which the page already shows. */
+/** The plain reason without its leading "Not computed:", which the page already shows. */
 export function reasonText(figure: Figure | undefined): string | undefined {
   const note = figure?.note;
   if (!note) return undefined;
@@ -72,69 +62,43 @@ export function reasonText(figure: Figure | undefined): string | undefined {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-export type Piece = { key: string; label: string; short?: string; state: ResourceState; figure: Figure };
-
-/**
- * The opening position on the payment line. Resources above: free cash, unencumbered
- * Treasuries and free equity (free), then Treasuries pledged to the repo lender and posted to
- * each dealer as independent amount (pledged). Obligations below: repo principal by tranche.
- */
-export function openingPieces(config: ConfigurationProfile, dayLabel: (f: Figure) => string) {
-  const { liquidity: l, encumbrance: e } = config;
-  const above: Piece[] = [
-    { key: "cash", label: "Free cash", state: "free", figure: l.free_cash },
-    { key: "treasuries", label: "Treasuries, unpledged", state: "free", figure: e.unencumbered_treasuries },
-    { key: "equity", label: "Equity, unpledged", state: "free", figure: l.free_equity },
-    { key: "repo-pool", label: "Treasuries pledged to the repo lender", short: "Pledged to repo lender", state: "pledged", figure: e.repo_pool },
-  ];
-  for (const ia of e.independent_amounts) {
-    above.push({
-      key: `ia-sec-${ia.dealer.key}`,
-      label: `Treasuries posted to ${ia.dealer.label}`,
-      state: "pledged",
-      figure: ia.posted_securities,
-    });
-    if ((ia.posted_cash.value ?? 0) > 0) {
-      above.push({
-        key: `ia-cash-${ia.dealer.key}`,
-        label: `Cash posted to ${ia.dealer.label}`,
-        state: "pledged",
-        figure: ia.posted_cash,
-      });
-    }
-  }
-  const below: Piece[] = config.repo.map((t) => ({
-    key: t.key,
-    label: t.maturity_day ? `${t.label}, due ${dayLabel(t.maturity_day)}` : `${t.label}, renewed or repaid each day`,
-    short: t.maturity_day ? `Term, due ${dayLabel(t.maturity_day)}` : "Overnight repo",
-    state: "owed" as const,
-    figure: t.principal,
-  }));
-  return {
-    above: above.filter((p) => p.figure.status !== "computed" || (p.figure.value ?? 0) > 0),
-    below: below.filter((p) => p.figure.status !== "computed" || (p.figure.value ?? 0) > 0),
-  };
+/** The flat-market case of the reference fund for one lender behaviour and policy. */
+export function timelineFor(timelines: Timeline[], funding: FundingKey, policy: PolicyKey): Timeline | undefined {
+  return timelines.find((t) => t.funding.key === funding && t.policy.key === POLICY_KEY[policy]);
 }
 
-const ASSET_KEYS = ["cash", "cash_independent_amount", "treasuries", "equity", "derivatives", "total_assets"];
-const LIABILITY_KEYS = ["repo", "repo_accrued_interest", "uncommitted", "standby", "total_liabilities", "nav"];
-
-export function balanceSides(config: ConfigurationProfile) {
-  const rows = config.balance_sheet.rows;
-  const assets = rows.filter((r) => ASSET_KEYS.includes(r.key));
-  const liabilities = rows.filter((r) => LIABILITY_KEYS.includes(r.key));
-  const rest = rows.filter((r) => !ASSET_KEYS.includes(r.key) && !LIABILITY_KEYS.includes(r.key));
-  return {
-    assets,
-    liabilities: [...liabilities, ...rest],
-    nav: rows.find((r) => r.key === "nav")?.value,
-    totals: new Set(["total_assets", "total_liabilities", "nav"]),
-  };
+/** Free lending value of each asset under one lender behaviour (collateral dataset). */
+export function lendingFor(collateral: CollateralData | undefined, fund: FundKey, funding: FundingKey) {
+  const config = collateral?.configurations.find((c) => c.key === FUND_KEY[fund]);
+  const map = new Map<string, Figure | null>();
+  config?.capacity.forEach((cap) => {
+    const entry = cap.repo_lending_value.find((r) => r.key === funding);
+    map.set(cap.asset.key, entry ? entry.value : null);
+  });
+  return { map, config };
 }
 
-/** Plain date, for dates the dataset carries as ISO text. */
+/** Contract-term contrasts of the reference fund, rate-stressed market, for one lender behaviour and policy. */
+export function leversFor(terms: ContractTermContrast[], funding: FundingKey, policy: PolicyKey): ContractTermContrast[] {
+  return terms.filter(
+    (t) =>
+      t.configuration.key === FUND_KEY.reference &&
+      t.market.key === MARKET_KEY["rate-stressed"] &&
+      t.funding.key === funding &&
+      t.policy.key === POLICY_KEY[policy],
+  );
+}
+
+/** Plain date, for dates the datasets carry as ISO text. */
 export function plainDate(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`);
   if (Number.isNaN(d.getTime())) return iso;
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(d);
 }
+
+export function listText(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+export const lowerFirst = (text: string) => (text ? text.charAt(0).toLowerCase() + text.slice(1) : text);

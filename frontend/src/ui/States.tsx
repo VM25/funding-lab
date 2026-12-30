@@ -1,56 +1,68 @@
 /*
-  Loading, empty, unavailable and error states. No spinners: placeholders take the shape of
-  the content they stand in for.
+  Loading, empty, unavailable and error states. No spinners and nothing that loops: placeholders
+  take the shape of the content they stand in for and hold still.
 
-  <Placeholder shape="statement" | "chart" | "table" | "lines" />   aria-busy region, label "Loading results"
-  <Unavailable>optional reason</Unavailable>                        outlined "Not computed" block
-  <Empty>No failures to show for this selection.</Empty>            quiet empty state
-  <LoadError />                                                     "These results could not be loaded."
+  <Loading shape="opening" | "chart" | "metric" | "table" | "lines" />   aria-busy, "Loading results"
+  <Unavailable>optional reason</Unavailable>        outlined, unfilled "Not computed" with the reason
+  <Unavailable height={280}>...</Unavailable>        keeps the height of the chart it replaces
+  <Empty>No failure to show for these conditions.</Empty>
+  <LoadError />                                      "These results could not be loaded." with Reload
   <DatasetGate state={useDataset("funding")} shape="chart">{(data) => ...}</DatasetGate>
+
+  Placeholder is kept as another name for Loading.
 */
 import type { ReactNode } from "react";
 
-type Shape = "statement" | "chart" | "table" | "lines";
+export type LoadingShape = "opening" | "chart" | "metric" | "table" | "lines" | "statement";
 
-export function Placeholder({ shape = "lines", label = "Loading results" }: { shape?: Shape; label?: string }) {
+export function Loading({ shape = "lines", label = "Loading results" }: { shape?: LoadingShape; label?: string }) {
+  const s = shape === "statement" ? "opening" : shape;
   return (
-    <div className={`mb-ph mb-ph--${shape}`} role="status" aria-busy="true" aria-live="polite">
+    <div className={`mb-loading mb-loading--${s}`} role="status" aria-busy="true">
       <span className="mb-visually-hidden">{label}</span>
-      {shape === "statement" && (
+      {s === "opening" && (
         <>
-          <span className="mb-ph__bar mb-ph__bar--q" />
-          <span className="mb-ph__bar mb-ph__bar--fig" />
-          <span className="mb-ph__bar mb-ph__bar--line" />
+          <span className="mb-loading__copy">
+            <span className="mb-loading__bar mb-loading__bar--title" />
+            <span className="mb-loading__bar mb-loading__bar--title mb-loading__bar--short" />
+            <span className="mb-loading__bar mb-loading__bar--line" />
+            <span className="mb-loading__bar mb-loading__bar--line mb-loading__bar--short" />
+          </span>
+          <span className="mb-loading__plot" />
         </>
       )}
-      {shape === "chart" && (
+      {s === "chart" && (
         <>
-          <span className="mb-ph__bar mb-ph__bar--title" />
-          <span className="mb-ph__plot" />
+          <span className="mb-loading__bar mb-loading__bar--label" />
+          <span className="mb-loading__plot" />
         </>
       )}
-      {shape === "table" && (
+      {s === "metric" && (
         <>
-          {Array.from({ length: 5 }, (_, i) => (
-            <span key={i} className="mb-ph__bar mb-ph__bar--row" />
-          ))}
+          <span className="mb-loading__bar mb-loading__bar--label" />
+          <span className="mb-loading__bar mb-loading__bar--figure" />
+          <span className="mb-loading__bar mb-loading__bar--line mb-loading__bar--short" />
         </>
       )}
-      {shape === "lines" && (
+      {s === "table" &&
+        Array.from({ length: 6 }, (_, i) => <span key={i} className="mb-loading__bar mb-loading__bar--row" />)}
+      {s === "lines" && (
         <>
-          <span className="mb-ph__bar mb-ph__bar--line" />
-          <span className="mb-ph__bar mb-ph__bar--line" />
-          <span className="mb-ph__bar mb-ph__bar--short" />
+          <span className="mb-loading__bar mb-loading__bar--line" />
+          <span className="mb-loading__bar mb-loading__bar--line" />
+          <span className="mb-loading__bar mb-loading__bar--line mb-loading__bar--short" />
         </>
       )}
     </div>
   );
 }
 
-export function Unavailable({ children }: { children?: ReactNode }) {
+export const Placeholder = Loading;
+
+export function Unavailable({ children, height }: { children?: ReactNode; height?: number | string }) {
   return (
-    <div className="mb-unavailable">
-      <strong className="mb-unavailable__word">Not computed</strong>
+    <div className="mb-unavailable" style={height !== undefined ? { minHeight: height } : undefined}>
+      <p className="mb-unavailable__word">Not computed</p>
       {children && <p className="mb-unavailable__why">{children}</p>}
     </div>
   );
@@ -63,25 +75,19 @@ export function Empty({ children }: { children: ReactNode }) {
 export function LoadError({ children }: { children?: ReactNode }) {
   return (
     <div className="mb-loaderror" role="alert">
-      <p>
-        <strong>These results could not be loaded.</strong> {children ?? "Reload the page to try again."}
-      </p>
+      <p className="mb-loaderror__lead">These results could not be loaded.</p>
+      <p className="mb-loaderror__why">{children ?? "The published figures are unchanged. A reload of the page usually restores the display."}</p>
+      <button type="button" className="mb-button mb-button--quiet" onClick={() => window.location.reload()}>
+        Reload the page
+      </button>
     </div>
   );
 }
 
 type Loaded<T> = { data: T | undefined; error: string | undefined; loading: boolean };
 
-export function DatasetGate<T>({
-  state,
-  shape = "lines",
-  children,
-}: {
-  state: Loaded<T>;
-  shape?: Shape;
-  children: (data: T) => ReactNode;
-}) {
-  if (state.loading) return <Placeholder shape={shape} />;
+export function DatasetGate<T>({ state, shape = "lines", children }: { state: Loaded<T>; shape?: LoadingShape; children: (data: T) => ReactNode }) {
+  if (state.loading) return <Loading shape={shape} />;
   if (state.error || state.data === undefined) return <LoadError />;
   return <>{children(state.data)}</>;
 }

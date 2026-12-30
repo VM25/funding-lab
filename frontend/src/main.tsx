@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router";
-import "@fontsource-variable/archivo/wdth.css";
+import "@fontsource-variable/host-grotesk/wght.css";
+import "@fontsource-variable/martian-mono/wdth.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./ui/ui.css";

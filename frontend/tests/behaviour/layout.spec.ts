@@ -1,11 +1,50 @@
 /*
   Every route at 375, 768 and 1440 wide: loads cleanly (no console or page error, no failed or
   external request), no horizontal page scroll, wide content scrolls in focusable regions, no
-  clipped or overlapping text in the statement, masthead layout, repository links.
+  clipped or overlapping text in the opening, chart labels inside their chart and apart, masthead
+  layout (one-line navigation at desktop, the "Views" menu under 1024px), repository links.
+  The page is scrolled through first, so every section and chart that reveals on scroll is measured.
   Run in all three engines: npx playwright test tests/behaviour/layout.spec.ts
 */
-import { expect, test } from "@playwright/test";
-import { REPOSITORY, ROUTES, VIEWPORTS, open, watch } from "./helpers";
+import { expect, test, type Page } from "@playwright/test";
+import { REPOSITORY, ROUTES, VIEWPORTS, open, revealAll, watch } from "./helpers";
+
+/** The masthead switches from the one-line navigation to the "Views" menu under this width. */
+const MENU_BELOW = 1024;
+
+/** Where the current view's navigation link sits and how it is marked. */
+async function currentLink(page: Page, route: string) {
+  return page.evaluate((route) => {
+    const links = [...document.querySelectorAll<HTMLAnchorElement>("header nav a")];
+    const current = links.filter((a) => a.getAttribute("aria-current") === "page");
+    const a = current[0];
+    if (!a) return { count: 0 } as const;
+    const r = a.getBoundingClientRect();
+    const nav = a.closest("nav")!.getBoundingClientRect();
+    const list = a.closest("ul") ?? a.closest("nav")!;
+    const cs = getComputedStyle(a);
+    const ls = getComputedStyle(list);
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    // How a link looks: weight, colour and the marker drawn after it.
+    const look = (el: Element) => {
+      const s = getComputedStyle(el);
+      const after = getComputedStyle(el, "::after");
+      return [s.fontWeight, s.color, after.content, after.backgroundColor, after.width, after.height].join("|");
+    };
+    const other = links.find((l) => l !== a);
+    return {
+      count: current.length,
+      text: (a.textContent ?? "").trim(),
+      path: new URL(a.href).pathname,
+      routeMatches: new URL(a.href).pathname === route,
+      inNav: r.left >= nav.left - 1 && r.right <= nav.right + 1,
+      inViewport: r.width > 0 && r.height > 0 && r.left >= -1 && r.right <= window.innerWidth + 1 && r.top >= -1 && r.bottom <= window.innerHeight + 1,
+      shown: cs.visibility === "visible" && ls.visibility === "visible" && Number(ls.opacity) === 1 && Number(cs.opacity) === 1,
+      onTop: !!hit && (hit === a || a.contains(hit)),
+      markedApart: !!other && look(a) !== look(other),
+    };
+  }, route);
+}
 
 for (const vp of VIEWPORTS) {
   for (const route of ROUTES) {
@@ -13,6 +52,8 @@ for (const vp of VIEWPORTS) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       const issues = watch(page);
       await open(page, route);
+      // Sections and charts reveal on scroll: scroll through once so all of them are drawn and measured.
+      await revealAll(page);
       // Let late effects (resize observers, lazy charts) run.
       await page.waitForTimeout(300);
 
@@ -67,10 +108,17 @@ for (const vp of VIEWPORTS) {
           }
         }
 
-        // Statement: the direct blocks must not overlap each other.
-        const st = document.querySelector(".mb-statement");
+        // Opening (the first viewport of every view): its blocks must not overlap each other. The
+        // copy and the answer, the parts of each (title, lede, actions, aside; conditions, answer
+        // visual), and the parts of the shared conditions bar down to each term.
+        const st = document.querySelector("main .mb-opening");
+        if (!st) out.push("view has no opening (.mb-opening)");
         if (st) {
-          const kids = [...st.querySelectorAll(":scope > *, .mb-statement__answer > *, .mb-selbar__dims > *")].filter((k) => k.getBoundingClientRect().height > 0);
+          const kids = [
+            ...st.querySelectorAll(
+              ":scope > *, .mb-opening__copy > *, .mb-opening__answer > *, .mb-opening__conditions > *, .mb-conditions > *, .mb-conditions__terms > *",
+            ),
+          ].filter((k) => k.getBoundingClientRect().height > 0);
           for (let i = 0; i < kids.length; i++)
             for (let j = i + 1; j < kids.length; j++) {
               if (kids[i].contains(kids[j]) || kids[j].contains(kids[i])) continue;
@@ -78,17 +126,22 @@ for (const vp of VIEWPORTS) {
               const b = kids[j].getBoundingClientRect();
               const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
               const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-              if (ox > 2 && oy > 2) out.push(`statement blocks overlap (${Math.round(ox)}x${Math.round(oy)}): ${desc(kids[i])} / ${desc(kids[j])}`);
+              if (ox > 2 && oy > 2) out.push(`opening blocks overlap (${Math.round(ox)}x${Math.round(oy)}): ${desc(kids[i])} / ${desc(kids[j])}`);
             }
         }
 
-        // Chart labels: inside their SVG, and not on top of one another.
-        for (const svg of document.querySelectorAll<SVGSVGElement>("main svg.mb-chart__svg, main svg[role='img']")) {
+        // Every chart frame has drawn its plot (the reserve box is replaced once the width is known).
+        for (const reserve of document.querySelectorAll("main .mbc-reserve"))
+          out.push(`chart plot never drawn in "${reserve.closest("figure")?.querySelector(".mbc-title")?.textContent?.trim().slice(0, 50) ?? "chart"}"`);
+
+        // Chart labels: inside their SVG, and not on top of one another. Every chart plot (the
+        // chart kit's svg.mbc-svg, whether an image or a focusable group) and any other svg image.
+        for (const svg of document.querySelectorAll<SVGSVGElement>("main svg.mbc-svg, main svg[role='img']")) {
           const box = svg.getBoundingClientRect();
           if (box.width === 0) continue;
           const texts = [...svg.querySelectorAll("text")].filter((t) => (t.textContent ?? "").trim() && getComputedStyle(t).visibility !== "hidden" && getComputedStyle(t).opacity !== "0");
           const rects = texts.map((t) => t.getBoundingClientRect());
-          const title = svg.closest("figure")?.querySelector(".mb-chart__title")?.textContent?.trim().slice(0, 50) ?? svg.getAttribute("aria-label") ?? "chart";
+          const title = svg.closest("figure")?.querySelector(".mbc-title")?.textContent?.trim().slice(0, 50) ?? svg.getAttribute("aria-label") ?? "chart";
           texts.forEach((t, i) => {
             const r = rects[i];
             if (r.width === 0) return;
@@ -124,16 +177,52 @@ for (const vp of VIEWPORTS) {
         expect.soft(report.navInfo.lines, "masthead navigation on one line at 1440").toBe(1);
         expect.soft(report.navInfo.scrolls, "masthead navigation does not scroll at 1440").toBe(false);
       }
-      if (vp.width === 375) {
-        // Usable at 375: every link reachable and at least 24px tall, and the current link visible without scrolling the strip.
-        const current = page.locator("header nav a[aria-current='page']");
-        await expect.soft(current).toHaveCount(1);
-        const vis = await current.evaluate((a) => {
-          const n = a.closest("nav")!.getBoundingClientRect();
-          const r = a.getBoundingClientRect();
-          return r.left >= n.left - 1 && r.right <= n.right + 1;
+      const menuButton = page.locator("header").getByRole("button", { name: "Views" });
+      if (vp.width < MENU_BELOW) {
+        // Narrow: the "Views" menu button is visible, opens the list, and the list marks the current
+        // view; every link in it is reachable on screen and at least 24px tall.
+        await expect.soft(menuButton, `"Views" menu button visible at ${vp.name}`).toBeVisible();
+        await expect.soft(menuButton).toHaveAttribute("aria-expanded", "false");
+        await menuButton.click();
+        await expect.soft(menuButton).toHaveAttribute("aria-expanded", "true");
+        // Wait for the menu's entrance to finish before measuring.
+        await expect
+          .poll(async () => {
+            const c = await currentLink(page, route);
+            return c.count === 1 && c.shown;
+          }, { timeout: 3000 })
+          .toBe(true);
+        const cur = await currentLink(page, route);
+        expect.soft(cur, `current view marked in the open "Views" menu at ${vp.name}`).toMatchObject({
+          count: 1,
+          routeMatches: true,
+          inViewport: true,
+          shown: true,
+          onTop: true,
+          markedApart: true,
         });
-        expect.soft(vis, `current view link visible in the masthead strip at 375 (nav ${JSON.stringify(report.navInfo)})`).toBe(true);
+        const small = await page.evaluate(() =>
+          [...document.querySelectorAll<HTMLAnchorElement>("header nav a")]
+            .map((a) => ({ text: (a.textContent ?? "").trim(), r: a.getBoundingClientRect() }))
+            .filter(({ r }) => r.height < 24 || r.width === 0 || r.left < -1 || r.right > window.innerWidth + 1 || r.bottom > window.innerHeight + 1)
+            .map(({ text, r }) => `${text} (${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)})`),
+        );
+        expect.soft(small, `menu links not reachable on screen or under 24px tall at ${vp.name}`).toEqual([]);
+        await page.keyboard.press("Escape");
+        await expect.soft(menuButton).toHaveAttribute("aria-expanded", "false");
+      } else {
+        // Wide: no menu button; the current view link is visible in the one-line navigation and marked.
+        await expect.soft(menuButton, `"Views" menu button hidden at ${vp.name}`).toBeHidden();
+        const cur = await currentLink(page, route);
+        expect.soft(cur, `current view link visible and marked in the masthead at ${vp.name} (nav ${JSON.stringify(report.navInfo)})`).toMatchObject({
+          count: 1,
+          routeMatches: true,
+          inNav: true,
+          inViewport: true,
+          shown: true,
+          onTop: true,
+          markedApart: true,
+        });
       }
 
       expect.soft(report.out, "layout problems").toEqual([]);

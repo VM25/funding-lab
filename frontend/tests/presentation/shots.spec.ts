@@ -21,6 +21,15 @@ for (const width of WIDTHS) {
       await page.waitForLoadState("networkidle");
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(400);
+      // Blocks and charts draw when first scrolled into view, so the page is walked once.
+      await page.evaluate(async () => {
+        for (let y = 0; y < document.documentElement.scrollHeight; y += 450) {
+          scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 90));
+        }
+        scrollTo(0, 0);
+      });
+      await page.waitForTimeout(1300);
       fs.mkdirSync(DIR, { recursive: true });
       await page.screenshot({ path: path.join(DIR, `${slug(route)}-${width}.png`), fullPage: true });
 

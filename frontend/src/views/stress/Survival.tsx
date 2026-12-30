@@ -1,226 +1,161 @@
-import { scaleBand, scaleLinear } from "d3-scale";
-import type { Figure } from "../../data/core";
-import type { StressCell } from "../../data/stress";
+/*
+  Survival through the 30 business days: the share of trials still meeting every payment at the
+  horizon for each policy (no day-by-day curve is published, so the days before the horizon are
+  drawn as Not computed), the mean days paid, and what the surviving trials hold at the horizon.
+*/
+import type { StressOutcomesData } from "../../data/stress-outcomes";
+import { useDataset } from "../../data/core";
 import { useSelection } from "../../app/selection";
-import { AxisLeft, ChartFrame, HeadroomRule, MarkerPath, POLICY_STYLE, PolicyMarker } from "../../charts";
-import { DataTable, exactDecimals, figureText, formatValue, Num, POLICIES, sourceAttrs, STATUS_TEXT, type PolicyKey } from "../../ui";
-import { asDecimal, NotComputedMark } from "./parts";
-import { fundLong, fundingText, marketText, type StressIndex } from "./model";
+import { SurvivalCurves, type SurvivalRow } from "../../charts";
+import { DatasetGate, Metric, Note, Num, POLICIES, Section, Unavailable, formatCount, sourceAttrs } from "../../ui";
+import { asDecimal, cellKey, policyText, type StressIndex } from "./model";
 
-type PolicyCell = { policy: PolicyKey; label: string; cell: StressCell | undefined };
-
-function policyCells(index: StressIndex, selection: ReturnType<typeof useSelection>["selection"]): PolicyCell[] {
-  return POLICIES.map((p) => ({ policy: p.value, label: p.label, cell: index.cell({ ...selection, policy: p.value }) }));
+function Horizon({ index }: { index: StressIndex }) {
+  const state = useDataset<StressOutcomesData>("stress-outcomes");
+  const { selection } = useSelection();
+  return (
+    <DatasetGate state={state} shape="lines">
+      {(data) => {
+        const out = data.cells.find((c) => c.key === cellKey(selection));
+        if (!out || out.status !== "computed") {
+          return (
+            <div className="stress-horizon">
+              <h3 className="stress-h3">What the surviving trials hold at the horizon</h3>
+              <p className="stress-quiet">Not computed. {out?.reason ?? index.reason(selection) ?? ""}</p>
+            </div>
+          );
+        }
+        const t = out.terminalLiquidity;
+        const n = out.nav;
+        return (
+          <div className="stress-horizon">
+            <h3 className="stress-h3">What the surviving trials hold at the horizon</h3>
+            <dl className="stress-facts">
+              {t && (
+                <>
+                  <div>
+                    <dt>Mean free cash</dt>
+                    <dd>
+                      <Num figure={t.gross} interval />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Mean free cash net of new financing</dt>
+                    <dd>
+                      <Num figure={t.net} interval />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Took new financing on the last day</dt>
+                    <dd>
+                      <Num figure={t.withNewFinancing} count />
+                    </dd>
+                  </div>
+                </>
+              )}
+              {n && (
+                <>
+                  <div>
+                    <dt>Mean net asset value at the horizon</dt>
+                    <dd>
+                      <Num figure={n.horizonNavSurvivors} interval />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Median largest fall from peak, share of opening value</dt>
+                    <dd>
+                      <Num figure={n.drawdownMedian} interval />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Largest fall from peak, worst 1% of trials</dt>
+                    <dd>
+                      <Num figure={n.drawdown99} interval />
+                    </dd>
+                  </div>
+                </>
+              )}
+            </dl>
+            <p className="stress-quiet">{data.notes.terminal}</p>
+          </div>
+        );
+      }}
+    </DatasetGate>
+  );
 }
 
 export function Survival({ index }: { index: StressIndex }) {
-  const { selection } = useSelection();
+  const { selection, setSelection } = useSelection();
   const cell = index.cell(selection);
-  const rows = policyCells(index, selection);
-  const { survivalCurve, failureDays, horizonDays } = index.data;
+  const horizon = index.data.horizonDays;
+  const H = horizon.value ?? 30;
 
-  return (
-    <section className="mb-stack stress__section" aria-labelledby="stress-surv-h">
-      <h2 id="stress-surv-h" className="mb-h2">
-        How long does the fund keep paying?
-      </h2>
-      {cell ? (
-        <div className="stress__pair">
-          <div>
-            <p className="stress__label">Trials with no missed payment to the horizon</p>
-            <Num figure={cell.survival.atHorizon} size="large" interval />
-          </div>
-          <div>
-            <p className="stress__label">Mean business days without a missed payment, out of <Num figure={horizonDays} bare /></p>
-            <Num figure={asDecimal(cell.survival.meanDays)} size="large" interval digits={2} />
-          </div>
-        </div>
-      ) : (
-        <NotComputedMark>{index.reason(selection)}</NotComputedMark>
-      )}
-      <ul className="stress__nclist">
-        <li>
-          <strong>Day-by-day survival curve</strong> <NotComputedMark>{survivalCurve.note}</NotComputedMark>
-        </li>
-        <li>
-          <strong>Distribution of failure days</strong> <NotComputedMark>{failureDays.note}</NotComputedMark>
-        </li>
-      </ul>
-      <DataTable
-        caption="Survival by policy"
-        rowKey="key"
-        columns={[
-          { key: "label", header: "Policy" },
-          {
-            key: "atHorizon",
-            header: "No missed payment to the horizon",
-            align: "right",
-            render: (r) => (r.cell ? <Num figure={r.cell.survival.atHorizon} interval /> : <NotComputedMark />),
-          },
-          {
-            key: "meanDays",
-            header: "Mean business days paying",
-            align: "right",
-            render: (r) => (r.cell ? <Num figure={asDecimal(r.cell.survival.meanDays)} digits={2} interval /> : <NotComputedMark />),
-          },
-        ]}
-        rows={rows.map((r) => ({ ...r, key: r.policy, atHorizon: "", meanDays: "" }))}
-        note={`${fundLong(selection.fund)}, ${fundingText(selection.funding)} funding, ${marketText(selection.market)} market. Fat-tailed daily market moves. Intervals are 95%.`}
-      />
-      <HeadroomChart rows={rows} note={index.data.notes.headroom} selected={selection.policy} />
-    </section>
-  );
-}
+  const combo = index.row(selection);
+  if (!combo || combo.status !== "computed") return null;
+  const all: SurvivalRow[] = POLICIES.flatMap((p) => {
+    const c = index.cell({ ...selection, policy: p.value });
+    return c ? [{ key: p.value, label: p.label, policy: c.policy.key, end: c.survival.atHorizon }] : [];
+  });
+  // Only policies with a published share at the horizon are drawn; a policy without one would
+  // otherwise carry a label at the top of the scale with no mark beside it.
+  const rows = all.filter((r) => r.end && r.end.status === "computed" && r.end.value !== null);
+  // The selected policy's reason already sits beside the chart.
+  const missing = all.filter((r) => !rows.includes(r) && r.key !== selection.policy);
 
-const QUANTS = [
-  { key: "median", label: "Median", size: 13 },
-  { key: "q05", label: "Lowest 5%", size: 10 },
-  { key: "q01", label: "Lowest 1%", size: 8 },
-] as const;
-
-const hasHeadroom = (c: StressCell | undefined) => !!c && QUANTS.some((q) => c.headroom[q.key].status === "computed");
-
-function HeadroomChart({ rows, note, selected }: { rows: PolicyCell[]; note: string; selected: PolicyKey }) {
-  const figs: Figure[] = rows.flatMap((r) => (r.cell ? QUANTS.map((q) => r.cell!.headroom[q.key]) : []));
-  const vals = figs.flatMap((f) => (f.status === "computed" && f.value !== null ? [f.value, f.lower ?? f.value, f.upper ?? f.value] : []));
-  const yMin = Math.min(0, ...vals);
-  const yMax = Math.max(0, ...vals);
-  const pad = (yMax - yMin) * 0.08 || 1;
-
-  const table = (
-    <DataTable
-      caption="Lowest headroom over the horizon by policy"
-      hideCaption
-      rowKey="key"
-      columns={[
-        { key: "label", header: "Policy" },
-        ...QUANTS.map((q) => ({
-          key: q.key,
-          header: `${q.label}, USD millions`,
-          align: "right" as const,
-          render: (r: PolicyCell & { key: string }) => (r.cell ? <Num figure={r.cell.headroom[q.key]} interval bare /> : <NotComputedMark />),
-        })),
-        {
-          key: "mean",
-          header: "Mean, USD millions",
-          align: "right",
-          render: (r) => (r.cell ? <Num figure={r.cell.headroom.mean} interval bare /> : <NotComputedMark />),
-        },
-      ]}
-      rows={rows.map((r) => ({ ...r, key: r.policy }))}
-    />
-  );
-
-  return (
-    <ChartFrame
-      title="Lowest headroom over the horizon"
-      reading={`${note} Markers show the median trial and the lowest 5% and 1% of trials for each policy, with 95% intervals; below the payment line is shortfall.`}
-      height={(w) => Math.min(460, Math.max(320, w * 0.36))}
-      margin={{ top: 24, right: 24, bottom: 56, left: 72 }}
-      minWidth={560}
-      table={table}
-      keys={
-        <span className="mb-keys">
-          {QUANTS.map((q) => (
-            <span key={q.key} className="mb-key">
-              <svg width={16} height={16} aria-hidden="true" focusable="false">
-                <MarkerPath shape={q.key === "median" ? "circle" : "ring"} x={8} y={8} size={q.size} color="var(--ink)" />
-              </svg>
-              {q.label}
-            </span>
-          ))}
-        </span>
-      }
-    >
-      {({ innerWidth, innerHeight }) => {
-        const y = scaleLinear().domain([yMin - pad, yMax + pad]).range([innerHeight, 0]).nice();
-        const x = scaleBand<string>().domain(rows.map((r) => r.policy)).range([0, innerWidth]).padding(0.3);
-        const zero = y(0);
-        return (
+  const side = cell ? (
+    <div className="stress-side">
+      <Metric
+        tone="plain"
+        label={
           <>
-            <rect className="stress__shortfall-zone" x={0} y={zero} width={innerWidth} height={Math.max(0, innerHeight - zero)} />
-            <AxisLeft
-              scale={y}
-              grid
-              format={(v) => formatValue(v, "usd_m", { bare: true, digits: exactDecimals(v, 2) })}
-              label="Lowest headroom, USD millions"
-              innerWidth={innerWidth}
-              innerHeight={innerHeight}
-            />
-            <HeadroomRule y={zero} x2={innerWidth} label="Payment line" />
-            {innerHeight - zero > 18 && (
-              <text className="stress__zone-label" x={6} y={zero + 16}>
-                Shortfall
-              </text>
-            )}
-            {rows.map((r) => {
-              const cx = (x(r.policy) ?? 0) + x.bandwidth() / 2;
-              const style = POLICY_STYLE[r.policy];
-              const isSel = r.policy === selected;
-              return (
-                <g key={r.policy} className={`stress__hq${isSel ? " is-selected" : ""}`}>
-                  <text className="stress__hq-name" x={cx} y={innerHeight + 20} textAnchor="middle">
-                    {r.label}
-                  </text>
-                  {!hasHeadroom(r.cell) ? (
-                    <>
-                      <rect className="stress__hq-none" x={cx - x.bandwidth() / 2} y={0} width={x.bandwidth()} height={innerHeight} />
-                      <text className="stress__hq-nonetext" x={cx} y={innerHeight / 2} textAnchor="middle">
-                        {STATUS_TEXT.not_computed}
-                      </text>
-                    </>
-                  ) : (
-                    QUANTS.map((q, qi) => {
-                      const f = r.cell!.headroom[q.key];
-                      const labelY = f.value !== null ? y(f.value) : 0;
-                      // The median label sits left of its marker, the two lower quantities to the right of
-                      // theirs; a label is left out when it would sit on another label on the same side.
-                      const prev = qi === 2 ? r.cell!.headroom[QUANTS[1].key].value : null;
-                      const crowded = prev !== null && Math.abs(y(prev) - labelY) < 13;
-                      // Keep the value off the payment line: move it clear by half a line of text.
-                      const nearLine = Math.abs(labelY - zero) < 8;
-                      const textY = nearLine ? (labelY <= zero ? zero - 9 : zero + 9) : labelY;
-                      if (f.status !== "computed" || f.value === null) {
-                        return (
-                          <text key={q.key} className="stress__hq-nonetext" x={cx} y={20 + qi * 16} textAnchor="middle">
-                            {STATUS_TEXT.not_computed}
-                          </text>
-                        );
-                      }
-                      const off = (qi - 1) * Math.min(14, x.bandwidth() / 5);
-                      const px = cx + off;
-                      return (
-                        <g key={q.key} {...sourceAttrs(f)} role="img" aria-label={`${r.label}, ${q.label}: ${figureText(f, { interval: true })}`}>
-                          {f.lower !== undefined && f.upper !== undefined && (
-                            <line x1={px} x2={px} y1={y(f.lower)} y2={y(f.upper)} stroke={style.color} strokeWidth={2} />
-                          )}
-                          {q.key === "median" ? (
-                            <PolicyMarker policy={r.policy} x={px} y={y(f.value)} size={q.size} />
-                          ) : (
-                            <MarkerPath shape="ring" x={px} y={y(f.value)} size={q.size} color={style.color} />
-                          )}
-                          {isSel && !crowded && (
-                            <text
-                              className="stress__hq-val"
-                              x={q.key === "median" ? px - q.size / 2 - 4 : px + q.size / 2 + 4}
-                              y={textY}
-                              dy="0.32em"
-                              textAnchor={q.key === "median" ? "end" : "start"}
-                              {...sourceAttrs(f)}
-                            >
-                              {formatValue(f.value, "usd_m", { bare: true })}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })
-                  )}
-                </g>
-              );
-            })}
+            Still meeting every payment at day <span {...sourceAttrs(horizon)}>{formatCount(H)}</span>, {policyText(selection.policy).toLowerCase()}
           </>
-        );
-      }}
-    </ChartFrame>
+        }
+        figure={cell.survival.atHorizon}
+      />
+      <Metric
+        tone="plain"
+        label="Mean business days without a missed payment"
+        figure={asDecimal(cell.survival.meanDays)}
+        digits={2}
+        gloss={`out of ${formatCount(H)} business days`}
+      />
+    </div>
+  ) : (
+    <Unavailable>{index.reason(selection)}</Unavailable>
+  );
+
+  return (
+    <Section
+      layout="aside"
+      id="stress-survival"
+      title="How long the fund keeps paying"
+      reading="Survival is published at the horizon only, as the share of trials with no missed payment and the mean days paid."
+      side={side}
+    >
+      {rows.length > 0 ? (
+        <SurvivalCurves
+          title="Trials still meeting every payment at the horizon"
+          reading={`Each mark is one policy at day ${formatCount(H)} with a 95% interval; the days before are not published day by day.`}
+          horizon={H}
+          rows={rows}
+          notComputed={index.data.survivalCurve}
+          selectedKey={selection.policy}
+          onSelect={(key) => setSelection({ policy: key as (typeof POLICIES)[number]["value"] })}
+        />
+      ) : (
+        <Unavailable height={260}>{index.reason(selection)}</Unavailable>
+      )}
+      {missing.map((r) =>
+        r.end ? (
+          <Note key={r.key} lead={r.label}>
+            <span {...sourceAttrs(r.end)}>Not computed</span>
+            {r.end.note ? <>. {r.end.note}</> : " for these conditions."}
+          </Note>
+        ) : null,
+      )}
+      <Note lead="Day of failure">{index.data.failureDays.note}</Note>
+      <Horizon index={index} />
+    </Section>
   );
 }

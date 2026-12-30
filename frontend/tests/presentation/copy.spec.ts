@@ -38,9 +38,79 @@ async function headings(page: Page): Promise<string[]> {
   );
 }
 
-async function settle(page: Page) {
-  await page.waitForLoadState("networkidle").catch(() => {});
-  await page.waitForTimeout(150);
+// An action on a control that cannot be operated is given up after this long, never waited on
+// until the test times out.
+const ACT = 3_000;
+
+// The shared selection bar. Its states are read through the address bar (every selection variant),
+// so the local crawl leaves its controls alone.
+const SELECTION = ".mb-conditions";
+
+// Upper bound on distinct local controls visited per route; reaching it fails the test rather
+// than silently leaving controls unread.
+const MAX_CONTROLS = 400;
+
+async function settle(page: Page, pause = 150) {
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+  // Wait on a loader only while it is still loading; one that stays is read as it stands.
+  if (await page.locator('[aria-busy="true"]').count())
+    await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 2_000 }).catch(() => {});
+  await page.waitForTimeout(pause);
+}
+
+type Control = { idx: number; key: string; kind: "select" | "radio" | "range" | "button"; values: string[] };
+
+/** Every operable control in main outside the selection bar, in document order, each tagged for locating. */
+async function localControls(page: Page): Promise<Control[]> {
+  return page.evaluate((selection) => {
+    const shown = (el: Element | null | undefined) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    };
+    const text = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
+    const out: { idx: number; key: string; kind: "select" | "radio" | "range" | "button"; values: string[] }[] = [];
+    const count = new Map<string, number>();
+    document.querySelectorAll("[data-copy-crawl]").forEach((el) => el.removeAttribute("data-copy-crawl"));
+    for (const el of Array.from(document.querySelectorAll("main select, main input[type=radio], main input[type=range], main button"))) {
+      if (el.closest(selection)) continue;
+      const e = el as HTMLInputElement & HTMLSelectElement & HTMLButtonElement;
+      if (e.disabled) continue;
+      const label = text(e.getAttribute("aria-label")) || text(e.labels?.[0]?.innerText) || e.name || e.id;
+      let kind: Control["kind"];
+      let name: string;
+      let values: string[] = [];
+      if (el.tagName === "SELECT") {
+        if (!shown(el)) continue;
+        kind = "select";
+        name = label;
+        values = Array.from(e.options).filter((o) => !o.disabled).map((o) => o.value);
+      } else if (el.tagName === "BUTTON") {
+        if (!shown(el)) continue;
+        kind = "button";
+        name = text(e.getAttribute("aria-label")) || text(e.innerText);
+      } else if (e.type === "radio") {
+        if (!shown(el) && !Array.from(e.labels ?? []).some(shown)) continue;
+        kind = "radio";
+        name = `${e.name}=${e.value}`;
+      } else {
+        if (!shown(el)) continue;
+        kind = "range";
+        name = label;
+        const min = Number(e.min || 0);
+        const max = Number(e.max || 100);
+        const step = Number(e.step) > 0 ? Number(e.step) : 1;
+        for (let v = min; v <= max; v += step) values.push(String(v));
+      }
+      const base = `${kind} ${name}`;
+      const n = (count.get(base) ?? 0) + 1;
+      count.set(base, n);
+      const idx = out.length;
+      el.setAttribute("data-copy-crawl", String(idx));
+      out.push({ idx, key: n > 1 ? `${base} (${n})` : base, kind, values });
+    }
+    return out;
+  }, SELECTION);
 }
 
 for (const route of ROUTES) {
@@ -48,79 +118,89 @@ for (const route of ROUTES) {
     test.setTimeout(900_000);
     const strings = new Map<string, string>();
     const heads = new Map<string, string>();
-    const add = (list: string[], where: string) => {
+    const states = new Set<string>();
+    // Reads the visible text of the current state; a state whose text is identical to one already
+    // read adds nothing and is skipped.
+    const read = async (where: string) => {
+      const list = await collect(page);
+      const sig = list.join("\n");
+      if (states.has(sig)) return;
+      states.add(sig);
       for (const s of list) if (!strings.has(s)) strings.set(s, where);
-    };
-    const addHeads = async (where: string) => {
       for (const h of await headings(page)) if (!heads.has(h)) heads.set(h, where);
+    };
+    const open = async (path: string) => {
+      await page.goto(path);
+      await page.locator("main h1").first().waitFor({ timeout: 30_000 });
+      await settle(page);
     };
 
     for (const variant of SELECTION_VARIANTS) {
-      await page.goto(route + variant);
-      await page.locator("main h1").first().waitFor();
-      await settle(page);
-      add(await collect(page), `url ${variant || "(default)"}`);
-      await addHeads(`url ${variant || "(default)"}`);
+      const where = `url ${variant || "(default)"}`;
+      await open(route + variant);
+      await read(where);
+      // The selection bar opened: its labels and the closing control.
+      const toggles = page.locator(`main ${SELECTION} button[aria-expanded="false"]`);
+      for (let i = await toggles.count(); i > 0; i--) {
+        await toggles.first().click({ timeout: ACT }).catch(() => {});
+        await page.waitForTimeout(60);
+      }
+      await read(`${where}, conditions open`);
     }
 
-    // In-page states from the default selection.
-    await page.goto(route);
-    await page.locator("main h1").first().waitFor();
-    await settle(page);
-
-    const selects = await page.locator("main select").count();
-    for (let i = 0; i < selects; i++) {
-      const sel = page.locator("main select").nth(i);
-      const values = await sel.locator("option:not([disabled])").evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value));
-      for (const v of values) {
-        await sel.selectOption(v).catch(() => {});
+    // In-page states from the default selection: every local control, every value, in document
+    // order; controls that appear or change their name along the way are visited too.
+    await open(route);
+    const visited = new Set<string>();
+    let overflow = false;
+    const back = async () => {
+      if (new URL(page.url()).pathname !== route) await open(route);
+    };
+    for (;;) {
+      const next = (await localControls(page)).find((c) => !visited.has(c.key));
+      if (!next) break;
+      if (visited.size >= MAX_CONTROLS) {
+        overflow = true;
+        break;
+      }
+      visited.add(next.key);
+      const at = () => page.locator(`[data-copy-crawl="${next.idx}"]`);
+      if (next.kind === "select") {
+        for (const v of next.values) {
+          // Locate the select again for each option: a re-render may replace it.
+          const c = (await localControls(page)).find((x) => x.key === next.key);
+          if (!c) break;
+          await page.locator(`[data-copy-crawl="${c.idx}"]`).selectOption(v, { timeout: ACT }).catch(() => {});
+          await settle(page);
+          await read(`${next.key} = ${v}`);
+        }
+      } else if (next.kind === "radio") {
+        await at().check({ force: true, timeout: ACT }).catch(() => {});
         await settle(page);
-        add(await collect(page), `select #${i} = ${v}`);
-        await addHeads(`select #${i} = ${v}`);
+        await read(next.key);
+      } else if (next.kind === "range") {
+        for (const v of next.values) {
+          const c = (await localControls(page)).find((x) => x.key === next.key);
+          if (!c) break;
+          await page.locator(`[data-copy-crawl="${c.idx}"]`).fill(v, { timeout: ACT }).catch(() => {});
+          await page.waitForTimeout(30);
+          await read(`${next.key} = ${v}`);
+        }
+      } else {
+        await at().click({ timeout: ACT }).catch(() => {});
+        await page.waitForTimeout(60);
+        await read(next.key);
       }
-    }
-
-    let radios = await page.locator("main input[type=radio]:not([disabled])").count();
-    for (let i = 0; i < radios; i++) {
-      const r = page.locator("main input[type=radio]:not([disabled])").nth(i);
-      if (!(await r.count())) break;
-      const label = await r.evaluate((el) => (el as HTMLInputElement).name + "=" + (el as HTMLInputElement).value);
-      await r.check({ force: true }).catch(() => {});
-      await settle(page);
-      add(await collect(page), `radio ${label}`);
-      await addHeads(`radio ${label}`);
-      radios = await page.locator("main input[type=radio]:not([disabled])").count();
-    }
-
-    const ranges = await page.locator("main input[type=range]").count();
-    for (let i = 0; i < ranges; i++) {
-      const r = page.locator("main input[type=range]").nth(i);
-      const { min, max } = await r.evaluate((el) => ({ min: Number((el as HTMLInputElement).min || 0), max: Number((el as HTMLInputElement).max || 100) }));
-      for (let v = min; v <= max; v++) {
-        await r.fill(String(v)).catch(() => {});
-        await page.waitForTimeout(30);
-        add(await collect(page), `range #${i} = ${v}`);
-      }
-    }
-
-    const buttons = await page.locator("main button:visible").count();
-    const limit = Math.min(buttons, 260);
-    for (let i = 0; i < limit; i++) {
-      const b = page.locator("main button:visible").nth(i);
-      if (!(await b.count())) break;
-      const name = ((await b.getAttribute("aria-label")) ?? (await b.innerText().catch(() => ""))).slice(0, 60);
-      await b.click({ timeout: 2000 }).catch(() => {});
-      await page.waitForTimeout(60);
-      add(await collect(page), `button "${name}"`);
-      await addHeads(`button "${name}"`);
+      await back();
     }
 
     const hits = check(strings);
     const longHeads = [...heads].filter(([h]) => h.split(/\s+/).filter(Boolean).length > 8).map(([h, where]) => ({ heading: h, words: h.split(/\s+/).length, where }));
     fs.mkdirSync(DIR, { recursive: true });
     fs.writeFileSync(path.join(DIR, `${slug(route)}.strings.json`), JSON.stringify([...strings], null, 1));
-    fs.writeFileSync(path.join(DIR, `${slug(route)}.hits.json`), JSON.stringify({ hits, longHeads }, null, 1));
-    console.log(`${route}: ${strings.size} strings, ${hits.length} rule hits, ${longHeads.length} long headings`);
+    fs.writeFileSync(path.join(DIR, `${slug(route)}.hits.json`), JSON.stringify({ hits, longHeads, controls: [...visited] }, null, 1));
+    console.log(`${route}: ${states.size} states, ${visited.size} controls, ${strings.size} strings, ${hits.length} rule hits, ${longHeads.length} long headings`);
+    expect.soft(overflow, `more than ${MAX_CONTROLS} local controls; not every control was visited`).toBe(false);
     expect.soft(longHeads, "headings over 8 words").toEqual([]);
     expect.soft(hits.filter((h) => h.rule === "dash" || h.rule === "placeholder"), "dashes and placeholders").toEqual([]);
   });

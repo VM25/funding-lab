@@ -1,510 +1,169 @@
-import { Link } from "react-router";
-import { SelectionBar, useSelection } from "../../app/selection";
-import { IntervalDotPlot, type IntervalRow } from "../../charts";
+/*
+  Overview. Opens on the project's central finding and the chart that shows it: on a market
+  that does not move, cash can run out while net asset value stays positive. Below, one job per
+  section, each in its own layout family:
+    how often cash runs out        aside: conditions and limits beside grouped trial fields
+    the principal finding          wide: one statement over a full-width scale to insolvency
+    the fund at a glance           split: holdings and pledges | what falls due and the dealers
+    what moves the boundary        stack: controls over a full-width lever chart
+    ways in                        ruled list of questions in three groups
+*/
+import { ArrowRightIcon } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
+import { DEFAULT_SELECTION, useSelection, type Selection } from "../../app/selection";
+import type { CollateralData } from "../../data/collateral";
 import { useDataset } from "../../data/core";
-import type { ConfigurationProfile, InstitutionData, ResilienceRow } from "../../data/institution";
-import type { MetaData } from "../../data/meta";
-import {
-  Band,
-  DataTable,
-  DatasetGate,
-  Disclosure,
-  Notice,
-  Num,
-  Statement,
-  Unavailable,
-  formatDay,
-  formatOutOf,
-  formatValue,
-  fundLabel,
-  fundingLabel,
-  marketLabel,
-  policyLabel,
-  sourceAttrs,
-  type FundKey,
-  type FundingKey,
-} from "../../ui";
-import {
-  balanceSides,
-  configFor,
-  fundingOf,
-  marketAvailable,
-  openingPieces,
-  plainDate,
-  policyOf,
-  reasonText,
-  rowsFor,
-} from "./model";
-import { OpeningPosition } from "./OpeningPosition";
-import { RepoSchedule } from "./RepoSchedule";
+import type { FundingData } from "../../data/funding";
+import type { InstitutionData } from "../../data/institution";
+import type { StressData } from "../../data/stress";
+import { LinkButton, Loading, LoadError, Opening, sourceAttrs, type FundingKey, type PolicyKey } from "../../ui";
+import { Glance } from "./Glance";
+import { HeroChart, HeroControls, HeroReceipt } from "./Hero";
+import { Incidence } from "./Incidence";
+import { Levers } from "./Levers";
+import { FUND_KEY, configFor, listText, lowerFirst, plainDate, timelineFor } from "./model";
+import { Onward } from "./Onward";
+import { Solvency } from "./Solvency";
 import "./overview.css";
 
-const ONWARD = [
-  { path: "/funding", view: "Funding", question: "Which funding terms cause a missed payment?" },
-  { path: "/counterparty", view: "Counterparty", question: "Does a dealer default cause a missed payment?" },
-  { path: "/collateral", view: "Collateral", question: "Which collateral policy keeps the fund paying?" },
-  { path: "/stress", view: "Stress", question: "How often does the fund fail under stress?" },
-  { path: "/reverse-stress", view: "Reverse stress", question: "What is the least severe failing shock found?" },
-  { path: "/methodology", view: "Methodology", question: "What do these results assume?" },
-];
+/** The flat-market case that misses a payment, which a first visit opens on. */
+const OPENING_CASE: Pick<Selection, "funding" | "policy"> = { funding: "severe", policy: "never-sells" };
 
-export default function OverviewView() {
-  const state = useDataset<InstitutionData>("institution");
+/**
+ * The shared selection, except that a first visit with no conditions in the address opens on the
+ * flat-market case that misses a payment (severe lending, never sells). Any change writes the
+ * whole selection to the address, so the other views pick it up.
+ */
+function useOverviewSelection() {
+  const { selection, setSelection, search } = useSelection();
+  const [params] = useSearchParams();
+  const explicit = params.has("funding") || params.has("policy");
+  const effective: Selection = explicit ? selection : { ...selection, ...OPENING_CASE };
+  const set = (patch: Partial<Selection>) => setSelection({ ...effective, ...patch });
+
+  // The fund and market bars further down write the whole selection, filling lender behaviour and
+  // policy with the site defaults. On a first visit that would move the opening off the case it
+  // shows, so a change that arrives with both defaults is put back on that case. The opening's own
+  // controls change one of the two at a time and never produce both defaults from it.
+  const wasExplicit = useRef(explicit);
+  useEffect(() => {
+    if (
+      !wasExplicit.current &&
+      explicit &&
+      selection.funding === DEFAULT_SELECTION.funding &&
+      selection.policy === DEFAULT_SELECTION.policy
+    ) {
+      setSelection(OPENING_CASE);
+    }
+    wasExplicit.current = explicit;
+  }, [explicit, selection.funding, selection.policy, setSelection]);
+
+  return { selection: effective, set, search };
+}
+
+export default function Overview() {
+  const funding = useDataset<FundingData>("funding");
+  const institution = useDataset<InstitutionData>("institution");
+  const collateral = useDataset<CollateralData>("collateral");
+  // The optimising policy's sampled-trial counts are published with the stress results.
+  const stress = useDataset<StressData>("stress");
+  const { selection, set, search } = useOverviewSelection();
+  const [dayState, setDayState] = useState<{ key: string; day: number | null }>({ key: "", day: null });
+
+  const timelines = funding.data?.timelines ?? [];
+  const timeline = timelineFor(timelines, selection.funding, selection.policy);
+  const caseKey = `${selection.funding}-${selection.policy}`;
+  const day = dayState.key === caseKey ? dayState.day : null;
+  const setDay = (d: number | null) => setDayState({ key: caseKey, day: d });
+
+  const inst = institution.data;
+  const reference = inst?.configurations.find((c) => c.key === FUND_KEY.reference);
+  const openingNav = reference?.balance_sheet.rows.find((r) => r.key === "nav")?.value;
+  const config = inst ? configFor(inst, selection.fund) : undefined;
+  const horizon = inst?.horizon ?? funding.data?.horizon;
+
+  const failing = timelines.filter((t) => t.outcome.failed);
+  const hint =
+    failing.length > 0
+      ? `On this flat market a payment is missed only under ${listText(
+          failing.map(
+            (t) => `${t.funding.label.replace(/ funding$/i, "").toLowerCase()} lending with the ${lowerFirst(t.policy.label)} policy`,
+          ),
+        )}.`
+      : undefined;
+
+  const failed = funding.error || institution.error;
+  const ready = timeline && horizon;
+
   return (
-    <div className="mb-page overview">
-      <DatasetGate state={state} shape="statement">
-        {(data) => <Overview data={data} />}
-      </DatasetGate>
+    <div className="overview">
+      <Opening
+        className="overview-opening"
+        title="Solvent funds can still run out of cash."
+        lede={
+          <>
+            A synthetic leveraged fund through {horizon ? <span {...sourceAttrs(horizon.days)}>{horizon.days.value}</span> : "30"} business
+            days of repo, margin and collateral calls, followed day by day.
+          </>
+        }
+        actions={
+          <>
+            <LinkButton to="/stress" variant="primary">
+              Stress results
+              <ArrowRightIcon size={16} weight="bold" aria-hidden />
+            </LinkButton>
+            <LinkButton to="/funding">How a day runs</LinkButton>
+          </>
+        }
+        aside={timeline ? <HeroReceipt timeline={timeline} openingNav={openingNav} hint={hint} /> : undefined}
+        conditions={
+          <HeroControls funding={selection.funding as FundingKey} policy={selection.policy as PolicyKey} onChange={(patch) => set(patch)} />
+        }
+        answer={
+          failed ? (
+            <LoadError />
+          ) : ready ? (
+            <>
+              <HeroChart
+                timeline={timeline}
+                horizon={horizon}
+                opening={reference?.liquidity.free_cash}
+                statuses={funding.data?.statuses ?? []}
+                day={day}
+                onDay={setDay}
+                period={`${plainDate(horizon.first_day)} to ${plainDate(horizon.last_day)}`}
+              />
+              {/* Under 1024px the copy stacks above the chart, so the receipt follows the chart instead. */}
+              <div className="overview-receipt-after">
+                <HeroReceipt timeline={timeline} openingNav={openingNav} hint={hint} />
+              </div>
+            </>
+          ) : (
+            <Loading shape="chart" />
+          )
+        }
+      />
+
+      {inst ? (
+        <>
+          <Incidence data={inst} stress={stress} config={config} selection={selection} onPolicy={(p) => set({ policy: p })} />
+          <Solvency data={inst} selection={selection} />
+          <Glance config={config} horizon={inst.horizon} collateral={collateral.data} selection={selection} />
+        </>
+      ) : institution.error ? (
+        <div className="mb-page">
+          <LoadError />
+        </div>
+      ) : (
+        <div className="mb-page">
+          <Loading shape="chart" />
+        </div>
+      )}
+
+      {funding.data && <Levers terms={funding.data.contract_terms} selection={selection} />}
+
+      <Onward search={search} />
     </div>
   );
 }
-
-function Overview({ data }: { data: InstitutionData }) {
-  const meta = useDataset<MetaData>("meta");
-  const { selection, search } = useSelection();
-  const config = configFor(data, selection.fund);
-  const s = data.solvency;
-  const h = data.horizon;
-
-  return (
-    <>
-      <Statement
-        question="Can a solvent fund still miss a payment?"
-        answer={
-          <div className="overview-answer">
-            <p className="overview-answer__word">Yes.</p>
-            <p className="overview-answer__finding">
-              In <Num figure={s.cells_all_failures_solvent} /> of <Num figure={s.cells_with_failures} /> modelled conditions with a
-              missed payment, every failing trial still had positive net asset value when the payment was missed.
-            </p>
-          </div>
-        }
-        caption={
-          <>
-            Median net asset value at failure, by condition: <Num figure={s.nav_ratio_median_lowest} digits={2} /> to{" "}
-            <Num figure={s.nav_ratio_median_highest} digits={2} /> times opening net asset value.
-          </>
-        }
-      >
-        <p>{data.failure_definition}</p>
-        <p className="overview-standing">
-          {meta.data ? `${meta.data.statements.synthetic} ` : "Synthetic fund, modelled results. "}
-          Horizon <Num figure={h.days} bare /> business days, {plainDate(h.first_day)} to {plainDate(h.last_day)}. Amounts in USD
-          millions.
-        </p>
-      </Statement>
-
-      <section className="overview-block overview-opening" aria-labelledby="overview-opening-h">
-        <h2 id="overview-opening-h" className="mb-h2">
-          Opening position against the payment line
-        </h2>
-        <div className="overview-controls">
-          <SelectionBar dims={["fund"]} label="Fund shown on this page" />
-        </div>
-        {config ? <Opening config={config} asOf={h.as_of} fund={selection.fund} /> : <Unavailable>No opening position was published for this fund.</Unavailable>}
-      </section>
-
-      {config && <AtAGlance config={config} />}
-      {config && <Owed config={config} data={data} />}
-      {config && <Resilience data={data} config={config} />}
-
-      <Band tone="field" labelledBy="overview-onward-h">
-        <h2 id="overview-onward-h" className="mb-h2">
-          Questions the other views answer
-        </h2>
-        <ul className="overview-onward">
-          {ONWARD.map((o) => (
-            <li key={o.path}>
-              <Link className="overview-onward__link" to={{ pathname: o.path, search }}>
-                <span className="overview-onward__q">{o.question}</span>
-                <span className="overview-onward__view">{o.view}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </Band>
-    </>
-  );
-}
-
-function Opening({ config, asOf, fund }: { config: ConfigurationProfile; asOf: string; fund: FundKey }) {
-  const { above, below } = openingPieces(config, (f) => formatDay(f.value ?? 0));
-  return (
-    <OpeningPosition
-      title={`Opening position, ${plainDate(asOf)}`}
-      reading={`${fundLabel(fund)} at the close. Free and pledged holdings sit above the payment line; repo principal owed to the lender hangs below the line, on the same scale.`}
-      above={above}
-      below={below}
-    />
-  );
-}
-
-function AtAGlance({ config }: { config: ConfigurationProfile }) {
-  const { assets, liabilities, totals } = balanceSides(config);
-  const l = config.liquidity;
-  const e = config.encumbrance;
-  const locations = config.inventory[0]?.locations ?? [];
-  const invRows = config.inventory.map((r) => {
-    const row: Record<string, unknown> = { key: r.asset.key, asset: r.asset.label, holding: r.holding };
-    for (const loc of r.locations) row[loc.key] = loc.value;
-    return row;
-  });
-
-  return (
-    <section className="overview-block overview-glance" aria-labelledby="overview-glance-h">
-      <h2 id="overview-glance-h" className="mb-h2">
-        The fund at a glance
-      </h2>
-      <div className="overview-glance__grid">
-        <div className="overview-glance__lead">
-          <p className="overview-glance__label">Leverage, total assets to net asset value</p>
-          <Num figure={config.balance_sheet.leverage} size="poster" digits={1} suffix="x" />
-          <dl className="overview-facts">
-            <div>
-              <dt>Free cash</dt>
-              <dd>
-                <Num figure={l.free_cash} />
-              </dd>
-            </div>
-            <div>
-              <dt>Treasuries, unpledged</dt>
-              <dd>
-                <Num figure={l.unencumbered_treasuries} />
-              </dd>
-            </div>
-            <div>
-              <dt>Free cash and unpledged Treasuries</dt>
-              <dd>
-                <Num figure={l.cash_and_unencumbered_treasuries} />
-              </dd>
-            </div>
-            <div>
-              <dt>Equity, unpledged</dt>
-              <dd>
-                <Num figure={l.free_equity} />
-              </dd>
-            </div>
-            <div>
-              <dt>Uncommitted borrowing available, not drawn</dt>
-              <dd>
-                <Num figure={l.uncommitted_line} />
-              </dd>
-            </div>
-            <div>
-              <dt>Committed standby facility limit</dt>
-              <dd>
-                <Num figure={l.standby_limit} />
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        <div className="overview-bs" role="group" aria-label="Balance sheet at the opening close, USD millions">
-          <div>
-            <h3 className="mb-h3">Assets</h3>
-            <dl className="overview-bs__list">
-              {assets.map((r) => (
-                <div key={r.key} className={totals.has(r.key) ? "is-total" : undefined}>
-                  <dt>{r.label}</dt>
-                  <dd>
-                    <Num figure={r.value} bare />
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-          <div>
-            <h3 className="mb-h3">Liabilities and net asset value</h3>
-            <dl className="overview-bs__list">
-              {liabilities.map((r) => (
-                <div key={r.key} className={`${totals.has(r.key) ? "is-total" : ""}${r.key === "nav" ? " is-nav" : ""}`.trim() || undefined}>
-                  <dt>{r.label}</dt>
-                  <dd>
-                    <Num figure={r.value} bare />
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-          <p className="mb-small overview-bs__unit">Market value at the opening close, USD millions.</p>
-        </div>
-      </div>
-
-      <div className="overview-inventory">
-        <h3 className="mb-h3">Where each holding sits</h3>
-        <p className="mb-small overview-inventory__lede">
-          The repo lender requires cover of <Num figure={e.repo_coverage_required} />; the pledged pool provides{" "}
-          <Num figure={e.repo_coverage_provided} /> after the haircut.
-        </p>
-        <DataTable
-          caption="Holdings by location at the opening close"
-          rowKey="key"
-          note="USD millions, market value at the opening close."
-          columns={[
-            { key: "asset", header: "Holding" },
-            { key: "holding", header: "Total", align: "right", num: { bare: true } },
-            ...locations.map((loc) => ({ key: loc.key, header: loc.label, align: "right" as const, num: { bare: true } })),
-          ]}
-          rows={invRows}
-        />
-      </div>
-    </section>
-  );
-}
-
-function Owed({ config, data }: { config: ConfigurationProfile; data: InstitutionData }) {
-  const h = data.horizon;
-  const term = config.repo.filter((t) => t.maturity_day);
-  const termDays = term.map((t) => formatDay(t.maturity_day?.value ?? 0)).join(" and ");
-  const repoRows = config.repo.map((t) => ({
-    key: t.key,
-    tranche: t.label,
-    principal: t.principal,
-    commitment: t.commitment.label,
-    due: t.maturity_day && t.maturity_date ? `${formatDay(t.maturity_day.value ?? 0)}, ${plainDate(t.maturity_date)}` : "Each business day unless renewed",
-    spread: t.spread,
-  }));
-
-  return (
-    <Band tone="deep" labelledBy="overview-owed-h">
-      <h2 id="overview-owed-h" className="mb-h2">
-        What is owed and when
-      </h2>
-      <div className="overview-owed">
-        <RepoSchedule
-          title="Repo principal falling due, by business day"
-          reading={`The overnight tranche falls due every business day unless renewed by the lender, the term tranches on ${termDays}; under tightened and severe funding, stress starts on ${formatDay(h.stress_start_day.value ?? 0)}.`}
-          horizon={h.days}
-          stressStart={h.stress_start_day}
-          tranches={config.repo}
-        />
-        <DataTable
-          caption="Repo tranches at the opening close"
-          rowKey="key"
-          columns={[
-            { key: "tranche", header: "Tranche" },
-            { key: "principal", header: "Principal, USD millions", align: "right", num: { bare: true } },
-            { key: "commitment", header: "Lender commitment" },
-            { key: "due", header: "Falls due" },
-            { key: "spread", header: "Spread over overnight SOFR, per year", align: "right" },
-          ]}
-          rows={repoRows}
-        />
-
-        <div className="overview-dealers">
-          {config.derivatives.map((d) => (
-            <div key={d.dealer.key} className="overview-dealer">
-              <h3 className="mb-h3">{d.dealer.label}</h3>
-              <ul className="overview-trades">
-                {d.trades.map((t) => (
-                  <li key={t.key}>
-                    <span>{t.label}</span>
-                    <span className="overview-trades__n">
-                      <Num figure={t.notional} /> notional
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <dl className="overview-facts overview-facts--tight">
-                <div>
-                  <dt>Variation margin</dt>
-                  <dd>
-                    Called at {d.variation_margin.call_time}, <Num figure={d.variation_margin.call_lag} /> after valuation, paid by{" "}
-                    {d.variation_margin.settlement_time} in{" "}
-                    {d.variation_margin.collateral.charAt(0).toLowerCase() + d.variation_margin.collateral.slice(1)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Threshold and minimum transfer</dt>
-                  <dd>
-                    <Num figure={d.variation_margin.threshold} /> and <Num figure={d.variation_margin.minimum_transfer} />
-                  </dd>
-                </div>
-                <div>
-                  <dt>Independent amount required</dt>
-                  <dd>
-                    <Num figure={d.independent_amount.required} />, tested at {d.independent_amount.test_time}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Independent amount posted</dt>
-                  <dd>
-                    <Num figure={d.independent_amount.posted} /> in Treasuries, {d.independent_amount.custody.toLowerCase()}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          ))}
-        </div>
-        <Notice title="Contractual position">
-          Every payment and delivery here has a deadline in the business day. Missing any one in full is a liquidity failure,
-          whatever the net asset value.
-        </Notice>
-      </div>
-    </Band>
-  );
-}
-
-const FUNDING_ORDER: FundingKey[] = ["normal", "tightened", "severe"];
-
-function panelRows(row: ResilienceRow): IntervalRow[] {
-  return row.policies.flatMap((p) => {
-    const policy = policyOf(p);
-    return policy ? [{ key: policy, label: policyLabel(policy), policy, figure: p.incidence }] : [];
-  });
-}
-
-function listText(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
-function readingFor(rows: IntervalRow[], funding: string): string {
-  const computed = rows.filter((r) => r.figure.status === "computed" && r.figure.value !== null);
-  const none = rows.filter((r) => r.figure.status === "no_failure_observed").map((r) => r.label);
-  const parts: string[] = [];
-  if (computed.length > 0) {
-    const values = computed.map((r) => r.figure.value ?? 0);
-    const hiV = Math.max(...values);
-    const loV = Math.min(...values);
-    const hi = listText(computed.filter((r) => r.figure.value === hiV).map((r) => r.label));
-    const lo = listText(computed.filter((r) => r.figure.value === loV).map((r) => r.label));
-    parts.push(
-      hiV === loV
-        ? `the fund misses a payment equally often under ${hi}`
-        : `the fund misses a payment most often under ${hi} and least often under ${lo}`,
-    );
-  }
-  if (none.length > 0) parts.push(`no failure observed under ${listText(none)}, with trial count and upper bound stated below the chart`);
-  if (parts.length === 0) return `Under ${funding} funding no policy has a published result in this market.`;
-  return `Under ${funding} funding, ${parts.join("; ")}. Shares, counts and 95% intervals are in the chart and table.`;
-}
-
-/** Zero-failure rows stated with trial count and one-sided upper bound, each tagged with its figure. */
-function NoFailureNote({ rows, funding }: { rows: IntervalRow[]; funding: string }) {
-  const none = rows.filter((r) => r.figure.status === "no_failure_observed");
-  if (none.length === 0) return null;
-  return (
-    <p className="mb-small overview-panel__nfo">
-      Under {funding} funding,{" "}
-      {none.map((r, i) => (
-        <span key={r.key}>
-          {i > 0 && "; "}
-          {r.label}:{" "}
-          <span {...sourceAttrs(r.figure)}>
-            No failure observed
-            {r.figure.trials != null ? `, ${formatOutOf(0, r.figure.trials)} trials` : ", trial count of the sample not published"}
-            {r.figure.upper !== undefined && `, upper bound ${formatValue(r.figure.upper, r.figure.unit)}`}
-          </span>
-        </span>
-      ))}
-      .
-    </p>
-  );
-}
-
-function Resilience({ data, config }: { data: InstitutionData; config: ConfigurationProfile }) {
-  const { selection } = useSelection();
-  const available = (c: typeof selection) => marketAvailable(data, c);
-  const rows = rowsFor(config, selection.market);
-  const computed = rows.filter((r) => r.computed);
-  const all = computed.flatMap(panelRows);
-  const xMax = Math.max(0.0001, ...all.map((r) => Math.max(r.figure.upper ?? 0, r.figure.value ?? 0)));
-  const optimisingShown = computed.some((r) =>
-    r.policies.some((p) => policyOf(p) === "optimising" && p.incidence.status !== "not_computed"),
-  );
-  const sampleNote = computed
-    .flatMap((r) => r.policies)
-    .find((p) => policyOf(p) === "optimising" && p.incidence.status !== "not_computed")?.incidence.note;
-  const solvencyRows = computed.flatMap((r) =>
-    r.policies.flatMap((p) => {
-      const policy = policyOf(p);
-      const funding = fundingOf(r);
-      if (!p.solvency || !policy || !funding) return [];
-      return [
-        {
-          key: `${funding}-${policy}`,
-          condition: `${fundingLabel(funding)} funding, ${policyLabel(policy)}`,
-          positive: p.solvency.positive_nav_share,
-          median: p.solvency.nav_ratio_median,
-        },
-      ];
-    }),
-  );
-
-  return (
-    <section className="overview-block overview-resilience" aria-labelledby="overview-res-h">
-      <h2 id="overview-res-h" className="mb-h2">
-        How often does each policy miss a payment?
-      </h2>
-      <div className="overview-controls">
-        <SelectionBar availability={available} dims={["market"]} label="Market for the failure results" />
-      </div>
-      <p className="mb-lede overview-res__lede">
-        {fundLabel(selection.fund)}, {marketLabel(selection.market).toLowerCase()} market. Share of trials ending in a missed payment
-        within <Num figure={data.horizon.days} bare /> business days, with 95% intervals and counts, under each funding regime.
-      </p>
-
-      {!marketAvailable(data, selection) ? (
-        <Unavailable>{reasonText(rows.find((r) => r.reason)?.reason) ?? "No result was published for this fund and market."}</Unavailable>
-      ) : (
-        <div className="overview-panels">
-          {FUNDING_ORDER.map((f) => {
-            const row = rows.find((r) => fundingOf(r) === f);
-            const name = fundingLabel(f);
-            if (!row || !row.computed) {
-              return (
-                <div key={f} className="overview-panel overview-panel--none">
-                  <h3 className="mb-h3">{name} funding</h3>
-                  <Unavailable>{reasonText(row?.reason) ?? "No result was published for this combination."}</Unavailable>
-                </div>
-              );
-            }
-            const pr = panelRows(row);
-            return (
-              <div key={f} className="overview-panel">
-                <IntervalDotPlot
-                  title={`${name} funding`}
-                  reading={readingFor(pr, name.toLowerCase())}
-                  rows={pr}
-                  xLabel="Trials ending in a missed payment, % (square-root scale)"
-                  xMax={xMax}
-                  scale="sqrt"
-                />
-                <NoFailureNote rows={pr} funding={name.toLowerCase()} />
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="overview-notes">
-        <Notice title="Conditional result">{data.conditioning}</Notice>
-        <Notice title="Negligible failure">{data.numerical_scale}</Notice>
-        {optimisingShown && (
-          <Notice title="Optimising policy">
-            {sampleNote ? `${sampleNote} ` : ""}
-            {data.optimising_disclosure}
-          </Notice>
-        )}
-      </div>
-
-      {solvencyRows.length > 0 && (
-        <Disclosure summary="Net asset value when the payment was missed">
-          <DataTable
-            caption="Solvency of failing trials"
-            rowKey="key"
-            columns={[
-              { key: "condition", header: "Funding and policy" },
-              { key: "positive", header: "Failing trials with positive NAV", align: "right", num: { count: true } },
-              { key: "median", header: "Median NAV at failure, times opening NAV", align: "right", num: { digits: 2 } },
-            ]}
-            rows={solvencyRows}
-            note={`${fundLabel(selection.fund)}, ${marketLabel(selection.market).toLowerCase()} market. Optimising policy results are estimated on a sample and carry no solvency figure.`}
-          />
-        </Disclosure>
-      )}
-    </section>
-  );
-}
-

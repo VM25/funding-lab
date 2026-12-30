@@ -1,79 +1,18 @@
 /*
-  Funding terms: the settlement clock of a business day, repo tranches, the two daily coverage
-  tests, standby facility, uncommitted borrowing, sale costs and the three funding regimes.
+  The funding contracts as a compact reference. Left: the fixed clock of every business day,
+  New York time, deadlines set in weight. Right: the repo tranches drawn against the 30-day
+  horizon, then the terms grouped by contract with figures in mono.
 */
 import type { ReactNode } from "react";
 import type { Figure } from "../../data/core";
-import type { FundingData, Regime } from "../../data/funding";
-import { DataTable, Num, type FundingKey } from "../../ui";
+import type { FundingData } from "../../data/funding";
+import { DataTable, Disclosure, Num, formatValue, sourceAttrs } from "../../ui";
+import { scheduleOfDay } from "./model";
 
 const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const formatDate = (iso: string) => DATE.format(new Date(`${iso}T00:00:00Z`));
 
-/* ---------- The business day ---------- */
-
-type ClockEvent = { time: string; what: string };
-
-function clockEvents(data: FundingData): { time: string; items: string[] }[] {
-  const ev: ClockEvent[] = [
-    { time: data.repo.rollover_notice_time, what: "Repo lender states how much overnight repo is rolled" },
-    { time: data.repo.coverage_test_time, what: "Repo pool coverage test" },
-    ...data.margin.map((m) => ({ time: m.independent_amount.test_time, what: "Independent amount test with each dealer" })),
-    ...data.margin.map((m) => ({ time: m.variation_margin.call_time, what: "Dealers call variation margin" })),
-    { time: data.uncommitted.availability_notice_time, what: "Uncommitted line availability announced" },
-    { time: data.repo.haircut_change_notice_time, what: "Repo haircut changes announced" },
-    { time: data.standby.request_time, what: "Standby draw requested" },
-    { time: data.uncommitted.request_time, what: "Uncommitted borrowing requested" },
-    { time: data.sales.decision_time, what: "Sales decided" },
-    { time: data.standby.settlement_time, what: "Borrowed cash arrives" },
-    { time: data.uncommitted.settlement_time, what: "Borrowed cash arrives" },
-    { time: data.sales.cash_arrival_time, what: "Proceeds of earlier sales arrive" },
-    ...data.obligation_kinds.map((k) => {
-      const form = k.form.label.toLowerCase();
-      return { time: k.deadline.time, what: k.label.toLowerCase().includes(form) ? k.label : `${k.label}, in ${form}` };
-    }),
-    { time: data.sales.execution_time, what: "Sales execute at the close" },
-  ];
-  const groups = new Map<string, string[]>();
-  for (const e of ev) {
-    const list = groups.get(e.time) ?? [];
-    if (!list.includes(e.what)) list.push(e.what);
-    groups.set(e.time, list);
-  }
-  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([time, items]) => ({ time, items }));
-}
-
-export function DayClock({ data }: { data: FundingData }) {
-  const groups = clockEvents(data);
-  const deadlines = new Set(data.deadlines.map((d) => d.time));
-  return (
-    <section className="funding__clock" aria-labelledby="funding-clock-h">
-      <h2 id="funding-clock-h" className="mb-h2">
-        When each payment falls due in the day
-      </h2>
-      <p className="mb-lede">
-        Every business day runs to the same clock, New York time. A payment not made by the deadline is a liquidity failure.
-      </p>
-      <ol className="funding__clock-list">
-        {groups.map((g) => (
-          <li key={g.time} className={deadlines.has(g.time) ? "is-deadline" : undefined}>
-            <span className="funding__clock-time">{g.time}</span>
-            {deadlines.has(g.time) && <span className="funding__clock-flag">Deadline</span>}
-            <ul>
-              {g.items.map((i) => (
-                <li key={i}>{i}</li>
-              ))}
-            </ul>
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-/* ---------- Contract terms ---------- */
-
-/** A business-day figure as "2 business days" through the shared Num. */
+/** A business-day figure as "2 business days". */
 function BDays({ figure }: { figure: Figure }) {
   return (
     <>
@@ -84,62 +23,85 @@ function BDays({ figure }: { figure: Figure }) {
 
 function Term({ k, children }: { k: string; children: ReactNode }) {
   return (
-    <div>
+    <div className="funding-term">
       <dt>{k}</dt>
       <dd>{children}</dd>
     </div>
   );
 }
 
-function Cluster({ title, children, note }: { title: string; children: ReactNode; note?: ReactNode }) {
+export function DaySchedule({ data }: { data: FundingData }) {
+  const groups = scheduleOfDay(data);
   return (
-    <div className="funding__cluster">
-      <h3 className="mb-h3">{title}</h3>
-      <dl className="funding__terms">{children}</dl>
-      {note && <p className="mb-small funding__cluster-note">{note}</p>}
+    <div className="funding-schedule">
+      <h3 className="funding-sub">Every business day, New York time</h3>
+      <ol className="funding-schedule__list">
+        {groups.map((g) => (
+          <li key={g.time} className={g.deadline ? "is-deadline" : undefined}>
+            <span className="funding-schedule__time mb-figure">{g.time}</span>
+            <ul>
+              {g.items.map((i) => (
+                <li key={i}>{i}</li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ol>
+      <p className="funding-schedule__foot">A payment or delivery not made by the deadline is a liquidity failure.</p>
     </div>
+  );
+}
+
+function Tranches({ data }: { data: FundingData }) {
+  const horizon = data.horizon.days.value ?? 30;
+  return (
+    <ul className="funding-tranches" aria-label="Repo tranches at the opening">
+      {data.repo.tranches.map((t) => {
+        const m = t.maturity_day?.value ?? null;
+        return (
+          <li key={t.key} className="funding-tranche">
+            <span className="funding-tranche__name">{t.label}</span>
+            <span className="funding-tranche__principal">
+              <Num figure={t.principal} />
+            </span>
+            <span className="funding-tranche__track" aria-hidden="true">
+              {m === null ? (
+                <span className="funding-tranche__daily" />
+              ) : (
+                <span className="funding-tranche__bar" style={{ width: `${(m / horizon) * 100}%` }} />
+              )}
+            </span>
+            <span className="funding-tranche__when">
+              {m !== null && t.maturity_day && t.maturity_date ? (
+                <>
+                  Matures day <span className="mb-figure" {...sourceAttrs(t.maturity_day)}>{formatValue(m, "days", { bare: true })}</span>,{" "}
+                  {formatDate(t.maturity_date)}
+                </>
+              ) : (
+                "Rolls each morning, at the lender's choice"
+              )}
+              <span className="funding-tranche__spread">
+                , spread <Num figure={t.spread} /> over overnight SOFR
+              </span>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
 export function ContractTerms({ data }: { data: FundingData }) {
   const { repo, standby, uncommitted, sales } = data;
-  const tranches = repo.tranches.map((t) => ({ ...t }));
   return (
-    <section className="mb-section funding__section" aria-labelledby="funding-terms-h">
-      <h2 id="funding-terms-h" className="mb-h2">
-        The funding contracts behind the timeline
-      </h2>
-      <p className="mb-lede">Reference fund terms. Amounts in USD millions; times New York.</p>
-
-      <div className="funding__repo">
-        <DataTable
-          caption="Repo tranches at the opening"
-          rowKey="key"
-          columns={[
-            { key: "label", header: "Tranche" },
-            { key: "principal", header: "Principal", align: "right" },
-            { key: "commitment", header: "Lender commitment", render: (t) => t.commitment.label },
-            {
-              key: "maturity_day",
-              header: "Matures",
-              render: (t) =>
-                t.maturity_day && t.maturity_date ? (
-                  <>
-                    Day <Num figure={t.maturity_day} bare />, {formatDate(t.maturity_date)}
-                  </>
-                ) : (
-                  "Each morning"
-                ),
-            },
-            { key: "spread", header: "Spread over overnight SOFR", align: "right" },
-          ]}
-          rows={tranches}
-          note={`${repo.eligible_collateral}. Interest: ${repo.interest}.`}
-        />
-      </div>
-
-      <div className="funding__clusters">
-        <Cluster title="Repo pool">
+    <div className="funding-contracts">
+      <div className="funding-group">
+        <h3 className="funding-sub">Repo</h3>
+        <Tranches data={data} />
+        <p className="funding-group__note">
+          {repo.eligible_collateral}. Interest: {repo.interest}.
+        </p>
+        <dl className="funding-terms">
           <Term k="Haircut on the pool">
             <Num figure={repo.haircut} />
           </Term>
@@ -149,17 +111,20 @@ export function ContractTerms({ data }: { data: FundingData }) {
           <Term k="Term of a renewed tranche">
             <BDays figure={repo.renewal_term} />, spread <Num figure={repo.renewal_spread} />
           </Term>
-          <Term k="Haircut change takes effect after">
+          <Term k="A haircut change takes effect after">
             <BDays figure={repo.haircut_change_lag} />
           </Term>
           <Term k="Sale of a pledged Treasury settles after">
             <BDays figure={repo.unwind_settlement} />
           </Term>
-        </Cluster>
+        </dl>
+      </div>
 
-        <Cluster title="Two daily coverage tests">
+      <div className="funding-group">
+        <h3 className="funding-sub">Two daily coverage checks</h3>
+        <dl className="funding-terms">
           <Term k={`Repo pool, ${repo.coverage_test_time}`}>
-            {repo.coverage_requirement}, marked at {repo.coverage_marks.toLowerCase()}; no call below <Num figure={repo.call_threshold} />
+            {repo.coverage_requirement}, marked at the {repo.coverage_marks.toLowerCase()}; no call below <Num figure={repo.call_threshold} />
           </Term>
           {data.margin.map((m) => (
             <Term key={m.dealer.key} k={`Independent amount, ${m.dealer.label}, ${m.independent_amount.test_time}`}>
@@ -167,9 +132,12 @@ export function ContractTerms({ data }: { data: FundingData }) {
               <Num figure={m.independent_amount.call_threshold} />
             </Term>
           ))}
-        </Cluster>
+        </dl>
+      </div>
 
-        <Cluster title="Standby facility" note={standby.ends_when}>
+      <div className="funding-group">
+        <h3 className="funding-sub">Standby facility</h3>
+        <dl className="funding-terms">
           <Term k="Committed limit">
             <Num figure={standby.limit} />, to {formatDate(standby.commitment_end)}
           </Term>
@@ -179,18 +147,22 @@ export function ContractTerms({ data }: { data: FundingData }) {
           <Term k="Largest share of a draw secured by equities">
             <Num figure={standby.equity_max_share} />
           </Term>
-          <Term k="NAV floor, share of opening NAV">
+          <Term k="Net asset value floor, share of opening">
             <Num figure={standby.nav_floor} />
           </Term>
           <Term k="Commitment fee and drawn spread, per year">
             <Num figure={standby.commitment_fee} /> and <Num figure={standby.drawn_spread} />
           </Term>
           <Term k="Term of each draw">
-            <BDays figure={standby.tenor} />; requested {standby.request_time}, settles {standby.settlement_time}
+            <BDays figure={standby.tenor} />; requested {standby.request_time}, cash at {standby.settlement_time}
           </Term>
-        </Cluster>
+        </dl>
+        <p className="funding-group__note">{standby.ends_when}</p>
+      </div>
 
-        <Cluster title="Uncommitted borrowing">
+      <div className="funding-group">
+        <h3 className="funding-sub">Uncommitted borrowing</h3>
+        <dl className="funding-terms">
           <Term k="Line above opening repo principal">
             <Num figure={uncommitted.headroom} />
           </Term>
@@ -198,82 +170,38 @@ export function ContractTerms({ data }: { data: FundingData }) {
             <Num figure={uncommitted.spread} />, <BDays figure={uncommitted.tenor} />
           </Term>
           <Term k="Timing">
-            Availability stated {uncommitted.availability_notice_time}, requested {uncommitted.request_time}, settles {uncommitted.settlement_time}
+            Availability stated {uncommitted.availability_notice_time}, requested {uncommitted.request_time}, cash at {uncommitted.settlement_time}
           </Term>
           <Term k="Collateral">{uncommitted.collateral}</Term>
-        </Cluster>
+        </dl>
       </div>
 
-      <div className="funding__sales">
-        <DataTable
-          caption="Sale costs by schedule"
-          rowKey="key"
-          columns={[
-            { key: "label", header: "Schedule" },
-            { key: "treasury_cost", header: "Treasuries, share of proceeds", align: "right" },
-            { key: "equity_cost", header: "Equities, share of proceeds", align: "right" },
-            {
-              key: "equity_daily_limit",
-              header: "Equity sold per day, share of opening position",
-              align: "right",
-              render: (r) => (r.equity_daily_limit ? <Num figure={r.equity_daily_limit} /> : "No limit"),
-            },
-          ]}
-          rows={sales.costs.map((c) => ({ ...c }))}
-          note={
-            <>
-              Sales are decided at {sales.decision_time}, execute at {sales.execution_time} and settle after <BDays figure={sales.settlement_lag} />.
-            </>
-          }
-        />
+      <div className="funding-group">
+        <h3 className="funding-sub">Sales</h3>
+        <p className="funding-group__note">
+          Decided {sales.decision_time}, executed at the close {sales.execution_time}, settled after <BDays figure={sales.settlement_lag} />; proceeds
+          arrive {sales.cash_arrival_time}.
+        </p>
+        <Disclosure summary="Sale costs by schedule">
+          <DataTable
+            caption="Sale costs by schedule"
+            hideCaption
+            rowKey="key"
+            columns={[
+              { key: "label", header: "Schedule" },
+              { key: "treasury_cost", header: "Treasuries, share of proceeds", align: "right" },
+              { key: "equity_cost", header: "Equities, share of proceeds", align: "right" },
+              {
+                key: "equity_daily_limit",
+                header: "Equity sold per day, share of opening position",
+                align: "right",
+                render: (r) => (r.equity_daily_limit ? <Num figure={r.equity_daily_limit} /> : "No limit"),
+              },
+            ]}
+            rows={sales.costs.map((c) => ({ ...c }))}
+          />
+        </Disclosure>
       </div>
-    </section>
-  );
-}
-
-/* ---------- Funding regimes ---------- */
-
-export function Regimes({ data, selected }: { data: FundingData; selected: FundingKey }) {
-  const current = data.regimes.find((r) => r.key === selected) ?? data.regimes[0];
-  type Row = { key: string; term: string } & Record<string, unknown>;
-  const cell = (pick: (r: Regime) => unknown) => Object.fromEntries(data.regimes.map((r) => [r.key, pick(r)]));
-  const rows: Row[] = [
-    { key: "roll", term: "Overnight repo rolled on the first stress day", ...cell((r) => r.overnight_rollover) },
-    { key: "haircut", term: "Repo haircut from the next day", ...cell((r) => r.repo_haircut) },
-    { key: "unc", term: "Uncommitted line available", ...cell((r) => r.uncommitted_availability) },
-    { key: "term", term: "Term repo renewed at maturity", ...cell((r) => (r.term_renewal ? "Renewed" : "Not renewed")) },
-    {
-      key: "ia",
-      term: "Independent amounts, multiple of the agreement",
-      ...cell((r) => <Num figure={r.independent_amount_multiplier} suffix="x" digits={1} />),
-    },
-    { key: "costs", term: "Sale cost schedule", ...cell((r) => r.sale_costs) },
-  ];
-  return (
-    <div className="funding__regimes">
-      <h2 id="funding-regimes-h" className="mb-h2">
-        How the lender tightens funding
-      </h2>
-      <p className="mb-lede funding__regime-lede">
-        <strong>{current.label}.</strong> {current.description}
-      </p>
-      <p className="mb-small">
-        Stress starts on day <Num figure={data.horizon.stress_start_day} bare /> in every stressed regime. The selected regime is marked.
-      </p>
-      <DataTable
-        caption="Lender and dealer behaviour by funding regime"
-        hideCaption
-        rowKey="key"
-        columns={[
-          { key: "term", header: "Term" },
-          ...data.regimes.map((r) => ({
-            key: r.key,
-            header: r.key === selected ? `${r.label} (selected)` : r.label,
-            align: "right" as const,
-          })),
-        ]}
-        rows={rows}
-      />
     </div>
   );
 }

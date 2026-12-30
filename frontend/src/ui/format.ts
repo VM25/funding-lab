@@ -138,6 +138,13 @@ export function formatValue(value: number, unit: Unit, opts: FormatOptions = {})
 }
 
 export function formatRange(lower: number, upper: number, unit: Unit, opts: FormatOptions = {}): string {
+  // The currency leads the range so neither bound reads as unitless: "USD 0.71m to 0.73m".
+  // Bare (a column already labelled with its unit): "0.71 to 0.73", as for the other units.
+  if (unit === "usd_m") {
+    const lo = fixed(lower, opts.digits ?? 2);
+    const hi = fixed(upper, opts.digits ?? 2);
+    return opts.bare ? `${lo} to ${hi}` : `USD ${lo}m to ${hi}m`;
+  }
   const lo = formatValue(lower, unit, { ...opts, bare: true, signed: unit === "pp" ? (opts.signed ?? true) : false });
   const hi = formatValue(upper, unit, { ...opts, signed: unit === "pp" ? (opts.signed ?? true) : false });
   return `${lo} to ${hi}`;

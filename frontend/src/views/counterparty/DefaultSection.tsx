@@ -1,160 +1,128 @@
 /*
-  How likely a dealer default is, and the expected credit loss it would bring, for one default
-  intensity setting at a time. Default probabilities sampled per dealer carry exact 95%
-  intervals and counts; expected credit losses carry the range across calibration sets.
+  How likely a dealer default is and what it would cost, for one default intensity at a time.
+  Narrow column: the intensity control and the target probability of a default within the 30
+  days as a countable field. Wide column: the share of trials in which each dealer defaulted at
+  each dependence setting, with exact 95% intervals, then the expected credit loss per dealer
+  after and before collateral, with the range across ten calibrations.
 */
-import { useId, useState } from "react";
+import { useState } from "react";
 import type { CounterpartyData } from "../../data/counterparty";
-import { IntervalDotPlot, SmallMultiples } from "../../charts";
-import { DataTable, Notice, Num, Segmented, formatValue } from "../../ui";
+import { IntervalCompare } from "../../charts";
+import { Metric, Note, Num, Section, Switch, formatValue } from "../../ui";
 import { SettingChart, type SettingSeries } from "./SettingChart";
-import { settingValue, shortSetting, usdDigits, useSwapClass } from "./figures";
-
-const xLabelOf = (label: string) => label.replace(/^Dependence setting\s*/, "");
+import { settingShort, trueMinus, usdDigits } from "./figures";
 
 export function DefaultSection({ data }: { data: CounterpartyData }) {
-  const uid = useId();
   const presets = data.defaultModel.presets;
-  const [presetKey, setPresetKey] = useState<string>(presets.find((p) => p.key === "medium")?.key ?? presets[0]?.key ?? "");
+  const [presetKey, setPresetKey] = useState(presets.find((p) => p.key === "medium")?.key ?? presets[0]?.key ?? "");
+  const [settingKey, setSettingKey] = useState("0");
   const preset = presets.find((p) => p.key === presetKey) ?? presets[0];
-  const dealers = data.dealers;
-  const swap = useSwapClass(presetKey);
-
   if (!preset) return null;
 
   const sampled = data.defaultsSampled.filter((r) => r.preset.key === preset.key);
   const losses = data.creditLosses.filter((r) => r.preset.key === preset.key);
-  const sampledMax = Math.max(0, ...sampled.flatMap((r) => r.byDealer.map((f) => f.upper ?? f.value ?? 0)));
+  const settings = losses.map((r) => ({ key: r.setting.key, label: trueMinus(r.setting.label) }));
   const lossMax = Math.max(0, ...losses.flatMap((r) => r.byDealer.flatMap((b) => [b.before.upper ?? b.before.value ?? 0, b.after.upper ?? b.after.value ?? 0])));
-  const lossDigits = usdDigits(lossMax / 10);
+  const digits = usdDigits(lossMax / 10);
+  const shortName = preset.label.replace(/ default intensity$/, "");
 
   return (
-    <div className="counterparty__band-body">
-      <h2 id={`${uid}-h`} className="mb-h2">
-        How likely is a dealer default?
-      </h2>
-      <p className="mb-lede counterparty__lede">{data.defaultModel.description}</p>
-
-      <div className="counterparty__controls">
-        <Segmented
-          legend="Default intensity"
-          name={`${uid}-preset`}
-          value={preset.key}
-          options={presets.map((p) => ({ value: p.key, label: p.label }))}
-          onChange={setPresetKey}
-        />
-      </div>
-
-      <div className={`counterparty__pd ${swap}`} key={preset.key} data-motion="move">
-        <div className="counterparty__pd-main">
-          <p className="counterparty__label">Probability that a dealer defaults within the horizon</p>
-          <Num figure={preset.horizonDefaultProbability} size="large" />
-          <p className="mb-small">
-            {preset.comparison} Yearly intensity <Num figure={preset.annualIntensity} />.
-          </p>
+    <Section
+      id="default"
+      layout="aside"
+      title="How likely a dealer default is"
+      reading={data.defaultModel.description}
+      side={
+        <div className="counterparty-side">
+          <Switch
+            legend="Default intensity"
+            value={preset.key}
+            onChange={setPresetKey}
+            options={presets.map((p) => ({ value: p.key, label: p.label.replace(/ default intensity$/, "") }))}
+          />
+          <Metric
+            label="Target chance that a dealer defaults within 30 business days"
+            figure={preset.horizonDefaultProbability}
+            tone="plain"
+            tally={1000}
+            note={
+              <>
+                {preset.comparison} Yearly intensity <Num figure={preset.annualIntensity} />.
+              </>
+            }
+          />
+          <Note lead="Set, not observed">
+            Intensities are synthetic and match no dealer. Losses cover the fund&apos;s book only, at a recovery of{" "}
+            <Num figure={data.defaultModel.recoveryRate} />.
+          </Note>
         </div>
-        <p className="mb-small counterparty__pd-note">{data.defaultModel.dependence}</p>
-      </div>
+      }
+    >
+      <div className="counterparty-default">
+        <IntervalCompare
+          title={`Defaults sampled, ${shortName.toLowerCase()} intensity`}
+          reading="Share of trials in which each dealer defaulted within the 30 days, by dependence setting, against the target."
+          rows={sampled.flatMap((r) =>
+            data.dealers.map((d, i) => ({
+              key: `${r.key}-${d.key}`,
+              label: `${d.label}, setting ${settingShort(r.setting.label)}`,
+              figure: r.byDealer[i] ?? { value: null, unit: "share" as const, status: "not_computed" as const, source: { file: "", field: "" } },
+            })),
+          )}
+          reference={{ value: preset.horizonDefaultProbability.value ?? 0, label: "Target" }}
+          axisTitle="Trials with a dealer default, %"
+          note={data.defaultModel.dependence}
+        />
 
-      <SmallMultiples
-        label="Defaults sampled by dealer"
-        minWidth={520}
-        items={dealers.map((d, i) => ({
-          key: d.key,
-          content: (
-            <IntervalDotPlot
-              title={`${d.label}: share of trials with a default`}
-              reading="Each row is a dependence setting; the marker is the share of trials in which the dealer defaulted within the horizon, with the exact 95% interval."
-              xLabel="Share of trials with a default, %"
-              xMax={sampledMax}
-              rows={sampled.map((r) => ({
-                key: `${r.key}-${d.key}`,
-                label: shortSetting(r.setting.label),
-                figure: r.byDealer[i] ?? { value: null, unit: "share", status: "not_computed", source: { file: "", field: "" } },
-              }))}
-            />
-          ),
-        }))}
-      />
-
-      <h3 className="mb-h3 counterparty__sub">Expected credit loss over the horizon</h3>
-      <p className="mb-small counterparty__basis">{data.notes.creditLoss}</p>
-      <SmallMultiples
-        label="Expected credit loss by dealer"
-        minWidth={480}
-        items={dealers.map((d, i) => {
-          const series: SettingSeries[] = [
-            {
-              key: "after",
-              label: "After collateral",
-              dash: "none",
-              marker: "square",
-              points: losses.flatMap((r) => {
-                const f = r.byDealer[i]?.after;
-                return f ? [{ x: settingValue(r.setting.key), xLabel: xLabelOf(r.setting.label), figure: f }] : [];
-              }),
-            },
-            {
-              key: "before",
-              label: "Before collateral",
-              dash: "6 4",
-              marker: "ring",
-              points: losses.flatMap((r) => {
-                const f = r.byDealer[i]?.before;
-                return f ? [{ x: settingValue(r.setting.key), xLabel: xLabelOf(r.setting.label), figure: f }] : [];
-              }),
-            },
-          ];
-          const rows = losses.map((r) => ({
-            key: r.key,
-            setting: r.setting.label,
-            after: r.byDealer[i]?.after,
-            before: r.byDealer[i]?.before,
-          }));
-          return {
-            key: d.key,
-            content: (
+        <div className="counterparty-pair">
+          {data.dealers.map((d, i) => {
+            const series: SettingSeries[] = [
+              {
+                key: "after",
+                label: "After collateral",
+                short: "After",
+                dash: "none",
+                marker: "square",
+                points: Object.fromEntries(losses.map((r) => [r.setting.key, r.byDealer[i]?.after])),
+              },
+              {
+                key: "before",
+                label: "Before collateral",
+                short: "Before",
+                dash: "6 4",
+                marker: "ring",
+                points: Object.fromEntries(losses.map((r) => [r.setting.key, r.byDealer[i]?.before])),
+              },
+            ];
+            return (
               <SettingChart
+                key={d.key}
                 title={`${d.label}: expected credit loss`}
-                reading="Expected credit loss over the horizon at each dependence setting, after and before collateral; whiskers show the range across calibration sets."
+                reading="Expected loss over 30 days at each dependence setting; whiskers span ten alternative calibrations."
+                settings={settings}
                 series={series}
-                yLabel="USD millions"
-                yMax={lossMax}
-                yFormat={(v) => formatValue(v, "usd_m", { bare: true, digits: v === 0 ? 0 : lossDigits })}
-                intervalLabel="range across calibration sets"
-                table={
-                  <DataTable
-                    caption={`${d.label}, expected credit loss by dependence setting`}
-                    hideCaption
-                    rowKey="key"
-                    columns={[
-                      { key: "setting", header: "Dependence setting" },
-                      {
-                        key: "after",
-                        header: "After collateral",
-                        align: "right",
-                        render: (row) =>
-                          row.after ? <Num figure={row.after} digits={usdDigits(row.after.value)} interval intervalLabel="range across calibration sets" /> : null,
-                      },
-                      {
-                        key: "before",
-                        header: "Before collateral",
-                        align: "right",
-                        render: (row) =>
-                          row.before ? <Num figure={row.before} digits={usdDigits(row.before.value)} interval intervalLabel="range across calibration sets" /> : null,
-                      },
-                    ]}
-                    rows={rows}
-                  />
-                }
+                yTitle="USD millions"
+                tick={(v) => formatValue(v, "usd_m", { bare: true, digits: v === 0 ? 0 : digits })}
+                digits={Math.max(digits, usdDigits(lossMax / 100))}
+                intervalLabel="range across ten calibrations"
+                readoutInterval={false}
+                selectedKey={settingKey}
+                onSelect={setSettingKey}
+                exact={{
+                  caption: `${d.label}, expected credit loss by dependence setting, ${preset.label.toLowerCase()}`,
+                  columns: [
+                    { key: "setting", header: "Dependence setting" },
+                    { key: "after", header: "After collateral", align: "right", num: { digits: usdDigits(lossMax / 100), interval: true } },
+                    { key: "before", header: "Before collateral", align: "right", num: { digits: usdDigits(lossMax / 100), interval: true } },
+                  ],
+                  rows: losses.map((r) => ({ setting: trueMinus(r.setting.label), after: r.byDealer[i]?.after, before: r.byDealer[i]?.before })),
+                }}
               />
-            ),
-          };
-        })}
-      />
-      <Notice title="Limit">
-        Default intensities are set, not observed for any dealer. Credit losses cover the fund's book only, with no further market move at the default.
-      </Notice>
-    </div>
+            );
+          })}
+        </div>
+        <p className="counterparty-basis">{data.notes.creditLoss}</p>
+      </div>
+    </Section>
   );
 }

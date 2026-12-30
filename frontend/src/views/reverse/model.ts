@@ -1,11 +1,11 @@
 /*
-  Reverse stress view: mapping from dataset keys to the shared selection slugs, and the layout
-  of the funding-point map. Keys are used for lookups only; the page shows labels.
+  Reverse stress: mapping from dataset keys to the shared selection slugs, and small lookups.
+  Keys are used for lookups only; the page shows labels.
 */
 import type { Selection } from "../../app/selection";
-import type { FundKey, PolicyKey } from "../../ui";
 import type { Figure } from "../../data/core";
 import type { Coverage, FrontierPoint, OutcomeKey, ReverseData, SearchResult } from "../../data/reverse";
+import type { FundKey, PolicyKey } from "../../ui";
 
 /** Dataset fund keys by shared fund slug. */
 export const FUND_KEY: Record<FundKey, string> = {
@@ -26,32 +26,42 @@ export const POLICY_KEY: Record<PolicyKey, string> = {
   optimising: "rolling_horizon",
 };
 
+export const POLICY_ORDER: PolicyKey[] = ["never-sells", "waterfall", "buffer", "borrowed-buffer", "optimising"];
+
+export const slugOfPolicy = (key: string): PolicyKey | undefined => POLICY_ORDER.find((p) => POLICY_KEY[p] === key);
+
 /** Phasing searched across every funding point of the reference fund. */
 export const FRONTIER_RAMP = "5";
 
-/** How one result is drawn. Every kind has a distinct shape or pattern, not only a colour. */
-export type CellKind = "severity" | "flat" | "negligible" | "unconverged" | "none-found" | "not-computed";
+/** Severity cut points of the map's ramp steps 1 to 4 (the BreakingMap default). */
+export const BINS: [number, number, number] = [2, 4, 6];
 
-export function kindOf(outcome: OutcomeKey | undefined): CellKind {
-  switch (outcome) {
-    case "failure_found":
-      return "severity";
-    case "flat_path_failure":
-      return "flat";
-    case "numerical_only":
-      return "negligible";
-    case "unconverged":
-      return "unconverged";
-    case "no_failure_found":
-      return "none-found";
-    default:
-      return "not-computed";
-  }
+export type Kind = OutcomeKey | "missing";
+
+export function kindOf(result: SearchResult | undefined): Kind {
+  return result ? result.outcome.key : "missing";
 }
 
-export const KIND_ORDER: CellKind[] = ["severity", "flat", "negligible", "unconverged", "none-found", "not-computed"];
+/** Ramp step 1 (most fragile) to 4 for a found failure. */
+export function stepOf(severity: number): 1 | 2 | 3 | 4 {
+  if (severity < BINS[0]) return 1;
+  if (severity < BINS[1]) return 2;
+  if (severity < BINS[2]) return 3;
+  return 4;
+}
 
-/** Is the lattice-wide map published for this policy (reference fund, five-day phasing)? */
+/** Short words for one outcome, for small cells. */
+export const SHORT: Record<Kind, string> = {
+  failure_found: "Failure found",
+  flat_path_failure: "Fails with no shock",
+  numerical_only: "Negligible failure",
+  unconverged: "Not settled",
+  no_failure_found: "None found",
+  not_computed: "Not computed",
+  missing: "Not computed",
+};
+
+/** Is the map of every funding point published for this policy? */
 export function hasFrontier(data: ReverseData, policy: PolicyKey): boolean {
   return data.frontier.policies.some((p) => p.key === POLICY_KEY[policy]);
 }
@@ -64,74 +74,24 @@ export function coverageFor(data: ReverseData, fund: string, policy: string, ram
   return data.coverage.find((c) => c.fund.key === fund && c.policy.key === policy && c.ramp.key === ramp);
 }
 
-export function resultAt(point: FrontierPoint, policy: PolicyKey): SearchResult | undefined {
-  return point.results[POLICY_KEY[policy]];
+/** Index of a funding term in the point's level list. */
+export function coordIndex(data: ReverseData, key: string): number {
+  return data.fundingCoordinates.findIndex((c) => c.key === key);
 }
 
-/* ---- Map layout ---------------------------------------------------------------------- */
-
-/** Coordinates on the rows (outer, inner) and on the columns (outer to inner). */
-const ROW_COORDS = ["overnight_rollover", "repo_haircut"];
-const COL_COORDS = ["standby_limit", "uncommitted_availability", "term_renewal", "ia_multiplier"];
-/** Ordered from the most generous level to the harshest, so harsher terms lie down and right. */
-const REVERSED = new Set(["standby_limit"]);
-
-export type Level = { key: string; label: string };
-export type Tier = { coord: number; label: string; levels: Level[] };
-
-export type MapLayout = {
-  rowTiers: Tier[];
-  colTiers: Tier[];
-  /** Level index per row tier for each row, and per column tier for each column. */
-  rows: number[][];
-  cols: number[][];
-  /** Point at (row, column). */
-  at: (row: number, col: number) => FrontierPoint | undefined;
-  /** Row and column of a point key. */
-  position: Map<string, [number, number]>;
-};
-
-function product(sizes: number[]): number[][] {
-  return sizes.reduce<number[][]>((acc, n) => acc.flatMap((prefix) => Array.from({ length: n }, (_, i) => [...prefix, i])), [[]]);
-}
-
-export function buildLayout(data: ReverseData): MapLayout {
-  const coords = data.fundingCoordinates;
-  const tier = (key: string): Tier => {
-    const coord = coords.findIndex((c) => c.key === key);
-    const c = coords[coord];
-    const levels = c.levels.map((l) => ({ key: l.key, label: l.label }));
-    return { coord, label: c.label, levels: REVERSED.has(key) ? [...levels].reverse() : levels };
-  };
-  const rowTiers = ROW_COORDS.map(tier);
-  const colTiers = COL_COORDS.map(tier);
-  const rows = product(rowTiers.map((t) => t.levels.length));
-  const cols = product(colTiers.map((t) => t.levels.length));
-
-  const byLevels = new Map(data.frontier.points.map((p) => [p.levels.join("|"), p]));
-  const grid: (FrontierPoint | undefined)[][] = rows.map((r) =>
-    cols.map((c) => {
-      const levels = coords.map(() => "");
-      rowTiers.forEach((t, k) => (levels[t.coord] = t.levels[r[k]].key));
-      colTiers.forEach((t, k) => (levels[t.coord] = t.levels[c[k]].key));
-      return byLevels.get(levels.join("|"));
-    }),
-  );
-  const position = new Map<string, [number, number]>();
-  grid.forEach((row, i) => row.forEach((p, j) => p && position.set(p.key, [i, j])));
-  return { rowTiers, colTiers, rows, cols, at: (i, j) => grid[i]?.[j], position };
-}
-
-/** The named point for a funding regime slug, with no standby facility. */
-export function namedPoint(data: ReverseData, regime: string): FrontierPoint | undefined {
-  const standby = data.fundingCoordinates.findIndex((c) => c.key === "standby_limit");
-  return data.frontier.points.find((p) => p.named?.key === regime && Number(p.levels[standby]) === 0);
-}
-
-/** Terms of a point in coordinate order, as label and level label. */
+/** Terms of a point in coordinate order: term name, level words and the level figure. */
 export function termsOf(data: ReverseData, point: FrontierPoint): { key: string; term: string; level: string; figure?: Figure }[] {
   return data.fundingCoordinates.map((c, k) => {
     const level = c.levels.find((l) => l.key === point.levels[k]);
     return { key: c.key, term: c.label, level: level?.label ?? "", figure: level?.value };
   });
 }
+
+/** Of the points whose day-by-day failure path is published for this policy, the one with the smallest shock. */
+export function replayPoint(data: ReverseData, policyKey: string): FrontierPoint | undefined {
+  const withPath = data.frontier.points.filter((p) => p.results[policyKey]?.replay);
+  return withPath.sort((a, b) => (a.results[policyKey]?.severity?.value ?? 0) - (b.results[policyKey]?.severity?.value ?? 0))[0];
+}
+
+/** USD millions with enough decimals to show a small shortfall. */
+export const usdDigits = (v: number | null | undefined) => (v !== null && v !== undefined && Math.abs(v) < 0.1 ? 4 : 2);
