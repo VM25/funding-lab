@@ -3,8 +3,13 @@
   "excluded": [
     "release/manifest.json"
   ],
-  "file_count": 1567,
+  "file_count": 1569,
   "files": [
+    {
+      "bytes": 319661,
+      "path": ".github/marginbound.png",
+      "sha256": "b573dd9c53b14392a5a1fd7687ca153b638d6c56ffd914dfe1c9f3667e34649b"
+    },
     {
       "bytes": 534,
       "path": ".github/workflows/ci.yml",
@@ -19,6 +24,11 @@
       "bytes": 5,
       "path": ".python-version",
       "sha256": "7b55f8e67b5623c4bef3fa691288da9437d79d3aba156de48d481db32ac7d16d"
+    },
+    {
+      "bytes": 7294,
+      "path": "README.md",
+      "sha256": "f75e3e25d8dd6b0c635f179efd68cac203188c288e492e01d8215c44e316e1b9"
     },
     {
       "bytes": 27667,
@@ -7858,6 +7868,6 @@
   },
   "requires_python": ">=3.12",
   "schema_version": 1,
-  "total_bytes": 124680655,
-  "tree_sha256": "dd897fac9bc144ba49292749e1024a5881acf4ad14cffdbff827ee0138f8631d"
+  "total_bytes": 125007610,
+  "tree_sha256": "7dd5d873b9aebc85c422f28746aee66257374a16e48c9d10ddc86b75d389cb37"
 }
