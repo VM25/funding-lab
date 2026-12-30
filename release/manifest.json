@@ -1,9 +1,9 @@
 {
-  "code_digest": "e20938702a9070b7b8069b0b666b2a0ef6a731cf2603e3ad46ae159e80d7a72b",
+  "code_digest": "1ceea68f50a3439ac76b30e3c828ea8bfccfe8ac82544218b8e4d63d241dca5a",
   "excluded": [
     "release/manifest.json"
   ],
-  "file_count": 1382,
+  "file_count": 1567,
   "files": [
     {
       "bytes": 534,
@@ -11,9 +11,9 @@
       "sha256": "936e8f3e542a1ac2a0f2ffcb05c8d13f6a670d82bcf885be7d39c418fe13570b"
     },
     {
-      "bytes": 386,
+      "bytes": 532,
       "path": ".gitignore",
-      "sha256": "12dc0f7a917fe827994d727d4e0c46ac0e532c999f9d593d9696659454f1c4c0"
+      "sha256": "927c7912cd1f6d6e8ffc6b74abbc668a90d130dd22f75e6a4a6490ca736f1365"
     },
     {
       "bytes": 5,
@@ -5171,6 +5171,891 @@
       "sha256": "f633e4c8b62f3b0f1b5aa9aa962fcd8d088374ca83680b3d8d714d6605d3ce1f"
     },
     {
+      "bytes": 491,
+      "path": "frontend/index.html",
+      "sha256": "36bbf04484255a153fb0c4a9474a48b1ec20d35ce07cb9be395bdbc039407da8"
+    },
+    {
+      "bytes": 76771,
+      "path": "frontend/package-lock.json",
+      "sha256": "62bcd1e6854ecf24d5662bedc3368a199421127ce11d66a97c1f8954420acc13"
+    },
+    {
+      "bytes": 1232,
+      "path": "frontend/package.json",
+      "sha256": "8fc5977b54696d285e7699b2aa5b87e86e02934aef30f544a10a28be01c35f1f"
+    },
+    {
+      "bytes": 661,
+      "path": "frontend/playwright.config.ts",
+      "sha256": "805f9101f7e5ad9eb8256e3199df3b41cd5a8fd62106748e20e2e5d52083ad82"
+    },
+    {
+      "bytes": 21,
+      "path": "frontend/public/_redirects",
+      "sha256": "49dbab673306115d5745c7a868b43085e54fa63cccd39a2b5b58f9491ce6f941"
+    },
+    {
+      "bytes": 428959,
+      "path": "frontend/public/data/collateral.json",
+      "sha256": "34a14b6baac5fecd914c564bbaaa07920f8e8134fa17e8d015df1195df82e4b0"
+    },
+    {
+      "bytes": 306761,
+      "path": "frontend/public/data/counterparty-exposure.json",
+      "sha256": "655821118c323162316032577e6c7c6181119e5372e840b7a4ce50ae243a9672"
+    },
+    {
+      "bytes": 250114,
+      "path": "frontend/public/data/counterparty.json",
+      "sha256": "11303bc9eabf4a0b91767d2b730b656989ecd8fa2c45413f4b5d6d9dd65ec66e"
+    },
+    {
+      "bytes": 411752,
+      "path": "frontend/public/data/funding.json",
+      "sha256": "0796ad478198a1c79779058c67345caca24f4392fa4c60475ef70cf1797d4cf6"
+    },
+    {
+      "bytes": 200516,
+      "path": "frontend/public/data/institution.json",
+      "sha256": "65bc44cc13a684c150dfb15a93f411893fac77c23045924a962d75e57ab0dd42"
+    },
+    {
+      "bytes": 16563,
+      "path": "frontend/public/data/meta.json",
+      "sha256": "e673bec133b2677e3154d81f692e336fcf3f20a44724e884b141bc0a7a561c97"
+    },
+    {
+      "bytes": 26484,
+      "path": "frontend/public/data/methodology.json",
+      "sha256": "2c7e7d8f44ef591cd88b99c86d58b9ed50a81e75a8fb64b81864ccd34b42e7f8"
+    },
+    {
+      "bytes": 458248,
+      "path": "frontend/public/data/reverse.json",
+      "sha256": "2aad62354112de2160b60ff357d1e91166d1c23a54bdef44b9c82c7b7388a823"
+    },
+    {
+      "bytes": 323559,
+      "path": "frontend/public/data/stress-catalogue.json",
+      "sha256": "1bc2d72dbb8ec876babe9d1711df283cb4f56d4c3ba902abff3fb9caacd5fdf8"
+    },
+    {
+      "bytes": 269392,
+      "path": "frontend/public/data/stress-differences.json",
+      "sha256": "d2a7b9847578bc4c15e078f8ea9c041004367f4db2fc5e4f03b1f1fe5968783d"
+    },
+    {
+      "bytes": 325191,
+      "path": "frontend/public/data/stress-outcomes.json",
+      "sha256": "e3e023db810f27e06c858c024f1335de0a61aecf05697676fa446133b3733a0f"
+    },
+    {
+      "bytes": 180285,
+      "path": "frontend/public/data/stress-scenarios.json",
+      "sha256": "3a2fa8609e08cefa05c99391370b9e029053b94aabeb634901fb11b31283f68f"
+    },
+    {
+      "bytes": 386361,
+      "path": "frontend/public/data/stress.json",
+      "sha256": "7dc259d68845bf303626fcb6adea27eec0d20813cce2071830521821ef2b8812"
+    },
+    {
+      "bytes": 528,
+      "path": "frontend/public/favicon.svg",
+      "sha256": "76c3541b85cb82c4ce777fdd31b284a015471d076a22cdd8a6ba3795323fd8bd"
+    },
+    {
+      "bytes": 1623,
+      "path": "frontend/src/app/ErrorBoundary.tsx",
+      "sha256": "d4db584064f96738e4db318e7381519e10794d60e96a3452357e7119137b2e9d"
+    },
+    {
+      "bytes": 4605,
+      "path": "frontend/src/app/Layout.tsx",
+      "sha256": "7b50538e479efc00a0238cba5a781e640273e69a7d79554c4b85e6dd58852386"
+    },
+    {
+      "bytes": 651,
+      "path": "frontend/src/app/Mark.tsx",
+      "sha256": "2f0a8a41067685e2be33eb25befdb09081e79f3bdcb68c8b4f06c8d72d65506c"
+    },
+    {
+      "bytes": 1412,
+      "path": "frontend/src/app/routes.tsx",
+      "sha256": "f41362679191d7fa476c2585acf6bc8b98ee9ad5bf6c34ec3b2f716fc732dd0e"
+    },
+    {
+      "bytes": 11098,
+      "path": "frontend/src/app/selection.tsx",
+      "sha256": "f34ba845c703e1a945ad7e56b6693a5e11013a610992ffc8753315ee2bb69b80"
+    },
+    {
+      "bytes": 1441,
+      "path": "frontend/src/app/site.ts",
+      "sha256": "e4b196173bd072c1364fd541e14a71d707333b7d3f5beb7fc2e2df8ee8f04ca7"
+    },
+    {
+      "bytes": 4917,
+      "path": "frontend/src/charts/Axis.tsx",
+      "sha256": "ad9297f1166ebe5f806a6dd5f3351d5631d3d9418a5d537cf3b6a27444869857"
+    },
+    {
+      "bytes": 22622,
+      "path": "frontend/src/charts/BreakingMap.tsx",
+      "sha256": "fbdb21f35a50256fadba7771f1016f5d46ffc8cc5078dbe1f7d50f0c1b89b166"
+    },
+    {
+      "bytes": 17697,
+      "path": "frontend/src/charts/ChangeBars.tsx",
+      "sha256": "b18873992271819f39014b5ed09e13e74080cdca52d6c60ef8d4024023fd83c2"
+    },
+    {
+      "bytes": 8278,
+      "path": "frontend/src/charts/ChartFrame.tsx",
+      "sha256": "141bf6de06159ffda37a225a6e6aa08ceffb056a6185c9b118f576b6d56551ab"
+    },
+    {
+      "bytes": 15298,
+      "path": "frontend/src/charts/DayClock.tsx",
+      "sha256": "bc7d9890ae3b93d293c28541cf3d87018703f1fd6fb50d6d94de10e980e58b67"
+    },
+    {
+      "bytes": 18089,
+      "path": "frontend/src/charts/Distribution.tsx",
+      "sha256": "5e7a663e76d28130412b7cbd7122691a0068b329e7400217b88a2cc48422a4e9"
+    },
+    {
+      "bytes": 16837,
+      "path": "frontend/src/charts/Dumbbell.tsx",
+      "sha256": "be0c1f659c0e49f3754bde5d0aeba514f3144225339edf880d5e3bef1e418d80"
+    },
+    {
+      "bytes": 4047,
+      "path": "frontend/src/charts/ExactFigures.tsx",
+      "sha256": "7258d5630970655c1ebc83e7a1021576ecb05daf29153073254ca23b3db0e8a6"
+    },
+    {
+      "bytes": 11351,
+      "path": "frontend/src/charts/ExposureFan.tsx",
+      "sha256": "3db9ca9e5ae0b40c6fd7146b9a5fae84d60428c567db7f5fe751420d4a172748"
+    },
+    {
+      "bytes": 15566,
+      "path": "frontend/src/charts/IntervalCompare.tsx",
+      "sha256": "557e335aad640ad987220c4e0ded0c548e1111e9e8a4ee92cff012b160b1f82e"
+    },
+    {
+      "bytes": 11830,
+      "path": "frontend/src/charts/Inventory.tsx",
+      "sha256": "2c8b07ec1e2e2fdbdfb27adb35d7df21ea7a26bd21ebf57d64ee8c02d23d51dc"
+    },
+    {
+      "bytes": 14807,
+      "path": "frontend/src/charts/LeverBars.tsx",
+      "sha256": "76f1ccfd34614b86f85fb84847997b5c7f652e576dc060f43bc6d72b44a24a42"
+    },
+    {
+      "bytes": 15944,
+      "path": "frontend/src/charts/PathLines.tsx",
+      "sha256": "75e8b63c5fe3a4d7e30f333273015a1aba31bb38928a53ea701098313a08c79a"
+    },
+    {
+      "bytes": 19280,
+      "path": "frontend/src/charts/Runway.tsx",
+      "sha256": "576f54e5f910b17208329e0e6287d8f8efb3be61d6d035ed048dd42bea07353b"
+    },
+    {
+      "bytes": 5252,
+      "path": "frontend/src/charts/ShockCompass.tsx",
+      "sha256": "cab854715bd4a9d7b0ab08d8a69781fbb2d0463325f5457d9207157e0447f3c8"
+    },
+    {
+      "bytes": 16582,
+      "path": "frontend/src/charts/SurvivalCurves.tsx",
+      "sha256": "d00644cefdfda12600dd14cb6a4ac65d99c31698ca28871b39f260d060d37843"
+    },
+    {
+      "bytes": 1168,
+      "path": "frontend/src/charts/Toggle.tsx",
+      "sha256": "4c9dde9adc31184619a126c660029f23c4f2ef84427ddea94e4ef53f4848aad8"
+    },
+    {
+      "bytes": 18349,
+      "path": "frontend/src/charts/TrialField.tsx",
+      "sha256": "576868a9cca89dba777c9987eb8601afdf78693804c66ed12a1c9361c052a733"
+    },
+    {
+      "bytes": 20244,
+      "path": "frontend/src/charts/charts.css",
+      "sha256": "e16c22cb5bc22efeff999e3cacd813fed61f44315b0d7870a655bfa88786db64"
+    },
+    {
+      "bytes": 2144,
+      "path": "frontend/src/charts/gloss.ts",
+      "sha256": "899e671bf518336a56f32c334ce6fdd010f7e15781ce5abb121263e0bb7e76ec"
+    },
+    {
+      "bytes": 4692,
+      "path": "frontend/src/charts/glyphs.tsx",
+      "sha256": "a05ca77b926311d5799accbbae9bd8c53cb6a8c0f53d2f316608b847df4fe410"
+    },
+    {
+      "bytes": 2306,
+      "path": "frontend/src/charts/index.ts",
+      "sha256": "2cd2f0dbb9b7f52fb097b04f2cd343502d0ab2dfd35ced3426457c2f3f5eeb44"
+    },
+    {
+      "bytes": 6503,
+      "path": "frontend/src/charts/interaction.ts",
+      "sha256": "f98a6d5ca2a4ff17342e5cbf35543ebfda16477314be90d12ec25a7b2d08150d"
+    },
+    {
+      "bytes": 3080,
+      "path": "frontend/src/charts/num.tsx",
+      "sha256": "c00c4342daf9ca6cf495070851c92323c0a86777c87cac7e57fc979501a015cc"
+    },
+    {
+      "bytes": 3753,
+      "path": "frontend/src/charts/scales.ts",
+      "sha256": "6692899fedba581fc8e4fff95ee65ac21c728df9467849bd1717d10461a50ad3"
+    },
+    {
+      "bytes": 2960,
+      "path": "frontend/src/charts/series.ts",
+      "sha256": "3a775d6021b06bfac7d6c3bde35e8b65dd480ecb9663c76fefdf167d5df3d39b"
+    },
+    {
+      "bytes": 3912,
+      "path": "frontend/src/charts/theme.ts",
+      "sha256": "3367c4ddcf7f047bc1e251c818ffd9dad11138ea1d01450d9424bc8a5ebe4e7e"
+    },
+    {
+      "bytes": 5493,
+      "path": "frontend/src/data/collateral.ts",
+      "sha256": "5fcb1dffdcb8041454c25be4e54b2db0cbf78642e6b7b04d9bb4bb400d0807e8"
+    },
+    {
+      "bytes": 2052,
+      "path": "frontend/src/data/core.ts",
+      "sha256": "c699fc24fd04a739572a090c6c00652a64499eef32eb85cfc084cb012ede9523"
+    },
+    {
+      "bytes": 1750,
+      "path": "frontend/src/data/counterparty-exposure.ts",
+      "sha256": "63a5ada5e2e22b72257a2dcc3acad76f07a041c3e8acd4b87c23ac8cb0ec304f"
+    },
+    {
+      "bytes": 5609,
+      "path": "frontend/src/data/counterparty.ts",
+      "sha256": "8634efe6df25f9d26f80e699a5571fd4f0d825e16ee4f23cd1ac880e915e9d93"
+    },
+    {
+      "bytes": 10155,
+      "path": "frontend/src/data/funding.ts",
+      "sha256": "caf700d63270787a7288fb47ad72241ff2c2fa5ed0d703f1c237633c1d8b03c9"
+    },
+    {
+      "bytes": 8770,
+      "path": "frontend/src/data/institution.ts",
+      "sha256": "33055dba1c1e2acaddc0c3f7a1939650efce81934644b1fc50b8e72611510cb8"
+    },
+    {
+      "bytes": 3516,
+      "path": "frontend/src/data/meta.ts",
+      "sha256": "7d5f317cf21141914a9570479bb230ceca3c4a2eef8fb42dbbd16ec83dde83c7"
+    },
+    {
+      "bytes": 2272,
+      "path": "frontend/src/data/methodology.ts",
+      "sha256": "cc7dfd991aa463b716ff8e4c642d774923c3200955ac9ec76212d1a682c2b940"
+    },
+    {
+      "bytes": 10484,
+      "path": "frontend/src/data/reverse.ts",
+      "sha256": "afe051d07b887a45bae28f2535a11fc1b7e14c55d6c141fd3671ea237b4dc702"
+    },
+    {
+      "bytes": 742,
+      "path": "frontend/src/data/stress-catalogue.ts",
+      "sha256": "f36aa473216f28aa812b0d8f3a79b99eaeaec588799c33eefd39d3c98670d7df"
+    },
+    {
+      "bytes": 2450,
+      "path": "frontend/src/data/stress-differences.ts",
+      "sha256": "baf6eaa8c6b15de093402a5ee2f129ffbfd264ec5caa5f46923e55f48271de3d"
+    },
+    {
+      "bytes": 2173,
+      "path": "frontend/src/data/stress-outcomes.ts",
+      "sha256": "f57070797a5bfb4c0d0be613c61751d5f6dcd236fade997d85d5712935474b2a"
+    },
+    {
+      "bytes": 3671,
+      "path": "frontend/src/data/stress-scenarios.ts",
+      "sha256": "d2675693e246a56fe21662adcd00f3321a0f436199003ae39267016cf5986257"
+    },
+    {
+      "bytes": 5340,
+      "path": "frontend/src/data/stress.ts",
+      "sha256": "1192ce1c0340398018f97ed473f26088c475696559f938dc2602bfe6666c156a"
+    },
+    {
+      "bytes": 513,
+      "path": "frontend/src/main.tsx",
+      "sha256": "b7507a3aabdccb9eae17fdbc0f76aad754f32b06bd4aae0409d01debb407fe8d"
+    },
+    {
+      "bytes": 10351,
+      "path": "frontend/src/styles/base.css",
+      "sha256": "d026791aa5a6b86d2289942a0af65e8fe45b8012bfeff5fdf73a22a420c96928"
+    },
+    {
+      "bytes": 5211,
+      "path": "frontend/src/styles/tokens.css",
+      "sha256": "fa8f760d2a2e4671aa8ef13715e77cde592b73a932fe9420954b007584ef6e60"
+    },
+    {
+      "bytes": 2089,
+      "path": "frontend/src/ui/Button.tsx",
+      "sha256": "23481d6d33ab4005809f4bd867062168a561a0a0e5d5ff562da48f555c1eb4e9"
+    },
+    {
+      "bytes": 4042,
+      "path": "frontend/src/ui/DataTable.tsx",
+      "sha256": "156f7a6452e63a304b57d7e542202c9f55ab33ec55eba5966bbe8a6121d76693"
+    },
+    {
+      "bytes": 1260,
+      "path": "frontend/src/ui/Disclosure.tsx",
+      "sha256": "653a7fd597096e2189c045c3e5d108c4de37490c4dc22e3466dcf568f39e3934"
+    },
+    {
+      "bytes": 7929,
+      "path": "frontend/src/ui/Metric.tsx",
+      "sha256": "40a687e5f3130a11737da6c6d1e82b7fc33ddc5fef13fe86a2f754b43556fdc7"
+    },
+    {
+      "bytes": 947,
+      "path": "frontend/src/ui/Note.tsx",
+      "sha256": "d190f1f5c7ef96df0d869654c3d2af8c8a7e31022d56108bf3654af2e242a1d2"
+    },
+    {
+      "bytes": 6137,
+      "path": "frontend/src/ui/Num.tsx",
+      "sha256": "f1d8c490d23d1abea0572eb9bf263f0a10563706d6357984ee4fcd162b4146ad"
+    },
+    {
+      "bytes": 2681,
+      "path": "frontend/src/ui/Opening.tsx",
+      "sha256": "7093d43c8ff860cc4d7f871f60fd7f76e7b5c0ea47a6064296cac21c25cdcb50"
+    },
+    {
+      "bytes": 1635,
+      "path": "frontend/src/ui/Pick.tsx",
+      "sha256": "b37f1c62859fa224861030d97c4a8e6731af030f66ae0b47abfa304d9c89455d"
+    },
+    {
+      "bytes": 2090,
+      "path": "frontend/src/ui/Reveal.tsx",
+      "sha256": "e777315242ca08b73154bd235e0d4e25e5466a1a06b930e9f27b58c6a78dd923"
+    },
+    {
+      "bytes": 7960,
+      "path": "frontend/src/ui/Scrubber.tsx",
+      "sha256": "4df30db7a03ab591c8e442500d700fe4780d5f0002458a6cc9dba09e9b87a95f"
+    },
+    {
+      "bytes": 2456,
+      "path": "frontend/src/ui/Section.tsx",
+      "sha256": "0a595c50affb140d29c45712dedf4909b30c3cb5d99cb709d7124092799fabe5"
+    },
+    {
+      "bytes": 4082,
+      "path": "frontend/src/ui/States.tsx",
+      "sha256": "d82dcf3d2b2bee6d4f4ff43b918916078f1a3679500bb369b3d32a299e600452"
+    },
+    {
+      "bytes": 493,
+      "path": "frontend/src/ui/Swatch.tsx",
+      "sha256": "08a302d16c6f5819b2a2fd470736c694563fb43aaf610ee4d202c2527e6d7307"
+    },
+    {
+      "bytes": 3250,
+      "path": "frontend/src/ui/Switch.tsx",
+      "sha256": "e1a5e088f2d38341dfb53a9c45c49e205e906e4cc3d7d501c38bdefbf03df2ef"
+    },
+    {
+      "bytes": 3573,
+      "path": "frontend/src/ui/Tally.tsx",
+      "sha256": "2de262027f5dd46e6f560e8c185e449a94393f0383ac7fda86dacb5eac2b58e5"
+    },
+    {
+      "bytes": 11566,
+      "path": "frontend/src/ui/USAGE.md",
+      "sha256": "98e8a04cfc278019444c1b428bb748c65010b66d1ea8578b0e6a0d5e7fded1e8"
+    },
+    {
+      "bytes": 5996,
+      "path": "frontend/src/ui/format.ts",
+      "sha256": "53a7bea841dfccc6a575ef002190c6b427e98ef08a8621efa526ad1ee433744e"
+    },
+    {
+      "bytes": 3862,
+      "path": "frontend/src/ui/gloss.ts",
+      "sha256": "5d51cf372729eda57c5e006a46448a9d59c00022bfe475e08e98bfc8380c8966"
+    },
+    {
+      "bytes": 1172,
+      "path": "frontend/src/ui/index.ts",
+      "sha256": "310e9944c9815dc74a60c72f13ef86498988775dc52801edbce6f60b27826681"
+    },
+    {
+      "bytes": 2701,
+      "path": "frontend/src/ui/labels.ts",
+      "sha256": "8cfc7fc62457c870ff57b06539f80dcea1e36a01c99b81893361da5ed2ddcfce"
+    },
+    {
+      "bytes": 2287,
+      "path": "frontend/src/ui/policy.ts",
+      "sha256": "a08ad403dee190b715d583ee25a655c1978f5f05c7fc965a88fcd11a1c873590"
+    },
+    {
+      "bytes": 21785,
+      "path": "frontend/src/ui/ui.css",
+      "sha256": "03edf8658fd8e836d6f76a420590da93e104d6b6ea5160091b3aa67d7a71eaf4"
+    },
+    {
+      "bytes": 3973,
+      "path": "frontend/src/views/collateral/Coverage.tsx",
+      "sha256": "c0637395bed88933e767a4fed5e25966e61b4c5905c16e144016f77c5ba0d138"
+    },
+    {
+      "bytes": 7766,
+      "path": "frontend/src/views/collateral/HaircutMatrix.tsx",
+      "sha256": "cb15e24a199ec1f3050d1e98c3c059e385a6856b85e85f2a453310a1fb0a2603"
+    },
+    {
+      "bytes": 5661,
+      "path": "frontend/src/views/collateral/PointFields.tsx",
+      "sha256": "5fbebefd0ef9e5f60e75e29a129ba79a5f4f851d4f751eb33e5d27bc892f6eda"
+    },
+    {
+      "bytes": 2433,
+      "path": "frontend/src/views/collateral/Recipes.tsx",
+      "sha256": "2fbca1751833c1bb417e2b959b79505fc466267385a1ab148940dc75b8e9531d"
+    },
+    {
+      "bytes": 18422,
+      "path": "frontend/src/views/collateral/collateral.css",
+      "sha256": "2fdb36883060ca412722858d74b4929532964b0577d0387e2dfabba58348c028"
+    },
+    {
+      "bytes": 4223,
+      "path": "frontend/src/views/collateral/data.ts",
+      "sha256": "d2d64200f5ecad12025bdd3807cfe43ec4856d18613610d36dd16d45a746ed94"
+    },
+    {
+      "bytes": 35184,
+      "path": "frontend/src/views/collateral/index.tsx",
+      "sha256": "a3a973cf1a98cdbed0a5aef52f4a5994beafe777f6636f7e0a650634e423cfa5"
+    },
+    {
+      "bytes": 2855,
+      "path": "frontend/src/views/counterparty/DealerStakes.tsx",
+      "sha256": "dbafb6c9981ed00c44125bbe2a753850daeca45b2fbb48dde977a571788eb7c0"
+    },
+    {
+      "bytes": 10109,
+      "path": "frontend/src/views/counterparty/DealersSection.tsx",
+      "sha256": "d69cfb3cbd1bc15479190d3b31cf69360a7fe68954df148161f76e548fe9a29c"
+    },
+    {
+      "bytes": 10512,
+      "path": "frontend/src/views/counterparty/DefaultEffectSection.tsx",
+      "sha256": "5e8796849230ab49ee8d1703caf35f0f020fd3f83eecd18b758550284bab6b5f"
+    },
+    {
+      "bytes": 6046,
+      "path": "frontend/src/views/counterparty/DefaultSection.tsx",
+      "sha256": "13572b49b16c8bf8cb379211d11d7d3d1ee6285b27fe3a23ae9fb24b948acd93"
+    },
+    {
+      "bytes": 4166,
+      "path": "frontend/src/views/counterparty/ExposureAnswer.tsx",
+      "sha256": "ef4fa9555a1b20d37980a00d76e039b1ba501bc818e09c670c4090471b7dbb3d"
+    },
+    {
+      "bytes": 11794,
+      "path": "frontend/src/views/counterparty/SettingChart.tsx",
+      "sha256": "22b0ddf5d85a037a25689ee10eb96dd18d29edaf27085dda9a87f88cfd8b5a42"
+    },
+    {
+      "bytes": 7428,
+      "path": "frontend/src/views/counterparty/WrongWaySection.tsx",
+      "sha256": "d603b55035a56252a9489c161298d5834960ad6c1c65dfb9feb72cf7dbbe0377"
+    },
+    {
+      "bytes": 13116,
+      "path": "frontend/src/views/counterparty/counterparty.css",
+      "sha256": "45ff97a0e7251c7e43d2204de0c294ff116a70df25d46a61403c9ee29f2a4fb5"
+    },
+    {
+      "bytes": 3510,
+      "path": "frontend/src/views/counterparty/figures.ts",
+      "sha256": "c2b1b9763d8758a5fc9d05502e53f7368e464e34f6b09df90b765870caacd489"
+    },
+    {
+      "bytes": 3240,
+      "path": "frontend/src/views/counterparty/index.tsx",
+      "sha256": "775778a4de3780918d861cda5984bb7f93bdecf6b564a099ca9acc3d662075b4"
+    },
+    {
+      "bytes": 955,
+      "path": "frontend/src/views/counterparty/keep.tsx",
+      "sha256": "9881e80640812063270523a56972010b47f48ff9716b10a1fcdd8a3636f8a3bc"
+    },
+    {
+      "bytes": 9789,
+      "path": "frontend/src/views/funding/DayView.tsx",
+      "sha256": "48b20acecf3a879f2df277c1e276194f5229aa6a0449dfc6a8a60157bea700f9"
+    },
+    {
+      "bytes": 13140,
+      "path": "frontend/src/views/funding/Drivers.tsx",
+      "sha256": "f41d66c7bedb22bbd82886d68364c1e74ace8d1efe0fdf9da1a6c47942761cbc"
+    },
+    {
+      "bytes": 5597,
+      "path": "frontend/src/views/funding/Regimes.tsx",
+      "sha256": "032e312bfdc6d1bf2b01e821810dad7159397a4c8a2dfbe60830ef5aef63075c"
+    },
+    {
+      "bytes": 8391,
+      "path": "frontend/src/views/funding/Terms.tsx",
+      "sha256": "9e66eb8e2ca7ac39092617da5d5d3ec976694082700ba36117de16c76a4ba1c4"
+    },
+    {
+      "bytes": 4725,
+      "path": "frontend/src/views/funding/Verdict.tsx",
+      "sha256": "62a9a5083c73a203224ee470ed4df39df33792ee3bd0448389b49454867bea44"
+    },
+    {
+      "bytes": 16406,
+      "path": "frontend/src/views/funding/funding.css",
+      "sha256": "ef77d25f92cbe8056bab2a2927a418f96fe310c954b4ad1c26623aaccced6e81"
+    },
+    {
+      "bytes": 4875,
+      "path": "frontend/src/views/funding/index.tsx",
+      "sha256": "b94ccfec852e194bb9efbc7c7af1775ee6815cffd00ac2065ccf135f5455b43c"
+    },
+    {
+      "bytes": 10563,
+      "path": "frontend/src/views/funding/model.ts",
+      "sha256": "bbdc968a30e65c85d78595896d02f8c9b669c68b728902dd43d244d0aff54ade"
+    },
+    {
+      "bytes": 3721,
+      "path": "frontend/src/views/methodology/Figured.tsx",
+      "sha256": "c8038917ea353d2c4ffce13c500eed7dcdecd84b1f1ede8136e7bb041335b026"
+    },
+    {
+      "bytes": 5287,
+      "path": "frontend/src/views/methodology/Register.tsx",
+      "sha256": "cd8054428bd8bedf316e8caf154b11c2d0522c87d3e6c275fa1e2e92a0d2072d"
+    },
+    {
+      "bytes": 5747,
+      "path": "frontend/src/views/methodology/TopicsChecking.tsx",
+      "sha256": "6080f66fed23ee8c5575227ea1f317d56742c212bd1fb44911424275853133fe"
+    },
+    {
+      "bytes": 10414,
+      "path": "frontend/src/views/methodology/TopicsReliability.tsx",
+      "sha256": "9690b593ab129b4dde9fcd179ec8262ccfd33f2781cb8248d985878bb2afc053"
+    },
+    {
+      "bytes": 18908,
+      "path": "frontend/src/views/methodology/TopicsStated.tsx",
+      "sha256": "7aa8561fae7fe35e0f7f9e7868fde9b43412666f01d2d3c74687cafa55aecb86"
+    },
+    {
+      "bytes": 8136,
+      "path": "frontend/src/views/methodology/TopicsTerms.tsx",
+      "sha256": "40ffd7a2c9344b4971ad32dd5122bdd6616707def5688e67227500c16517bd07"
+    },
+    {
+      "bytes": 8524,
+      "path": "frontend/src/views/methodology/copy.ts",
+      "sha256": "67c23c14b9536bf292b1f3e659f1fe0044dacedaa2c85601c237c4b9ab7daa2f"
+    },
+    {
+      "bytes": 10834,
+      "path": "frontend/src/views/methodology/index.tsx",
+      "sha256": "50f019f6b8ce367838cc53a5d749c0e2ca6bbc421e877edf2992d45b9978989f"
+    },
+    {
+      "bytes": 26459,
+      "path": "frontend/src/views/methodology/methodology.css",
+      "sha256": "d209e019e6a1cc1109df10a1455c3d79ee46f43d2e767624756e2c0803531e3f"
+    },
+    {
+      "bytes": 2244,
+      "path": "frontend/src/views/methodology/published.ts",
+      "sha256": "e1521336d3ed6503788037324662fa995f8e114ea5140686d05cbd14c8c91ec4"
+    },
+    {
+      "bytes": 662,
+      "path": "frontend/src/views/not-found/index.tsx",
+      "sha256": "99d27738af6531d0410eed84668d1065866d635eed733e8ae1ca565c4aa11d2d"
+    },
+    {
+      "bytes": 138,
+      "path": "frontend/src/views/not-found/not-found.css",
+      "sha256": "b6591db1f80dffcdc4fe196a337f4b46675adadd7a423269f0477762f5402c3d"
+    },
+    {
+      "bytes": 16703,
+      "path": "frontend/src/views/overview/Glance.tsx",
+      "sha256": "65451babeb5fda27899c03df6e708124c51689f43e0571ad7a38689767315e6a"
+    },
+    {
+      "bytes": 9426,
+      "path": "frontend/src/views/overview/Hero.tsx",
+      "sha256": "8e858fc2165ae221d613621fbee3541bb97df8c7431cd3c1505fe160d324977b"
+    },
+    {
+      "bytes": 10724,
+      "path": "frontend/src/views/overview/Incidence.tsx",
+      "sha256": "0600a8f5c3f57dd6158af43e237fe15448f469640f8475e95ff9639ac25a124a"
+    },
+    {
+      "bytes": 3624,
+      "path": "frontend/src/views/overview/Levers.tsx",
+      "sha256": "9988089bdba837f4a28da8fe8343e6af34729c0bb569f3a65b00ff10a231b360"
+    },
+    {
+      "bytes": 2231,
+      "path": "frontend/src/views/overview/Onward.tsx",
+      "sha256": "3044c4f1432add83e821d7c321af27acfe9e9f9d4f62becebc5c92544beff8c2"
+    },
+    {
+      "bytes": 12475,
+      "path": "frontend/src/views/overview/Solvency.tsx",
+      "sha256": "75054bc651d5ede40cd996fbc30e82a55c83679870c6f9c0c06cc9521d05b540"
+    },
+    {
+      "bytes": 7530,
+      "path": "frontend/src/views/overview/index.tsx",
+      "sha256": "c2ff948b677b1f7a55036acec8e917ea162ed83d3545d0e4980ed54b3dc6247f"
+    },
+    {
+      "bytes": 4806,
+      "path": "frontend/src/views/overview/model.ts",
+      "sha256": "37f778b0de099bc73427196285309f9b61e99c2f3a9eca2b9e127b736a2e128a"
+    },
+    {
+      "bytes": 11077,
+      "path": "frontend/src/views/overview/overview.css",
+      "sha256": "4d715c5e07a96a3df323e8aaa5bd5c21fa6b919bb38d27219b0e121116d8a123"
+    },
+    {
+      "bytes": 9460,
+      "path": "frontend/src/views/reverse/FailureReplay.tsx",
+      "sha256": "021e6129cf018bd50929e9f24fe3561966822157face4984736970e9c0adb0bc"
+    },
+    {
+      "bytes": 2145,
+      "path": "frontend/src/views/reverse/MapLimits.tsx",
+      "sha256": "dd20b16cd63b2f09421fdc5a6a8892635aea15355d0ccec7d6500faeae4d4f02"
+    },
+    {
+      "bytes": 7137,
+      "path": "frontend/src/views/reverse/NamedRegimes.tsx",
+      "sha256": "2f1c770546cc8406250eefda35e77e6e587bcee98783285ead1c8ce08d4d826d"
+    },
+    {
+      "bytes": 7131,
+      "path": "frontend/src/views/reverse/PointPanel.tsx",
+      "sha256": "ddcc85377ae59086200ee1638e2c706dcc0ad38ea5848a9da518c1300238851d"
+    },
+    {
+      "bytes": 7280,
+      "path": "frontend/src/views/reverse/SearchAccount.tsx",
+      "sha256": "7658aaa76218331a284299181e09615e95cf98320c7022c65c4c1e97438d961a"
+    },
+    {
+      "bytes": 23604,
+      "path": "frontend/src/views/reverse/SeverityRuler.tsx",
+      "sha256": "e710a2702ec5e824528a5106aa6a305df08895be44829db8a23cd9a446e0d3b9"
+    },
+    {
+      "bytes": 9471,
+      "path": "frontend/src/views/reverse/index.tsx",
+      "sha256": "cb16e9c7c87bb049c71d55e793f36a08018002dedef832751026bc5dbf0a380a"
+    },
+    {
+      "bytes": 4008,
+      "path": "frontend/src/views/reverse/model.ts",
+      "sha256": "fa2a94000aa52ff38aaecc9d9affd611663b550ec9f9b4b54eea6a64fd430263"
+    },
+    {
+      "bytes": 5208,
+      "path": "frontend/src/views/reverse/parts.tsx",
+      "sha256": "a463b16344d9b0f697e07555aa868dab37fab449cf19def6009aae537547973b"
+    },
+    {
+      "bytes": 18206,
+      "path": "frontend/src/views/reverse/reverse.css",
+      "sha256": "12d9dabb4b910b6a73ce17da55752613dc39103f73f8ee1989bd355c6a0adc11"
+    },
+    {
+      "bytes": 8935,
+      "path": "frontend/src/views/stress/Catalogue.tsx",
+      "sha256": "4b946997796500a4fcd29dbf2aa99f5ccceec96d2e4eed4ede1fe1e317f1dce8"
+    },
+    {
+      "bytes": 5583,
+      "path": "frontend/src/views/stress/ConditionMap.tsx",
+      "sha256": "db726e678f6018b29222d197dc2a7f12bce213694d2223dd44c95c04a7fb6c5f"
+    },
+    {
+      "bytes": 4294,
+      "path": "frontend/src/views/stress/Headroom.tsx",
+      "sha256": "99d12dfc3d12ffae0b560cf560518a997e599682b8769f730d7f5c0196126886"
+    },
+    {
+      "bytes": 5366,
+      "path": "frontend/src/views/stress/Hero.tsx",
+      "sha256": "cd18d6024aa35eb3ba79b8b49e2989eaaced36f720c6eb226d2a3405b59aff2c"
+    },
+    {
+      "bytes": 8341,
+      "path": "frontend/src/views/stress/Paths.tsx",
+      "sha256": "82c4a13a4aba6f0ee236b77c21abdaae85bcf4e8c64f60b81af4aa60c6751097"
+    },
+    {
+      "bytes": 4840,
+      "path": "frontend/src/views/stress/PolicyFields.tsx",
+      "sha256": "5d3d09a40d2d8dcd6b5b429dd0e1409d007c1489b8a7621e0578fbcf2bd87760"
+    },
+    {
+      "bytes": 5254,
+      "path": "frontend/src/views/stress/Solvency.tsx",
+      "sha256": "bede941e431a7a0cc7d7630cee571da8e5b510448bb29890384246fe9a6fd91c"
+    },
+    {
+      "bytes": 6202,
+      "path": "frontend/src/views/stress/Survival.tsx",
+      "sha256": "b447d6da45b015b3fcb37394a6ebd2b7d67e83e3085cd37e9c527add1268f2ac"
+    },
+    {
+      "bytes": 6459,
+      "path": "frontend/src/views/stress/TailLaw.tsx",
+      "sha256": "cebc80ca29468be80d8353e976e928fe6df16b04375f4a1379f644f5a6aa8655"
+    },
+    {
+      "bytes": 2252,
+      "path": "frontend/src/views/stress/index.tsx",
+      "sha256": "8d60f9ff540b251a42f47983f2f4167d75c912a080d6933eb953de5daa4f4154"
+    },
+    {
+      "bytes": 5640,
+      "path": "frontend/src/views/stress/model.ts",
+      "sha256": "0d5386dc72a3ca3ff72fbe54c68a8d26dfa971a5b9d561a13f89107fb8ef5a79"
+    },
+    {
+      "bytes": 15109,
+      "path": "frontend/src/views/stress/stress.css",
+      "sha256": "b27fc190cbd624f532b9ce4034708d282672b58555cd9bf2d8a6ba6e22a67017"
+    },
+    {
+      "bytes": 14216,
+      "path": "frontend/src/views/system/index.tsx",
+      "sha256": "ea6ea5de7dd10d1d27e6c9018a68e038e80d0c4a099e97c5934a51cb653aed84"
+    },
+    {
+      "bytes": 1588,
+      "path": "frontend/src/views/system/system.css",
+      "sha256": "443dcbf78ec0cc4281397b7b716b8b77c1c95e1735f881d450cfc1343da254e6"
+    },
+    {
+      "bytes": 25051,
+      "path": "frontend/tests/behaviour/a11y.spec.ts",
+      "sha256": "0c4fd50a2bb8412cc1d79807587fac006429c0654a455d393e66398032cc86c5"
+    },
+    {
+      "bytes": 21029,
+      "path": "frontend/tests/behaviour/controls.spec.ts",
+      "sha256": "17bdbe753dfc425ff3975da18a22f85cb4641391d884bca761945d465d6f95ab"
+    },
+    {
+      "bytes": 3265,
+      "path": "frontend/tests/behaviour/helpers.ts",
+      "sha256": "4487624936d5fae4b80a58bfdee3b5f50244c8399bdb39274d8554909db3733a"
+    },
+    {
+      "bytes": 14671,
+      "path": "frontend/tests/behaviour/layout.spec.ts",
+      "sha256": "9eef29330805db50e87f79b98723d21f3c4bbfcc8068b75e9a824739e0f516f1"
+    },
+    {
+      "bytes": 11950,
+      "path": "frontend/tests/behaviour/navigation.spec.ts",
+      "sha256": "e42c32e95750c3d0eb99fa8a668ef155f11229e4de838d3f176b1812617b617e"
+    },
+    {
+      "bytes": 19117,
+      "path": "frontend/tests/parity/approved-findings.spec.ts",
+      "sha256": "432aa927f691490862336ac16a58cdcd61c4a6e71b081b46924d617b72e9c396"
+    },
+    {
+      "bytes": 28485,
+      "path": "frontend/tests/parity/dataset_to_record.py",
+      "sha256": "222ac268e2c082c142d5beb6c1630a316b5d467bbc204b8e0922f4e52e9453ee"
+    },
+    {
+      "bytes": 47862,
+      "path": "frontend/tests/parity/page-to-dataset.spec.ts",
+      "sha256": "4c402aef9d872eea4d1663fd3fac86c687807a25decd9da401831f7ff9c4902f"
+    },
+    {
+      "bytes": 11168,
+      "path": "frontend/tests/presentation/copy.spec.ts",
+      "sha256": "d05217f1d0402fb9e126c536c73fe48171daf851a2e29a7ad4d14014bafdb874"
+    },
+    {
+      "bytes": 1214,
+      "path": "frontend/tests/presentation/routes.ts",
+      "sha256": "9809fce25cf430148ffc7c4e6807e1b2ed73d7390ebf78496bf0d3544785a831"
+    },
+    {
+      "bytes": 4130,
+      "path": "frontend/tests/presentation/rules.ts",
+      "sha256": "8bd355f8c637599ab43aae3c78ac80ccd7103ded554c19ed3ab4e25a7186c7d5"
+    },
+    {
+      "bytes": 4225,
+      "path": "frontend/tests/presentation/shots.spec.ts",
+      "sha256": "928450dcfbdcea5babc3bc9d5e30dc5d2a810055f8ce5c8c0d3d154cc91d1ac1"
+    },
+    {
+      "bytes": 9483,
+      "path": "frontend/tests/presentation/standing.spec.ts",
+      "sha256": "3784a4f2dded33bc4803d2926c5b458d50781e820981f38ca48cb4b84d98e804"
+    },
+    {
+      "bytes": 564,
+      "path": "frontend/tsconfig.json",
+      "sha256": "1e8eba71f4066dc2cc5998735332da21e9938aed8cdd7fa5834f73817f53a748"
+    },
+    {
+      "bytes": 199,
+      "path": "frontend/vite.config.ts",
+      "sha256": "8f7e5c30abcac3382b10df06140e4a464da28c801694f0a0cb541b71f4e1be6b"
+    },
+    {
       "bytes": 1079,
       "path": "pyproject.toml",
       "sha256": "d1444fc771519d46ecb2004dd2c7abcc6e62d13fd36f80da7fc0fee343863c74"
@@ -5178,7 +6063,7 @@
     {
       "bytes": 48826,
       "path": "report/technical-report.md",
-      "sha256": "21b9935d1dc660ca9bda3cb83100118fd0d4727c89a98a477d273ddf581d26ad"
+      "sha256": "51160af1043f0ba47c00976994289170cc2bcdaebcff73cf1063daf9b280a485"
     },
     {
       "bytes": 179,
@@ -5261,9 +6146,9 @@
       "sha256": "ec6da30593e07510281d216464b1d4cfcf5d4d9a8a1c7536989f73f458b1464f"
     },
     {
-      "bytes": 1061,
+      "bytes": 1161,
       "path": "src/marginbound/cli.py",
-      "sha256": "12f14913f4d4ada14458b87f2be93554f0dd92d121bde23f342515a76d612c3b"
+      "sha256": "2870d0f108ca4aba721969dcb6b9ee08369a0694a5f993c66f27b58fc178d8df"
     },
     {
       "bytes": 1180,
@@ -5759,6 +6644,31 @@
       "bytes": 71834,
       "path": "src/marginbound/reporting/results.py",
       "sha256": "e89e7c189dc0e2c454585ea930f473607c7ba5a2b9022ceaaab026cb2f7c69b6"
+    },
+    {
+      "bytes": 5682,
+      "path": "src/marginbound/reporting/site/__init__.py",
+      "sha256": "c6193211a922c187c1de4e81b95875e2296f518526b26d2e40256adeb64abdba"
+    },
+    {
+      "bytes": 1134,
+      "path": "src/marginbound/reporting/site/commands.py",
+      "sha256": "519e484c754ba584d6813c2f8924bf2dd96441f4dab592a3ca92a11bff39ccbf"
+    },
+    {
+      "bytes": 100148,
+      "path": "src/marginbound/reporting/site/frontier.py",
+      "sha256": "411fa551253b50121e259a2fd2bc1966599052f4bd4b8c4125e155ea8ea3c231"
+    },
+    {
+      "bytes": 90221,
+      "path": "src/marginbound/reporting/site/institution.py",
+      "sha256": "2d9ac2a9eb9f6a2aabd0ff87dba01b2be4680f92a8a67a9442265d0f4c578560"
+    },
+    {
+      "bytes": 87754,
+      "path": "src/marginbound/reporting/site/outcomes.py",
+      "sha256": "84275bc5687ff82fc9624e2aaf301b18c2178a2069d04faaa1d2e9f3f57ab93f"
     },
     {
       "bytes": 55542,
@@ -6601,6 +7511,21 @@
       "sha256": "f490f0497660fcdf0f55bfc562f6007405bab909f97d2477ca93ca7555ad686a"
     },
     {
+      "bytes": 8867,
+      "path": "tests/reporting/test_reporting_site_frontier.py",
+      "sha256": "669249b354e9cf8abc062f13f47ea126af8b899ad270e05d6b6d1e156e08b36b"
+    },
+    {
+      "bytes": 10719,
+      "path": "tests/reporting/test_reporting_site_institution.py",
+      "sha256": "98251a20d4af072fcb24a21354e8157c3df0475e1bed1226d27b1cddbfd7fe24"
+    },
+    {
+      "bytes": 12297,
+      "path": "tests/reporting/test_reporting_site_outcomes.py",
+      "sha256": "22904a5b2673cac875de5ff9fc59d94873ee4f4f26f8290a80a5ea00ddabca47"
+    },
+    {
       "bytes": 18776,
       "path": "tests/reporting/test_reporting_weighted.py",
       "sha256": "d6848cb7f770a6f75293afb64204747076f33845abed9b42dccf478a9fa5be57"
@@ -6933,6 +7858,6 @@
   },
   "requires_python": ">=3.12",
   "schema_version": 1,
-  "total_bytes": 119415930,
-  "tree_sha256": "4fd91071ac3bfaecef2c549fe714e02f4b9dc48887dd457a60c0e70e5d3015eb"
+  "total_bytes": 124680461,
+  "tree_sha256": "6d5e6e23127592b3705eea29533b45929cae03546d10fe75e0847b6bbaeb2fc2"
 }

@@ -26,12 +26,14 @@ type AxisXProps = {
   format?: (v: number) => string;
   title?: string;
   titleAlign?: "start" | "end";
+  /** Horizontal offset of a start-aligned title, for example to start it at the svg edge. */
+  titleX?: number;
   grid?: boolean;
   gridTo?: number;
   width?: number;
 };
 
-export function AxisX({ scale, ticks, y, format = numTick, title, titleAlign = "start", grid = false, gridTo = 0, width }: AxisXProps) {
+export function AxisX({ scale, ticks, y, format = numTick, title, titleAlign = "start", titleX = 0, grid = false, gridTo = 0, width }: AxisXProps) {
   return (
     <g className="mbc-axis" aria-hidden="true">
       {grid &&
@@ -50,7 +52,7 @@ export function AxisX({ scale, ticks, y, format = numTick, title, titleAlign = "
         );
       })}
       {title && (
-        <text className="mbc-axis-title" x={titleAlign === "end" ? (width ?? 0) : 0} y={y + 40} textAnchor={titleAlign}>
+        <text className="mbc-axis-title" x={titleAlign === "end" ? (width ?? 0) : titleX} y={y + 40} textAnchor={titleAlign}>
           {title}
         </text>
       )}

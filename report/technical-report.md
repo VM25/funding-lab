@@ -207,8 +207,8 @@ Gaussian against Student-t innovations, paired on the first 2,000 or 4,000 paths
 
 | Cell and policy | Paths | Student-t | Gaussian | Gaussian minus Student-t [95% interval] |
 |---|---:|---:|---:|---|
-| Severe reference, waterfall | 4,000 | 21.5% | 25.2% | +3.67 pp [+2.49, +4.86] |
-| Tightened 6.4x, buffer | 4,000 | 8.5% | 6.58% | −1.92 pp [−2.80, −1.06] |
+| Severe reference, waterfall | 4,000 | 21.5% | 25.2% | +3.68 pp [+2.49, +4.86] |
+| Tightened 6.4x, buffer | 4,000 | 8.5% | 6.58% | −1.93 pp [−2.80, −1.06] |
 
 After Holm adjustment only these two of the 12 tail-law contrasts remain, and they have opposite signs, so no single direction of the tail-law effect can be claimed. Four waterfall-against-buffer contrasts under Gaussian innovations are also reported: −25.2 pp in the severe reference cell, −83.1 pp in the tightened 6.4x cell, and no failure under either policy on 2,000 paths in the tightened reference and full-covariance tightened cells.
 

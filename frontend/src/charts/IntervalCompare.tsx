@@ -207,6 +207,7 @@ export function IntervalCompare({
                   width={w}
                   format={(v) => (sc.kind === "log" && v === 0 ? "0" : tickFmt(v))}
                   title={`${words}${scaleWords(sc.kind)}`}
+                  titleX={narrow ? -margin.left : 0}
                   grid
                   gridTo={0}
                 />
