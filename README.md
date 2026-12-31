@@ -1,88 +1,75 @@
 # MarginBound
 
-Funding, collateral and counterparty failure in a synthetic leveraged fund, simulated day by day over 30 business days.
+**Institutional Funding, Collateral & Counterparty Risk**
 
-**Website:** [marginbound.netlify.app](https://marginbound.netlify.app)
+[Explore MarginBound](https://marginbound.netlify.app) · [Technical report](report/technical-report.md)
 
-![The MarginBound overview: under severe lending, a solvent fund misses a USD 12.02m repo repayment on day 10 with USD 3.70m of cash on hand](.github/marginbound.png)
+A quantitative finance project examining how market movements, borrowing constraints, collateral requirements and counterparty defaults affect the ability of a leveraged investment fund to meet its financial obligations.
 
-Modelled results for a synthetic institution. Not an estimate for any actual fund.
+A fund can hold assets worth considerably more than its liabilities and still fail to make a payment. MarginBound explores why that happens, which financial constraints matter most, and whether better funding and collateral decisions can reduce the risk of failure.
 
-## What is modelled
+![MarginBound overview: a solvent fund with USD 3.70 million in cash misses a USD 12.02 million repo repayment under severe lending conditions](.github/marginbound.png)
 
-The fund has a net asset value of USD 100m and balance-sheet leverage of 1.4x in the reference configuration. It holds Treasury notes and equities, finances part of its Treasuries by repo, and has short equity forwards and pay-fixed swaps with two dealers. Each business day runs through repo rollovers and renewals, margin calls, collateral tests, sales that settle the next day, and the 15:15 and 18:45 settlement deadlines.
+## The reference fund
 
-A **liquidity failure** is the first contractual payment or collateral delivery that cannot be met at its deadline. Insolvency, net asset value at or below zero, is recorded separately. The study varies leverage, the cash buffer, lender behaviour, the market regime, contract terms, a dealer default and five decision policies, and searches for the least severe market shock that causes a failure.
+MarginBound follows a synthetic investment fund over 30 business days. The fund holds Treasury securities and equities, borrows against its securities through repurchase agreements (repo), and maintains equity forwards and interest-rate swaps with two derivative dealers.
 
-Every result is conditional on the stated fund, lender behaviour, market regime and policy. No unconditional failure probability is stated.
+| Opening balance sheet | USD millions |
+|---|---:|
+| Cash | 10 |
+| Treasury securities | 90 |
+| Equities | 40 |
+| **Total assets** | **140** |
+| Repo borrowing | 40 |
+| **Net asset value (NAV)** | **100** |
 
-## Main findings
+Opening balance-sheet leverage is 1.4×. Alternative configurations vary leverage, cash reserves, financing arrangements and collateral requirements.
 
-- **The fund runs out of cash while solvent.** In all 96 conditions with failures, every failing trial had positive net asset value at the missed payment; the median net asset value at failure lies between 0.99 and 1.06 times opening.
-- **Reference fund, tightened lending, rate-stressed market:** a missed payment in 110 of 8,000 trials when the fund never sells, 23 under the waterfall policy, 2 under the buffer policy and 2 under the borrowed buffer.
-- **Severe lending:** the waterfall policy misses a payment in 1,705 of 8,000 trials (21.31%), the buffer policy in 9 and the borrowed buffer in 73; never selling fails in every trial.
-- **Leverage 6.4x, tightened lending:** 7,119 of 8,000 trials fail when never selling, 7,107 under the waterfall, 719 under the buffer and 2,431 under the borrowed buffer.
-- **Contract terms:** removing the standby facility raises failure under severe lending from 21.3% to 99.9% for the waterfall policy and from 0.11% to 98.55% for the buffer policy.
-- **Optimising each day's decisions** fails less often than the waterfall where the waterfall fails often, but more often than the buffer policy in all three conditions compared, and ends day 30 with less free cash than the buffer policies.
-- **A dealer default** raised the fund's failure incidence in none of 16 comparisons.
-- **Reverse stress,** over 192 combinations of funding terms under the waterfall policy: 36 fail on a market that does not move, 78 fail under some shock in the searched range and 78 show no failure there. Over the 53 converged points with an economically significant failure, the least severe shock found has a median severity of 5.83.
+**Liquidity failure** occurs when a contractual cash payment or collateral delivery cannot be met by its deadline. **Insolvency** occurs when NAV reaches zero or below. MarginBound measures these outcomes separately.
 
-The [technical report](report/technical-report.md) sets out the methods, every result with its interval, what was not computed, and the limitations.
+## What MarginBound models
 
-## The website
-
-Seven views: Overview, Funding, Counterparty, Collateral, Stress, Reverse stress and Methodology. Every figure on the site carries the published file and field it comes from; combinations that were not modelled read "Not computed" and cannot be selected as results.
-
-```
-cd frontend
-npm ci
-npm run dev
-```
-
-The browser checks (`npm run check`) run against a running site: behaviour, accessibility, layout, wording, and a comparison of every displayed figure with the published results.
-
-## Reproducing the results
-
-From a clean checkout, with [uv](https://docs.astral.sh/uv/) and Python 3.12:
-
-```
-uv sync --frozen
-uv run marginbound verify published
-uv run marginbound verify reproduction --published data/study
-uv run marginbound verify release
-```
-
-`verify published` rebuilds every published result from the published per-trial records and compares each file byte for byte. `verify reproduction` simulates a sample of 96 trials, 24 scenarios and 3 reverse-stress searches again and compares them with the published records, bit for bit on macOS on Apple silicon and within a stated tolerance elsewhere. `verify release` checks every tracked file against the release manifest. A complete independent recomputation of the whole study was not performed.
-
-## Repository
-
-| Path | Contents |
+| Area | Financial mechanism |
 |---|---|
-| `src/marginbound` | Simulation engine, study runner, verification and export (Python) |
-| `config` | Fund, funding and study configuration |
-| `data` | Processed market data extracts and the published study results |
-| `report/technical-report.md` | Methods, results, limitations, data sources and notices |
-| `release/manifest.json` | Size and checksum of every file in the frozen release |
-| `frontend` | The website (React, TypeScript, Vite) and its browser checks |
-| `tests` | Engine, study and reporting tests |
+| **Funding liquidity** | Repo repayment, refinancing, borrowing limits, cash availability and asset-sale settlement. A valuable asset cannot satisfy an immediate obligation if its proceeds settle too late. |
+| **Collateral management** | Asset eligibility, haircuts (reductions in recognised collateral value), margin calls and restrictions on assets already pledged. |
+| **Counterparty credit risk** | Future derivative exposure, contractual netting, default, collateral and recovery. Expected Exposure (EE) measures average positive exposure; Potential Future Exposure (PFE) measures an upper quantile of that exposure. |
+| **Wrong-way risk** | The possibility that counterparty exposure increases precisely when the counterparty becomes more likely to default. |
+| **Collateral and funding optimisation** | Comparison of conventional decision rules with a five-day rolling-horizon linear optimisation approach that prioritises meeting obligations, preserving liquidity and controlling costs. |
+| **Reverse stress testing** | Search for combinations of interest-rate and equity shocks that cause payment failure under specified financing conditions, rather than merely calculating losses from a given shock. |
 
-## Data sources and notices
+Market paths are simulated using correlated interest-rate changes and equity returns, calibrated to daily market data from April 2018 through December 2025. A heavy-tailed multivariate Student-t distribution captures unusually large market moves, with a Gaussian alternative for comparison. Positions, collateral values and financial obligations are updated as each path progresses. Decisions use only information available at the time.
 
-| Source | Use |
-|---|---|
-| Board of Governors of the Federal Reserve System, fitted Treasury zero curve (feds200628) | Zero rates, 1 to 10 years |
-| Board of Governors of the Federal Reserve System, H.15 Selected Interest Rates | 3 and 6 month bill yields |
-| Federal Reserve Bank of New York, SOFR | Overnight rate |
-| Kenneth R. French Data Library, Fama/French 3 Factors [Daily] | Daily market return; derived parameters only |
+## How funding policies compare
 
-The swap spread, funding terms, credit parameters and liquidation costs are synthetic assumptions. Full citations are in the technical report.
+Four conventional policies range from never selling assets to proactively maintaining a cash buffer. A fifth policy uses mathematical optimisation to allocate collateral, arrange funding and manage asset sales across a rolling planning horizon.
 
-> Fitted Treasury zero curve: Not an official Federal Reserve statistical release; staff research data subject to delay, revision or methodological change without notice.
+The following figures represent the percentage of 8,000 simulated paths in which the fund missed a contractual obligation within 30 business days. Each comparison uses the same market paths under rate-stressed covariance conditions.
 
-> H.15: Source: U.S. Department of the Treasury, via the Federal Reserve H.15 release.
+| Funding conditions | Never sells | Waterfall¹ | Cash buffer² | Borrowed buffer³ |
+|---|---:|---:|---:|---:|
+| Reference fund · tightened lending | 1.38% | 0.29% | 0.025% | 0.025% |
+| Reference fund · severe lending | 100% | 21.31% | 0.11% | 0.91% |
+| 6.4× leverage · tightened lending | 88.99% | 88.84% | 8.99% | 30.39% |
 
-> Kenneth R. French Data Library: Copyright Eugene F. Fama and Kenneth R. French. Raw values are not redistributed; obtain the file from the provider.
+¹ Sells or unwinds assets to cover projected shortfalls. ² Restores the cash buffer primarily through asset sales. ³ Restores the cash buffer primarily through borrowing.
 
-> © 2026 Federal Reserve Bank of New York. Content from the New York Fed subject to the Terms of Use at newyorkfed.org.
+## Key findings
 
-> SOFR: The Secured Overnight Financing Rate (SOFR) data is subject to the Terms of Use posted at newyorkfed.org. The New York Fed is not responsible for publication of the SOFR data by MarginBound, does not sanction or endorse any particular republication, and has no liability for your use. The Secured Overnight Financing Rate (SOFR) Data and Broad General Collateral Rate (BGCR) Data are calculated using data provided under a license granted to the New York Fed by DTCC Solutions LLC (“Solutions”), an affiliate of The Depository Trust & Clearing Corporation. Solutions, its affiliates, and third parties from which they obtained data have no liability for the content of this material. MarginBound is not affiliated with the New York Fed. The New York Fed does not sanction, endorse, or recommend any products or services offered by MarginBound. Modified content: the published rate is converted from percent to decimal and only the effective date and rate are retained; the modification is not attributable to the New York Fed.
+- **Positive NAV does not guarantee survival.** Every observed contractual failure across the 96 conditions with failures occurred while the fund was solvent.
+- **Funding terms can matter more than market losses.** Under severe lending, removing a USD 5 million standby financing facility increased failure incidence from 21.3% to 99.9% under the waterfall policy and from 0.11% to 98.55% under the cash-buffer policy.
+- **More sophisticated optimisation is not necessarily better.** Rolling-horizon optimisation reduced failure incidence relative to the waterfall in the two conditions where the waterfall frequently failed, but performed worse than the cash-buffer rule in all three conditions compared. These estimates use targeted, weighted samples and different forecast inputs.
+- **A forced dealer default did not increase observed funding failures** in any of the 16 comparisons. Wrong-way risk was weak in the daily-margined exposure model: default depends on past market distress, while residual exposure depends largely on subsequent market moves. This is not evidence that counterparty risk is unimportant.
+- **Funding constraints alone can cause failure.** Across 192 combinations of financing terms, the reference fund under the waterfall policy failed without any market shock in 36 combinations. A failure-inducing market shock was found in 78 others; no failure was found within the searched range in the remaining 78.
+
+## Explore the results
+
+The [interactive website](https://marginbound.netlify.app) presents institutional funding, counterparty exposure, collateral availability, stress scenarios and reverse-stress boundaries, with comparisons across fund configurations and decision policies.
+
+The [technical report](report/technical-report.md) provides the complete methodology, numerical results, uncertainty intervals, validation evidence and limitations.
+
+## Data and limitations
+
+Calibration draws on the Federal Reserve's fitted Treasury zero curve and H.15 interest-rate data, the New York Fed's Secured Overnight Financing Rate (SOFR), and derived equity-market parameters from the Kenneth R. French Data Library. The fund, contractual terms, credit assumptions, funding spreads and liquidation costs are synthetic. Full source attributions and data-use notices appear in the [technical report](report/technical-report.md#data-sources-and-notices).
+
+Results are conditional on the modelled institution, market conditions, financing terms and decision policy, not estimates for an actual fund or unconditional failure probabilities. A reverse-stress search identifies the least severe failure found within its search domain and resolution, not a proven global minimum. No observed or identified failure is not proof that failure is impossible. Verification includes reconstruction of published results from stored records and sample-based numerical reproduction, not an independent rerun of the entire study.
