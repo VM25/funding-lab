@@ -26,9 +26,9 @@
       "sha256": "7b55f8e67b5623c4bef3fa691288da9437d79d3aba156de48d481db32ac7d16d"
     },
     {
-      "bytes": 7408,
+      "bytes": 7423,
       "path": "README.md",
-      "sha256": "9d4a7ca120d92eb035dc2fad939d60be3d995b83fe20f0c46a26aeb9cb7fab61"
+      "sha256": "640dd593fd67f553ffa3986a58ede7d0353a18c2c75bd31fa20e5651b5c21e67"
     },
     {
       "bytes": 27667,
@@ -7868,6 +7868,6 @@
   },
   "requires_python": ">=3.12",
   "schema_version": 1,
-  "total_bytes": 125007724,
-  "tree_sha256": "44f158d3b7985fb50d88f7ccc3c6a84630dbcc71b437d230b788435de8e5a77c"
+  "total_bytes": 125007739,
+  "tree_sha256": "4dc54dd1d2072e49009fc0c6aefcf9f566a34bf379fec18bf493c686fa5f9b53"
 }
