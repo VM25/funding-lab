@@ -3,7 +3,7 @@
   "excluded": [
     "release/manifest.json"
   ],
-  "file_count": 1569,
+  "file_count": 1570,
   "files": [
     {
       "bytes": 319661,
@@ -6066,6 +6066,11 @@
       "sha256": "8f7e5c30abcac3382b10df06140e4a464da28c801694f0a0cb541b71f4e1be6b"
     },
     {
+      "bytes": 195,
+      "path": "netlify.toml",
+      "sha256": "f6e674eb205added76e3ebeb3ed644aaa3ce09903c18750103def0b2a1c37307"
+    },
+    {
       "bytes": 1079,
       "path": "pyproject.toml",
       "sha256": "d1444fc771519d46ecb2004dd2c7abcc6e62d13fd36f80da7fc0fee343863c74"
@@ -7868,6 +7873,6 @@
   },
   "requires_python": ">=3.12",
   "schema_version": 1,
-  "total_bytes": 125007739,
-  "tree_sha256": "4dc54dd1d2072e49009fc0c6aefcf9f566a34bf379fec18bf493c686fa5f9b53"
+  "total_bytes": 125007934,
+  "tree_sha256": "bad995b56b27e7cc28a52704cc113302ea16787d079391dbdb2b711b217231ff"
 }
